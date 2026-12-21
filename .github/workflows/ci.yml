@@ -14,9 +14,9 @@ jobs:
       - name: Compile win-ssh-gui.cs with built-in csc.exe (zero SDK/NuGet)
         shell: pwsh
         run: |
-          $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          $wpf = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF'
-          & $csc /nologo /optimize /target:winexe /out:win-ssh-gui.exe `
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $wpf = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\WPF'
+          & $csc /nologo /warn:4 /optimize /target:winexe /out:win-ssh-gui.exe `
             /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
             "/r:$wpf\UIAutomationClient.dll" "/r:$wpf\UIAutomationTypes.dll" "/r:$wpf\WindowsBase.dll" `
             windows\win-ssh-gui.cs

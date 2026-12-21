@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def validate_config(cfg: dict) -> dict:
         raise ValueError(f"Unsafe exe_name: {cfg['exe_name']!r}")
     if not SAFE_NAME_RE.match(cfg["token_name"]):
         raise ValueError(f"Unsafe token_name: {cfg['token_name']!r}")
-    if not SAFE_RELDIR_RE.match(cfg["remote_dir"]) or ".." in cfg["remote_dir"]:
+    if not SAFE_RELDIR_RE.match(cfg["remote_dir"]) or ".." in cfg["remote_dir"] or cfg["remote_dir"].startswith(("/", "\\")):
         raise ValueError(f"Unsafe remote_dir: {cfg['remote_dir']!r}")
     return cfg
 
@@ -99,19 +100,28 @@ def ssh_opts(cfg: dict, for_scp: bool = False) -> list:
     return opts
 
 
-def write_private_file(path: Path, data: bytes) -> None:
+def write_private_file(path: Path, data: bytes, chmod_parent: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if chmod_parent:
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
-        os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
-    os.replace(str(tmp), str(path))
+        try:
+            os.chmod(tmp_name, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp_name, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def fetch_token(cfg: dict, refresh: bool = False) -> str:
@@ -133,7 +143,7 @@ def fetch_token(cfg: dict, refresh: bool = False) -> str:
     tok = res.stdout.decode("utf-8", errors="replace").strip()
     if len(tok) < 16:
         raise RuntimeError(f"Failed to read remote token from {rdir}\\{tok_name}")
-    write_private_file(cache_path, (tok + "\n").encode("utf-8"))
+    write_private_file(cache_path, (tok + "\n").encode("utf-8"), chmod_parent=True)
     return tok
 
 
@@ -146,6 +156,13 @@ def start_remote_listener(cfg: dict) -> None:
     time.sleep(0.7)
 
 
+def _safe_int(val, default: int) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
 def estimate_batch_timeout(steps: list) -> int:
     total_ms = 0
     for st in steps:
@@ -153,13 +170,13 @@ def estimate_batch_timeout(steps: list) -> int:
             continue
         act = st.get("action", "")
         if act == "sleep":
-            total_ms += min(15000, max(0, int(st.get("ms", 300))))
+            total_ms += min(15000, max(0, _safe_int(st.get("ms", 300), 300)))
         elif act == "drag":
-            total_ms += min(100, int(st.get("steps", 12))) * min(200, int(st.get("step_ms", 15))) + int(st.get("wait_ms", 250)) + 150
+            total_ms += min(100, max(1, _safe_int(st.get("steps", 12), 12))) * min(200, max(0, _safe_int(st.get("step_ms", 15), 15))) + max(0, _safe_int(st.get("wait_ms", 250), 250)) + 150
         elif act == "type":
-            total_ms += len(str(st.get("text", ""))) * 8 + int(st.get("wait_ms", 150)) + 100
+            total_ms += len(str(st.get("text", ""))) * 18 + max(0, _safe_int(st.get("wait_ms", 150), 150)) + 100
         else:
-            total_ms += min(15000, max(0, int(st.get("wait_ms", 350)))) + 200
+            total_ms += min(15000, max(0, _safe_int(st.get("wait_ms", 350), 350))) + 200
     return max(20, int(total_ms / 1000.0) + 15)
 
 
@@ -186,7 +203,7 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
     out = proc.stdout.decode("utf-8", errors="replace").strip()
     if not out:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
-        if retry_autostart and "Connection refused" in err or (retry_autostart and proc.returncode != 255):
+        if retry_autostart and ("Connection refused" in err or "connect failed" in err or "open failed" in err):
             start_remote_listener(cfg)
             return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
         return {"ok": False, "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']} (rc={proc.returncode}): {err}"}
@@ -198,7 +215,10 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
         return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
 
     if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
-        fetch_token(cfg, refresh=True)
+        try:
+            fetch_token(cfg, refresh=True)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
         return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
     return resp
 
@@ -255,8 +275,8 @@ $exe = Join-Path $base '{exe_name}'
 $tok = Join-Path $base '{tok_name}'
 Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
-$csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
-if (-not (Test-Path $csc)) {{ $csc = 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
 $wpf = Join-Path (Split-Path $csc) 'WPF'
 & $csc /nologo /optimize /target:winexe "/out:$exe" `
@@ -318,7 +338,7 @@ def main() -> int:
     sub.add_parser("status", help="Check lock status, screen info, monitors, and top windows")
 
     p_shot = sub.add_parser("shot", help="Capture DPI-aware screenshot (JPEG default)")
-    p_shot.add_argument("-o", "--output", default="/tmp/win-ssh-gui-shot.jpg")
+    p_shot.add_argument("-o", "--output", default=str(Path(tempfile.gettempdir()) / "win-ssh-gui-shot.jpg"))
     p_shot.add_argument("--png", action="store_true")
     p_shot.add_argument("--quality", type=int, default=82)
     p_shot.add_argument("--monitor", type=int, default=-1)
@@ -422,6 +442,7 @@ def main() -> int:
         shot_dest = args.shot
     elif args.cmd == "type":
         payload = {"action": "type", "text": args.text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        timeout = max(20, int(len(args.text) * 0.02) + 15)
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}

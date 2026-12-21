@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -32,7 +34,7 @@ namespace WinSshGui
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
-        [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+        [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
         [StructLayout(LayoutKind.Sequential)]
         public struct INPUT
@@ -257,7 +259,17 @@ namespace WinSshGui
         private static string _tokenPath;
         private static byte[] _tokenBytes;
         private static volatile bool _running = true;
+        private static readonly int CurrentSessionId;
+        private static readonly ImageCodecInfo JpegCodec = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+
+        static Program()
+        {
+            using (Process me = Process.GetCurrentProcess())
+            {
+                CurrentSessionId = me.SessionId;
+            }
+        }
 
         private static readonly Dictionary<string, ushort> VkMap = new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
         {
@@ -321,8 +333,8 @@ namespace WinSshGui
                     using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(buf);
                     token = BitConverter.ToString(buf).Replace("-", "").ToLowerInvariant();
                     File.WriteAllText(_tokenPath, token, new UTF8Encoding(false));
-                    HardenTokenAcl(_tokenPath);
                 }
+                HardenTokenAcl(_tokenPath);
                 _tokenBytes = Encoding.UTF8.GetBytes(token);
 
                 TcpListener listener = new TcpListener(IPAddress.Loopback, _port);
@@ -339,14 +351,24 @@ namespace WinSshGui
                             HandleClient(client);
                         }
                     }
-                    catch
+                    catch (SocketException)
+                    {
+                        if (!_running) break;
+                        Thread.Sleep(50);
+                    }
+                    catch (IOException)
+                    {
+                        if (!_running) break;
+                        Thread.Sleep(50);
+                    }
+                    catch (Exception)
                     {
                         if (!_running) break;
                         Thread.Sleep(50);
                     }
                 }
 
-                try { listener.Stop(); } catch { }
+                try { listener.Stop(); } catch (SocketException) { }
             }
         }
 
@@ -356,13 +378,18 @@ namespace WinSshGui
             {
                 FileSecurity sec = new FileSecurity();
                 sec.SetAccessRuleProtection(true, false);
-                SecurityIdentifier me = WindowsIdentity.GetCurrent().User;
-                SecurityIdentifier sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-                sec.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Allow));
-                sec.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl, AccessControlType.Allow));
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    SecurityIdentifier me = id.User;
+                    SecurityIdentifier sys = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+                    sec.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, AccessControlType.Allow));
+                    sec.AddAccessRule(new FileSystemAccessRule(sys, FileSystemRights.FullControl, AccessControlType.Allow));
+                }
                 File.SetAccessControl(path, sec);
             }
-            catch { }
+            catch (UnauthorizedAccessException) { }
+            catch (PlatformNotSupportedException) { }
+            catch (IOException) { }
         }
 
         private static bool FixedTimeTokenEquals(string candidate)
@@ -421,7 +448,16 @@ namespace WinSshGui
                 {
                     resp = new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } };
                 }
-                writer.WriteLine(Json.Serialize(resp));
+                string outJson;
+                try
+                {
+                    outJson = Json.Serialize(resp);
+                }
+                catch (Exception ex)
+                {
+                    outJson = Json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "Serialization error: " + ex.Message } });
+                }
+                writer.WriteLine(outJson);
             }
         }
 
@@ -430,18 +466,20 @@ namespace WinSshGui
             Process[] procs = null;
             try
             {
-                int mySession = Process.GetCurrentProcess().SessionId;
                 procs = Process.GetProcessesByName("LogonUI");
                 foreach (Process p in procs)
                 {
-                    try { if (p.SessionId == mySession) return true; } catch { }
+                    try { if (p.SessionId == CurrentSessionId) return true; }
+                    catch (Win32Exception) { }
+                    catch (InvalidOperationException) { }
                 }
                 return false;
             }
-            catch { return false; }
+            catch (Win32Exception) { return false; }
+            catch (InvalidOperationException) { return false; }
             finally
             {
-                if (procs != null) foreach (Process p in procs) { try { p.Dispose(); } catch { } }
+                if (procs != null) foreach (Process p in procs) { try { p.Dispose(); } catch (Exception) { } }
             }
         }
 
@@ -471,7 +509,10 @@ namespace WinSshGui
             string procName = "";
             if (pid > 0)
             {
-                try { using (Process pr = Process.GetProcessById((int)pid)) { procName = pr.ProcessName; } } catch { }
+                try { using (Process pr = Process.GetProcessById((int)pid)) { procName = pr.ProcessName; } }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
             }
             return new Dictionary<string, object>
             {
@@ -506,11 +547,11 @@ namespace WinSshGui
                     }
                     else
                     {
-                        ImageCodecInfo jpg = ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == ImageFormat.Jpeg.Guid);
                         using (EncoderParameters ep = new EncoderParameters(1))
+                        using (EncoderParameter qp = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality))
                         {
-                            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-                            bmp.Save(ms, jpg, ep);
+                            ep.Param[0] = qp;
+                            bmp.Save(ms, JpegCodec, ep);
                         }
                     }
                     byte[] bytes = ms.ToArray();
@@ -547,6 +588,7 @@ namespace WinSshGui
                 }
                 catch (Exception ex) { err = ex; }
             });
+            t.IsBackground = true;
             t.SetApartmentState(ApartmentState.STA);
             t.Start();
             if (!t.Join(3000)) throw new TimeoutException("Clipboard STA operation timed out");
@@ -607,8 +649,14 @@ namespace WinSshGui
                             });
                         }
                     }
+                }
+                catch (ElementNotAvailableException) { }
+                catch (COMException) { }
+                catch (InvalidOperationException) { }
 
-                    if (depth < maxDepth)
+                if (depth < maxDepth)
+                {
+                    try
                     {
                         AutomationElement child = walker.GetFirstChild(el);
                         int cCount = 0;
@@ -619,8 +667,10 @@ namespace WinSshGui
                             cCount++;
                         }
                     }
+                    catch (ElementNotAvailableException) { }
+                    catch (COMException) { }
+                    catch (InvalidOperationException) { }
                 }
-                catch { }
             }
             return results;
         }
@@ -759,9 +809,7 @@ namespace WinSshGui
                 case "click":
                     Win32.MouseClick(GetInt(req, "x", 0), GetInt(req, "y", 0), GetBool(req, "right"), GetBool(req, "double"));
                     Thread.Sleep(ClampWait(req, "wait_ms", 350));
-                    if (GetBool(req, "want_shot"))
-                        resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
-                    resp["screen"] = GetScreenInfo();
+                    AttachPostAction(req, resp);
                     break;
 
                 case "drag":
@@ -769,33 +817,25 @@ namespace WinSshGui
                         GetInt(req, "x1", 0), GetInt(req, "y1", 0), GetInt(req, "x2", 0), GetInt(req, "y2", 0),
                         GetInt(req, "steps", 12), GetInt(req, "step_ms", 15), GetBool(req, "right"));
                     Thread.Sleep(ClampWait(req, "wait_ms", 250));
-                    if (GetBool(req, "want_shot"))
-                        resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
-                    resp["screen"] = GetScreenInfo();
+                    AttachPostAction(req, resp);
                     break;
 
                 case "scroll":
                     Win32.MouseScroll(GetInt(req, "x", 0), GetInt(req, "y", 0), GetInt(req, "delta", -600));
                     Thread.Sleep(ClampWait(req, "wait_ms", 300));
-                    if (GetBool(req, "want_shot"))
-                        resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
-                    resp["screen"] = GetScreenInfo();
+                    AttachPostAction(req, resp);
                     break;
 
                 case "type":
                     Win32.SendUnicodeText(GetStr(req, "text", ""));
                     Thread.Sleep(ClampWait(req, "wait_ms", 150));
-                    if (GetBool(req, "want_shot"))
-                        resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
-                    resp["screen"] = GetScreenInfo();
+                    AttachPostAction(req, resp);
                     break;
 
                 case "key":
                     SendComboString(GetStr(req, "combo", ""));
                     Thread.Sleep(ClampWait(req, "wait_ms", 200));
-                    if (GetBool(req, "want_shot"))
-                        resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
-                    resp["screen"] = GetScreenInfo();
+                    AttachPostAction(req, resp);
                     break;
 
                 case "clipboard":
@@ -824,32 +864,36 @@ namespace WinSshGui
                         break;
                     }
                     var stepsObj = req.ContainsKey("steps") ? req["steps"] as System.Collections.ArrayList : null;
-                    if (stepsObj != null && stepsObj.Count > MAX_BATCH_STEPS)
+                    if (stepsObj == null)
+                    {
+                        resp["ok"] = false;
+                        resp["error"] = "Batch requires a 'steps' array";
+                        break;
+                    }
+                    if (stepsObj.Count > MAX_BATCH_STEPS)
                     {
                         resp["ok"] = false;
                         resp["error"] = "Batch exceeds max steps (" + MAX_BATCH_STEPS + ")";
                         break;
                     }
                     int done = 0;
-                    if (stepsObj != null)
+                    foreach (object s in stepsObj)
                     {
-                        foreach (object s in stepsObj)
+                        if (!_running) break;
+                        var stepReq = s as Dictionary<string, object>;
+                        if (stepReq == null) continue;
+                        var r = Dispatch(stepReq, batchDepth + 1);
+                        done++;
+                        if (!(bool)r["ok"])
                         {
-                            var stepReq = s as Dictionary<string, object>;
-                            if (stepReq == null) continue;
-                            var r = Dispatch(stepReq, batchDepth + 1);
-                            done++;
-                            if (!(bool)r["ok"])
-                            {
-                                resp["ok"] = false;
-                                resp["error"] = r.ContainsKey("error") ? r["error"] : "Batch step failed";
-                                break;
-                            }
-                            if (r.ContainsKey("image")) resp["image"] = r["image"];
-                            if (r.ContainsKey("elements")) resp["elements"] = r["elements"];
-                            if (r.ContainsKey("text") && GetStr(stepReq, "action", "") == "clipboard")
-                                resp["clipboard_text"] = r["text"];
+                            resp["ok"] = false;
+                            resp["error"] = r.ContainsKey("error") ? r["error"] : "Batch step failed";
+                            break;
                         }
+                        if (r.ContainsKey("image")) resp["image"] = r["image"];
+                        if (r.ContainsKey("elements")) resp["elements"] = r["elements"];
+                        if (r.ContainsKey("text") && GetStr(stepReq, "action", "") == "clipboard")
+                            resp["clipboard_text"] = r["text"];
                     }
                     resp["steps_done"] = done;
                     resp["screen"] = GetScreenInfo();
@@ -884,6 +928,13 @@ namespace WinSshGui
             if (vks.Count > 0) Win32.SendVkCombo(vks.ToArray());
         }
 
+        private static void AttachPostAction(Dictionary<string, object> req, Dictionary<string, object> resp)
+        {
+            if (GetBool(req, "want_shot"))
+                resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
+            resp["screen"] = GetScreenInfo();
+        }
+
         private static string GetStr(Dictionary<string, object> d, string k, string def)
         {
             object v; return (d != null && d.TryGetValue(k, out v) && v != null) ? v.ToString() : def;
@@ -894,7 +945,10 @@ namespace WinSshGui
             object v;
             if (d != null && d.TryGetValue(k, out v) && v != null)
             {
-                try { return Convert.ToInt32(v); } catch { }
+                try { return Convert.ToInt32(v, CultureInfo.InvariantCulture); }
+                catch (FormatException) { }
+                catch (InvalidCastException) { }
+                catch (OverflowException) { }
             }
             return def;
         }
@@ -904,7 +958,9 @@ namespace WinSshGui
             object v;
             if (d != null && d.TryGetValue(k, out v) && v != null)
             {
-                try { return Convert.ToBoolean(v); } catch { }
+                try { return Convert.ToBoolean(v, CultureInfo.InvariantCulture); }
+                catch (FormatException) { }
+                catch (InvalidCastException) { }
             }
             return false;
         }
