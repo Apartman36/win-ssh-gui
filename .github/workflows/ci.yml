@@ -42,8 +42,8 @@ jobs:
           python3 - <<'EOF'
           import json, subprocess, sys
           # Reject host starting with '-'
-          p = subprocess.run([sys.executable, "cli/win-ssh-gui", "--host", "-oProxyCommand=id", "ping"], capture_output=True, text=True)
-          assert p.returncode == 2 and not json.loads(p.stdout)["ok"], p.stdout
+          p = subprocess.run([sys.executable, "cli/win-ssh-gui", "--host=-oProxyCommand=id", "ping"], capture_output=True, text=True)
+          assert p.returncode == 2 and not json.loads(p.stdout)["ok"], (p.returncode, p.stdout, p.stderr)
           # Reject unsafe task_name
           p2 = subprocess.run([sys.executable, "cli/win-ssh-gui", "--task-name", "bad;calc", "ping"], capture_output=True, text=True)
           assert p2.returncode == 2 and not json.loads(p2.stdout)["ok"], p2.stdout
