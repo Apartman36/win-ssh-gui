@@ -10,12 +10,12 @@ OpenSSH Server on Windows (Session 0) ──► TCP 127.0.0.1:<gui_port>
                                               │
                                               ▼
                                  win-ssh-gui.exe (Interactive Session 1+)
-                                 (27 KB native C#, ~8 MB idle RAM, WinExe)
+                                 (27 KB C# .exe via csc.exe, ~8 MB idle RAM)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated), 1 request → 1 response per TCP stream.
 - **Authentication:** Every request MUST include `"token": "<48-char hex>"` matching `%USERPROFILE%\.ssh\win-ssh-gui.token`.
-- **Self-healing:** If the TCP port does not answer (e.g., listener stopped), the CLI runs `schtasks /Run /TN <task_name>`, waits 600 ms, and retries once automatically.
+- **Self-healing:** If the TCP port does not answer (e.g., listener stopped), the CLI runs `schtasks /Run /TN <task_name>`, waits 700 ms, and retries once automatically.
 - **Coordinate System:** `SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)` is enabled at startup so all screen rectangles, screenshots, UIA bounds, and `SendInput` coordinates are strictly 1:1 physical pixels.
 
 ---
@@ -85,6 +85,12 @@ Presses a key or modifier combination (`+`-separated): `Ctrl+K`, `Ctrl+Shift+T`,
 Reads (`mode: "get"`) or writes (`mode: "set"`) Unicode text via a dedicated STA thread.
 ```json
 {"token":"...","action":"clipboard","mode":"set","text":"hello"}
+```
+
+### `sleep`
+Pauses execution for `ms` milliseconds (useful inside `batch` workflows while waiting for an app or page to render).
+```json
+{"token":"...","action":"sleep","ms":1500}
 ```
 
 ### `batch`

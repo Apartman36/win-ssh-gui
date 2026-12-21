@@ -169,7 +169,13 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 cmd.append("--png")
             if a.get("virtual_screen"):
                 cmd.append("--virtual-screen")
-            return call_cli(cmd)
+            ok, out = call_cli(cmd)
+            if not ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) == 0:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return ok, out
         if name == "win_gui_uia":
             return call_cli(["uia", "--max", str(int(a.get("max", 60))), "--depth", str(int(a.get("depth", 8)))])
         if name == "win_gui_focus":
@@ -196,7 +202,24 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 cmd += ["--", str(a.get("text", ""))]
             return call_cli(cmd)
         if name == "win_gui_batch":
-            return call_cli(["batch", json.dumps(a["steps"], ensure_ascii=False)], timeout=120)
+            steps = a["steps"]
+            cmd = ["batch", json.dumps(steps, ensure_ascii=False)]
+            tmp_path = None
+            has_shot = isinstance(steps, list) and any(
+                isinstance(s, dict) and (s.get("action") == "shot" or s.get("want_shot"))
+                for s in steps
+            )
+            if has_shot:
+                fd, tmp_path = tempfile.mkstemp(prefix="win-ssh-gui-batch-", suffix=".jpg")
+                os.close(fd)
+                cmd += ["--shot", tmp_path]
+            ok, out = call_cli(cmd, timeout=120)
+            if tmp_path and (not ok or (os.path.exists(tmp_path) and os.path.getsize(tmp_path) == 0)):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            return ok, out
         return False, json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
     except (KeyError, ValueError, TypeError) as exc:
         return False, json.dumps({"ok": False, "error": f"Invalid arguments: {exc}"})
