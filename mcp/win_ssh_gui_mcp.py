@@ -4,6 +4,7 @@
 Compatible with Claude Code, Cursor, Antigravity, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without requiring external MCP SDK packages.
 """
+import base64
 import json
 import os
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+VERSION = "1.1.0"
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 
 TOOLS = [
@@ -26,7 +28,7 @@ TOOLS = [
     },
     {
         "name": "win_gui_shot",
-        "description": "Capture a DPI-aware screenshot of the remote Windows desktop into a private temp file.",
+        "description": "Capture a DPI-aware screenshot of the remote Windows desktop (returns native MCP image content + metadata).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,6 +71,21 @@ TOOLS = [
                 "wait_ms": {"type": "integer", "default": 350},
             },
             "required": ["x", "y"],
+        },
+    },
+    {
+        "name": "win_gui_click_uia",
+        "description": "Find a UI element by name or AutomationId in the foreground Windows UIA tree and click its center.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "role": {"type": "string", "default": ""},
+                "right": {"type": "boolean", "default": False},
+                "double": {"type": "boolean", "default": False},
+                "wait_ms": {"type": "integer", "default": 350},
+            },
+            "required": ["query"],
         },
     },
     {
@@ -154,12 +171,31 @@ def call_cli(args: list, timeout: int = 90) -> tuple:
         return False, json.dumps({"ok": False, "error": str(exc)})
 
 
+def build_image_content(ok: bool, out: str, tmp_path: str | None) -> tuple:
+    blocks = [{"type": "text", "text": out}]
+    if tmp_path:
+        try:
+            if ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
+                raw = Path(tmp_path).read_bytes()
+                mime = "image/png" if tmp_path.lower().endswith(".png") else "image/jpeg"
+                blocks.append({"type": "image", "data": base64.b64encode(raw).decode("ascii"), "mimeType": mime})
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+    return ok, blocks
+
+
 def dispatch_tool(name: str, a: dict) -> tuple:
     try:
         if name == "win_gui_ping":
-            return call_cli(["ping"])
+            ok, out = call_cli(["ping"])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_status":
-            return call_cli(["status"])
+            ok, out = call_cli(["status"])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_shot":
             ext = ".png" if a.get("png") else ".jpg"
             fd, tmp_path = tempfile.mkstemp(prefix="win-ssh-gui-", suffix=ext)
@@ -170,37 +206,51 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if a.get("virtual_screen"):
                 cmd.append("--virtual-screen")
             ok, out = call_cli(cmd)
-            if not ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) == 0:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            return ok, out
+            return build_image_content(ok, out, tmp_path)
         if name == "win_gui_uia":
-            return call_cli(["uia", "--max", str(int(a.get("max", 60))), "--depth", str(int(a.get("depth", 8)))])
+            ok, out = call_cli(["uia", "--max", str(int(a.get("max", 60))), "--depth", str(int(a.get("depth", 8)))])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_focus":
-            return call_cli(["focus", "--", str(a["query"])])
+            ok, out = call_cli(["focus", "--", str(a["query"])])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_click":
             cmd = ["click", str(int(a["x"])), str(int(a["y"])), "--wait-ms", str(int(a.get("wait_ms", 350)))]
             if a.get("right"):
                 cmd.append("--right")
             if a.get("double"):
                 cmd.append("--double")
-            return call_cli(cmd)
+            ok, out = call_cli(cmd)
+            return ok, [{"type": "text", "text": out}]
+        if name == "win_gui_click_uia":
+            cmd = ["click-uia", "--wait-ms", str(int(a.get("wait_ms", 350)))]
+            if a.get("role"):
+                cmd += ["--role", str(a["role"])]
+            if a.get("right"):
+                cmd.append("--right")
+            if a.get("double"):
+                cmd.append("--double")
+            cmd += ["--", str(a["query"])]
+            ok, out = call_cli(cmd)
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_drag":
-            return call_cli(["drag", str(int(a["x1"])), str(int(a["y1"])), str(int(a["x2"])), str(int(a["y2"])), "--steps", str(int(a.get("steps", 12)))])
+            ok, out = call_cli(["drag", str(int(a["x1"])), str(int(a["y1"])), str(int(a["x2"])), str(int(a["y2"])), "--steps", str(int(a.get("steps", 12)))])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_scroll":
-            return call_cli(["scroll", str(int(a["x"])), str(int(a["y"])), str(int(a.get("delta", -600)))])
+            ok, out = call_cli(["scroll", str(int(a["x"])), str(int(a["y"])), str(int(a.get("delta", -600)))])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_type":
-            return call_cli(["type", "--", str(a["text"])])
+            ok, out = call_cli(["type", "--", str(a["text"])])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_key":
-            return call_cli(["key", "--", str(a["combo"])])
+            ok, out = call_cli(["key", "--", str(a["combo"])])
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_clipboard":
             mode = str(a["mode"])
             cmd = ["clipboard", mode]
             if mode == "set":
                 cmd += ["--", str(a.get("text", ""))]
-            return call_cli(cmd)
+            ok, out = call_cli(cmd)
+            return ok, [{"type": "text", "text": out}]
         if name == "win_gui_batch":
             steps = a["steps"]
             cmd = ["batch", json.dumps(steps, ensure_ascii=False)]
@@ -216,15 +266,10 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 os.close(fd)
                 cmd += ["--shot", tmp_path]
             ok, out = call_cli(cmd, timeout=120)
-            if tmp_path and (not ok or (os.path.exists(tmp_path) and os.path.getsize(tmp_path) == 0)):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            return ok, out
-        return False, json.dumps({"ok": False, "error": f"Unknown tool: {name}"})
+            return build_image_content(ok, out, tmp_path)
+        return False, [{"type": "text", "text": json.dumps({"ok": False, "error": f"Unknown tool: {name}"})}]
     except (KeyError, ValueError, TypeError) as exc:
-        return False, json.dumps({"ok": False, "error": f"Invalid arguments: {exc}"})
+        return False, [{"type": "text", "text": json.dumps({"ok": False, "error": f"Invalid arguments: {exc}"})}]
 
 
 def reply(obj: dict) -> None:
@@ -260,7 +305,7 @@ def main() -> None:
             res = {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "win-ssh-gui", "version": "1.0.0"},
+                "serverInfo": {"name": "win-ssh-gui", "version": VERSION},
             }
             if rid is not None:
                 reply({"jsonrpc": "2.0", "id": rid, "result": res})
@@ -283,9 +328,9 @@ def main() -> None:
                 if rid is not None:
                     reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}})
                 continue
-            ok, out = dispatch_tool(str(params.get("name", "")), tool_args)
+            ok, content = dispatch_tool(str(params.get("name", "")), tool_args)
             if rid is not None:
-                reply({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": out}], "isError": not ok}})
+                reply({"jsonrpc": "2.0", "id": rid, "result": {"content": content, "isError": not ok}})
         else:
             if rid is not None:
                 reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}})

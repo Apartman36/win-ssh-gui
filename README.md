@@ -3,9 +3,9 @@
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/tag/v1.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-![MCP: 12 tools](https://img.shields.io/badge/MCP-12_tools-blue)
+![MCP: 13 tools](https://img.shields.io/badge/MCP-13_tools-blue)
 
-**Control any Windows desktop from a remote Linux AI agent over SSH — 27 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~8 MB idle RAM, ~0.3–0.5s latency, no exposed ports.**
+**Control any Windows desktop from a remote Linux, macOS, or Windows AI agent over SSH — 27 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~8 MB idle RAM, ~0.3–0.5s latency, no exposed ports.**
 
 ![Demo: remote mouse drag slider + glowing virtual keyboard with live ticking clock](assets/demo-promo.gif)
 
@@ -20,7 +20,7 @@ Most Windows "Computer Use" / MCP tools assume the AI agent runs **locally on th
 - **Hybrid Perception (`UIA + Vision`):** extracts Windows UI Automation trees for native apps (40+ controls in <1s) and streams `1920×1200` JPEG/PNG screenshots directly inside the same SSH connection (~1.05s, no `scp`, no temp files).
 - **Layout-independent Unicode typing:** uses Win32 `SendInput` (`KEYEVENTF_UNICODE`) — types English, Cyrillic, symbols, and emojis regardless of active Windows keyboard layout.
 - **DPI-safe & Batch-native:** `PER_MONITOR_AWARE_V2` 1:1 physical pixel mapping + single-round-trip `batch` workflows with automatic timeout calculation.
-- **MCP-ready:** includes a zero-dependency stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`) for Claude Code, Cursor, Antigravity, OpenClaw, and Hermes.
+- **MCP-ready (`v1.1`):** zero-dependency stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`, 13 tools) with **native MCP `image` content blocks** for `win_gui_shot`/`win_gui_batch`, `win_gui_click_uia`, and 1-command `uvx`/`pipx` install.
 
 ---
 
@@ -86,9 +86,10 @@ This uploads `windows/win-ssh-gui.cs`, compiles it on Windows with `csc.exe`, re
 # Dump Windows UI Automation tree of active window
 ./cli/win-ssh-gui uia --max 50
 
-# Focus window (preserves maximized state), click, drag, scroll, type Unicode, clipboard
+# Focus window (preserves maximized state), click by coordinates OR by UIA element name
 ./cli/win-ssh-gui focus "chrome"
 ./cli/win-ssh-gui click 800 290 --shot /tmp/after.jpg
+./cli/win-ssh-gui click-uia "Save" --role Button
 ./cli/win-ssh-gui drag 200 300 600 300 --steps 12
 ./cli/win-ssh-gui type "Hello, world! Café 🚀"
 ./cli/win-ssh-gui clipboard get
@@ -97,8 +98,19 @@ This uploads `windows/win-ssh-gui.cs`, compiles it on Windows with `csc.exe`, re
 ./cli/win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":"Ctrl+l"},{"action":"type","text":"https://github.com/trending"},{"action":"key","combo":"Enter","wait_ms":3000},{"action":"shot"}]' --shot /tmp/gh.jpg
 ```
 
-### 4. Optional: Connect as an MCP Server
+### 4. Optional: Connect as an MCP Server (1-line `uvx` or local script)
 Add to your MCP config (Claude Code, Cursor, Antigravity, OpenClaw, Hermes):
+```json
+{
+  "mcpServers": {
+    "win-ssh-gui": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/Apartman36/win-ssh-gui", "win-ssh-gui-mcp"]
+    }
+  }
+}
+```
+Or run directly from a local checkout without `uvx`:
 ```json
 {
   "mcpServers": {
