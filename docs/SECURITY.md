@@ -7,9 +7,10 @@
 ### Built-in Protections
 1. **Loopback-only binding (`127.0.0.1`):** `win-ssh-gui.exe` binds strictly to `IPAddress.Loopback`. It is never reachable from Wi-Fi, LAN, or the public internet.
 2. **SSH transport encryption:** All traffic travels through OpenSSH (`ssh -W 127.0.0.1:<port>`) authenticated with your SSH private key.
-3. **Per-install random token:** On first start, the listener generates a 192-bit random hex token (`win-ssh-gui.token`, 48 hex chars) inside `%USERPROFILE%\.ssh\`. Every JSON request must present this token, preventing unauthorized local processes or browsers from talking to the loopback socket.
-4. **Lock-screen guardrail (`LogonUI`):** Before executing any mutating action or screenshot, the listener checks whether `LogonUI.exe` is running and refuses the request rather than clicking blindly.
-5. **Zero third-party binaries:** Compiled directly on the target Windows host from a single auditable C# file (`windows/win-ssh-gui.cs`) using Microsoft's built-in .NET Framework compiler (`csc.exe`).
+3. **Per-install random token with restricted ACLs & constant-time check:** On first start, the listener generates a 192-bit random hex token (`win-ssh-gui.token`, 48 hex chars) inside `%USERPROFILE%\.ssh\`, locks its NTFS ACL to the current user (`HardenTokenAcl`), and validates every JSON request using constant-time byte comparison (`FixedTimeTokenEquals`), preventing unauthorized local processes or browsers from talking to the loopback socket.
+4. **Bounded request size (`1 MB`):** Incoming NDJSON requests are capped at `1,048,576` bytes (`MAX_REQ_BYTES`) to prevent memory exhaustion on the loopback listener.
+5. **Lock-screen guardrail (`LogonUI`):** Before executing any mutating action or screenshot, the listener checks whether `LogonUI.exe` is running and refuses the request rather than clicking blindly.
+6. **Zero third-party binaries:** Compiled directly on the target Windows host from a single auditable C# file (`windows/win-ssh-gui.cs`) using Microsoft's built-in .NET Framework compiler (`csc.exe`).
 
 ---
 

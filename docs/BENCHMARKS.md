@@ -12,8 +12,8 @@ Raw JSON output: [`benchmarks/results-2026-12-20.json`](../benchmarks/results-20
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | **Gen 1 (Ad-hoc)** | Temp `.ps1` + `schtasks /Create` + `Add-Type` + `scp` PNG | ~11–12 s | ~12 s (~720 KB) | ~45 s | 0 MB |
 | **Gen 2 (On-demand PS1)** | Pre-registered `schtasks /Run` + PowerShell | 4.1 s | ~5.5 s (~720 KB) | ~18–20 s | 0 MB |
-| **Gen 3 (Native EXE, cold SSH)** | 20 KB C# `csc.exe` + `ssh -W` | 1.89 s | 3.11 s (~180 KB) | ~4.5 s | ~8–21 MB |
-| **Gen 4 (`v1.0.0`, ControlMaster)** | **20 KB C# EXE + `ssh -W` + `ControlMaster` + `batch`** | **0.29–0.53 s** | **1.05 s (JPEG)** | **~2.3–3.5 s** | **~8–24 MB** |
+| **Gen 3 (C# `.exe`, cold SSH)** | 27 KB C# `csc.exe` + `ssh -W` | 1.89 s | 3.11 s (~180 KB) | ~4.5 s | ~8–21 MB |
+| **Gen 4 (`v1.0.0`, ControlMaster)** | **27 KB C# `.exe` + `ssh -W` + `ControlMaster` + `batch`** | **0.31–0.53 s** | **1.05 s (JPEG)** | **~2.3–3.5 s** | **~8–24 MB** |
 
 ---
 
