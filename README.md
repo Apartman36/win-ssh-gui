@@ -1,5 +1,10 @@
 # win-ssh-gui
 
+[![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/tag/v1.0.0)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+![MCP: 12 tools](https://img.shields.io/badge/MCP-12_tools-blue)
+
 **Control any Windows desktop from a remote Linux AI agent over SSH — 27 KB native C# binary, zero dependencies, ~8 MB idle RAM, 0.3s latency, no open ports.**
 
 ![Demo: remote mouse drag slider + glowing virtual keyboard with live ticking clock](assets/demo-promo.gif)
@@ -104,6 +109,19 @@ Add to your MCP config (Claude Code, Cursor, Antigravity, OpenClaw, Hermes):
   }
 }
 ```
+
+---
+
+## FAQ
+
+**Does it trigger Windows Defender / SmartScreen?**
+`win-ssh-gui` does not ship precompiled binaries. `win-ssh-gui init` compiles a single auditable C# file (`windows/win-ssh-gui.cs`) directly on your own Windows host using Microsoft's built-in `csc.exe`, and binds strictly to `127.0.0.1` with a per-install token.
+
+**Why not VNC, RDP, or a local Python/Node MCP server?**
+VNC/RDP require open ports or VPN layers and don't expose Windows UI Automation trees. Local Python/Node MCP servers eat 100–300 MB RAM and assume your AI agent runs on the same Windows machine. `win-ssh-gui` bridges a **remote Linux agent** over an existing SSH / reverse-SSH tunnel in **27 KB** and **~8 MB idle RAM**.
+
+**Is `csc.exe` preinstalled on Windows 10 and Windows 11?**
+Yes — `.NET Framework 4.x` (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) is built into Windows 10 and Windows 11 out of the box (verified on every push by our `windows-latest` GitHub Actions CI).
 
 ---
 
