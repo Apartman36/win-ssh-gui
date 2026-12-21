@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
@@ -252,7 +253,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "1.0.0";
+        private const string VERSION = "1.2.0";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private static int _port = 18799;
@@ -523,7 +524,7 @@ namespace WinSshGui
             };
         }
 
-        private static Dictionary<string, object> CaptureScreenBase64(string format, long quality, int monitorIndex, bool virtualScreen)
+        private static Dictionary<string, object> CaptureScreenBase64(string format, long quality, int monitorIndex, bool virtualScreen, int maxWidth)
         {
             quality = Math.Max(1L, Math.Min(100L, quality));
             Rectangle b;
@@ -534,33 +535,65 @@ namespace WinSshGui
             else
                 b = Screen.PrimaryScreen.Bounds;
 
-            using (Bitmap bmp = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb))
-            using (Graphics g = Graphics.FromImage(bmp))
+            using (Bitmap rawBmp = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb))
             {
-                g.CopyFromScreen(b.Location, Point.Empty, b.Size);
-                using (MemoryStream ms = new MemoryStream())
+                using (Graphics g = Graphics.FromImage(rawBmp))
                 {
-                    bool usePng = string.Equals(format, "png", StringComparison.OrdinalIgnoreCase);
-                    if (usePng)
+                    g.CopyFromScreen(b.Location, Point.Empty, b.Size);
+                }
+
+                Bitmap outBmp = rawBmp;
+                Bitmap resizedBmp = null;
+                int outW = b.Width;
+                int outH = b.Height;
+                if (maxWidth >= 64 && b.Width > maxWidth)
+                {
+                    outW = maxWidth;
+                    outH = Math.Max(1, (int)Math.Round(b.Height * (maxWidth / (double)b.Width)));
+                    resizedBmp = new Bitmap(outW, outH, PixelFormat.Format24bppRgb);
+                    using (Graphics rg = Graphics.FromImage(resizedBmp))
                     {
-                        bmp.Save(ms, ImageFormat.Png);
+                        rg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        rg.CompositingQuality = CompositingQuality.HighSpeed;
+                        rg.DrawImage(rawBmp, 0, 0, outW, outH);
                     }
-                    else
+                    outBmp = resizedBmp;
+                }
+
+                try
+                {
+                    using (MemoryStream ms = new MemoryStream())
                     {
-                        using (EncoderParameters ep = new EncoderParameters(1))
-                        using (EncoderParameter qp = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality))
+                        bool usePng = string.Equals(format, "png", StringComparison.OrdinalIgnoreCase);
+                        if (usePng)
                         {
-                            ep.Param[0] = qp;
-                            bmp.Save(ms, JpegCodec, ep);
+                            outBmp.Save(ms, ImageFormat.Png);
                         }
+                        else
+                        {
+                            using (EncoderParameters ep = new EncoderParameters(1))
+                            using (EncoderParameter qp = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality))
+                            {
+                                ep.Param[0] = qp;
+                                outBmp.Save(ms, JpegCodec, ep);
+                            }
+                        }
+                        byte[] bytes = ms.ToArray();
+                        return new Dictionary<string, object>
+                        {
+                            {"format", usePng ? "png" : "jpeg"}, {"bytes", bytes.Length},
+                            {"x", b.X}, {"y", b.Y},
+                            {"width", outW}, {"height", outH},
+                            {"orig_width", b.Width}, {"orig_height", b.Height},
+                            {"scale_x", Math.Round(b.Width / (double)outW, 4)},
+                            {"scale_y", Math.Round(b.Height / (double)outH, 4)},
+                            {"data_b64", Convert.ToBase64String(bytes)}
+                        };
                     }
-                    byte[] bytes = ms.ToArray();
-                    return new Dictionary<string, object>
-                    {
-                        {"format", usePng ? "png" : "jpeg"}, {"bytes", bytes.Length},
-                        {"x", b.X}, {"y", b.Y}, {"width", b.Width}, {"height", b.Height},
-                        {"data_b64", Convert.ToBase64String(bytes)}
-                    };
+                }
+                finally
+                {
+                    if (resizedBmp != null) resizedBmp.Dispose();
                 }
             }
         }
@@ -755,7 +788,8 @@ namespace WinSshGui
                 case "shot":
                     resp["image"] = CaptureScreenBase64(
                         GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82),
-                        GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
+                        GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"),
+                        GetInt(req, "max_width", 0));
                     resp["screen"] = GetScreenInfo();
                     break;
 
@@ -931,7 +965,10 @@ namespace WinSshGui
         private static void AttachPostAction(Dictionary<string, object> req, Dictionary<string, object> resp)
         {
             if (GetBool(req, "want_shot"))
-                resp["image"] = CaptureScreenBase64(GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82), GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"));
+                resp["image"] = CaptureScreenBase64(
+                    GetStr(req, "format", "jpeg"), GetInt(req, "quality", 82),
+                    GetInt(req, "monitor", -1), GetBool(req, "virtual_screen"),
+                    GetInt(req, "max_width", 0));
             resp["screen"] = GetScreenInfo();
         }
 

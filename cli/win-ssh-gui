@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
@@ -77,6 +77,22 @@ def load_config(args) -> dict:
         ),
         "control_persist": str(pick(None, "WIN_SSH_GUI_CONTROL_PERSIST", "control_persist", "120")),
     })
+
+
+def load_default_config(config_path: str = "") -> dict:
+    ns = argparse.Namespace(
+        config=config_path,
+        host="",
+        ssh_port="",
+        key="",
+        gui_port=None,
+        task_name="",
+        remote_dir="",
+        exe_name="",
+        token_name="",
+        token_cache="",
+    )
+    return load_config(ns)
 
 
 def control_socket_path() -> str:
@@ -358,6 +374,7 @@ def main() -> int:
     p_shot.add_argument("--quality", type=int, default=82)
     p_shot.add_argument("--monitor", type=int, default=-1)
     p_shot.add_argument("--virtual-screen", action="store_true")
+    p_shot.add_argument("--max-width", type=int, default=0, help="Downscale screenshot to max width in px (e.g. 1280 for faster LLM vision; 0 = native)")
 
     p_uia = sub.add_parser("uia", help="Dump Windows UI Automation tree of foreground window")
     p_uia.add_argument("--max", type=int, default=60)
@@ -451,7 +468,7 @@ def main() -> int:
     elif args.cmd == "status":
         payload = {"action": "status"}
     elif args.cmd == "shot":
-        payload = {"action": "shot", "format": fmt, "quality": args.quality, "monitor": args.monitor, "virtual_screen": args.virtual_screen}
+        payload = {"action": "shot", "format": fmt, "quality": args.quality, "monitor": args.monitor, "virtual_screen": args.virtual_screen, "max_width": args.max_width}
         shot_dest = args.output
     elif args.cmd == "uia":
         payload = {"action": "uia", "max": args.max, "depth": args.depth}

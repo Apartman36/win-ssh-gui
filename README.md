@@ -20,7 +20,7 @@ Most Windows "Computer Use" / MCP tools assume the AI agent runs **locally on th
 - **Hybrid Perception (`UIA + Vision`):** extracts Windows UI Automation trees for native apps (40+ controls in <1s) and streams `1920×1200` JPEG/PNG screenshots directly inside the same SSH connection (~1.05s, no `scp`, no temp files).
 - **Layout-independent Unicode typing:** uses Win32 `SendInput` (`KEYEVENTF_UNICODE`) — types English, Cyrillic, symbols, and emojis regardless of active Windows keyboard layout.
 - **DPI-safe & Batch-native:** `PER_MONITOR_AWARE_V2` 1:1 physical pixel mapping + single-round-trip `batch` workflows with automatic timeout calculation.
-- **MCP-ready (`v1.1`):** zero-dependency stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`, 13 tools) with **native MCP `image` content blocks** for `win_gui_shot`/`win_gui_batch`, `win_gui_click_uia`, and 1-command `uvx`/`pipx` install.
+- **MCP-ready (`v1.2`):** zero-dependency in-process stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`, 13 tools, zero Python subprocess spawn per call) with **native MCP `image` content blocks**, `--max-width 1280` downscaling for faster LLM vision, `win_gui_click_uia`, and 1-command `uvx`/`pipx` install.
 
 ---
 
@@ -80,8 +80,8 @@ This uploads `windows/win-ssh-gui.cs`, compiles it on Windows with `csc.exe`, re
 # Check lock status, monitors, and open windows
 ./cli/win-ssh-gui status
 
-# Capture 1920x1200 JPEG screenshot (or --png / --monitor 1 / --virtual-screen)
-./cli/win-ssh-gui shot -o /tmp/screen.jpg
+# Capture 1920x1200 JPEG screenshot (or --max-width 1280 / --png / --monitor 1 / --virtual-screen)
+./cli/win-ssh-gui shot -o /tmp/screen.jpg --max-width 1280
 
 # Dump Windows UI Automation tree of active window
 ./cli/win-ssh-gui uia --max 50

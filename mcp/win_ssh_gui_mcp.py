@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v1.2.0.
 
 Compatible with Claude Code, Cursor, Antigravity, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without requiring external MCP SDK packages.
+In v1.2.0+, loads the CLI module in-process (zero Python subprocess spawn per call)
+and streams screenshots directly from RAM as native MCP image content blocks.
 """
-import base64
+import importlib.machinery
+import importlib.util
 import json
 import os
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 
 TOOLS = [
@@ -28,13 +29,15 @@ TOOLS = [
     },
     {
         "name": "win_gui_shot",
-        "description": "Capture a DPI-aware screenshot of the remote Windows desktop (returns native MCP image content + metadata).",
+        "description": "Capture a DPI-aware screenshot of the remote Windows desktop (returns native MCP image content + metadata; defaults to max_width=1280 for fast LLM vision, pass 0 for native 1:1).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "png": {"type": "boolean", "default": False},
                 "monitor": {"type": "integer", "default": -1},
                 "virtual_screen": {"type": "boolean", "default": False},
+                "max_width": {"type": "integer", "default": 1280},
+                "quality": {"type": "integer", "default": 82},
             },
         },
     },
@@ -159,117 +162,148 @@ TOOLS = [
     },
 ]
 
-
-def call_cli(args: list, timeout: int = 90) -> tuple:
-    try:
-        p = subprocess.run([sys.executable, CLI] + args, capture_output=True, text=True, timeout=timeout)
-        out = p.stdout.strip() or p.stderr.strip()
-        return (p.returncode == 0), out
-    except subprocess.TimeoutExpired:
-        return False, json.dumps({"ok": False, "error": f"CLI timed out after {timeout}s"})
-    except Exception as exc:
-        return False, json.dumps({"ok": False, "error": str(exc)})
+_CLI_MOD = None
 
 
-def build_image_content(ok: bool, out: str, tmp_path: str | None) -> tuple:
-    blocks = [{"type": "text", "text": out}]
-    if tmp_path:
-        try:
-            if ok and os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
-                raw = Path(tmp_path).read_bytes()
-                mime = "image/png" if tmp_path.lower().endswith(".png") else "image/jpeg"
-                blocks.append({"type": "image", "data": base64.b64encode(raw).decode("ascii"), "mimeType": mime})
-        finally:
-            try:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-            except OSError:
-                pass
+def _get_cli_module():
+    global _CLI_MOD
+    if _CLI_MOD is None:
+        loader = importlib.machinery.SourceFileLoader("win_ssh_gui_cli_inproc", CLI)
+        spec = importlib.util.spec_from_loader("win_ssh_gui_cli_inproc", loader)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Failed to load CLI module from {CLI}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CLI_MOD = mod
+    return _CLI_MOD
+
+
+def response_to_content(resp: dict) -> tuple:
+    ok = bool(resp.get("ok"))
+    img = resp.pop("image", None)
+    blocks = []
+    if isinstance(img, dict) and img.get("data_b64"):
+        fmt = str(img.get("format", "jpeg")).lower()
+        mime = "image/png" if fmt == "png" else "image/jpeg"
+        resp["shot_format"] = fmt
+        resp["shot_bytes"] = img.get("bytes")
+        resp["shot_size"] = [img.get("width", 0), img.get("height", 0)]
+        if img.get("orig_width"):
+            resp["shot_orig_size"] = [img.get("orig_width"), img.get("orig_height")]
+        blocks.append({"type": "text", "text": json.dumps(resp, ensure_ascii=False)})
+        blocks.append({"type": "image", "data": img["data_b64"], "mimeType": mime})
+    else:
+        blocks.append({"type": "text", "text": json.dumps(resp, ensure_ascii=False)})
     return ok, blocks
 
 
 def dispatch_tool(name: str, a: dict) -> tuple:
     try:
+        cli = _get_cli_module()
+        cfg = cli.load_default_config(os.environ.get("WIN_SSH_GUI_CONFIG", ""))
+        timeout = 20
+
         if name == "win_gui_ping":
-            ok, out = call_cli(["ping"])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_status":
-            ok, out = call_cli(["status"])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_shot":
-            ext = ".png" if a.get("png") else ".jpg"
-            fd, tmp_path = tempfile.mkstemp(prefix="win-ssh-gui-", suffix=ext)
-            os.close(fd)
-            cmd = ["shot", "-o", tmp_path, "--monitor", str(int(a.get("monitor", -1)))]
-            if a.get("png"):
-                cmd.append("--png")
-            if a.get("virtual_screen"):
-                cmd.append("--virtual-screen")
-            ok, out = call_cli(cmd)
-            return build_image_content(ok, out, tmp_path)
-        if name == "win_gui_uia":
-            ok, out = call_cli(["uia", "--max", str(int(a.get("max", 60))), "--depth", str(int(a.get("depth", 8)))])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_focus":
-            ok, out = call_cli(["focus", "--", str(a["query"])])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_click":
-            cmd = ["click", str(int(a["x"])), str(int(a["y"])), "--wait-ms", str(int(a.get("wait_ms", 350)))]
-            if a.get("right"):
-                cmd.append("--right")
-            if a.get("double"):
-                cmd.append("--double")
-            ok, out = call_cli(cmd)
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_click_uia":
-            cmd = ["click-uia", "--wait-ms", str(int(a.get("wait_ms", 350)))]
-            if a.get("role"):
-                cmd += ["--role", str(a["role"])]
-            if a.get("right"):
-                cmd.append("--right")
-            if a.get("double"):
-                cmd.append("--double")
-            cmd += ["--", str(a["query"])]
-            ok, out = call_cli(cmd)
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_drag":
-            ok, out = call_cli(["drag", str(int(a["x1"])), str(int(a["y1"])), str(int(a["x2"])), str(int(a["y2"])), "--steps", str(int(a.get("steps", 12)))])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_scroll":
-            ok, out = call_cli(["scroll", str(int(a["x"])), str(int(a["y"])), str(int(a.get("delta", -600)))])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_type":
-            ok, out = call_cli(["type", "--", str(a["text"])])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_key":
-            ok, out = call_cli(["key", "--", str(a["combo"])])
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_clipboard":
-            mode = str(a["mode"])
-            cmd = ["clipboard", mode]
-            if mode == "set":
-                cmd += ["--", str(a.get("text", ""))]
-            ok, out = call_cli(cmd)
-            return ok, [{"type": "text", "text": out}]
-        if name == "win_gui_batch":
+            payload = {"action": "ping"}
+        elif name == "win_gui_status":
+            payload = {"action": "status"}
+        elif name == "win_gui_shot":
+            payload = {
+                "action": "shot",
+                "format": "png" if a.get("png") else "jpeg",
+                "quality": int(a.get("quality", 82)),
+                "monitor": int(a.get("monitor", -1)),
+                "virtual_screen": bool(a.get("virtual_screen", False)),
+                "max_width": int(a.get("max_width", 1280)),
+            }
+        elif name == "win_gui_uia":
+            payload = {"action": "uia", "max": int(a.get("max", 60)), "depth": int(a.get("depth", 8))}
+        elif name == "win_gui_focus":
+            payload = {"action": "focus", "query": str(a["query"])}
+        elif name == "win_gui_click":
+            payload = {
+                "action": "click",
+                "x": int(a["x"]),
+                "y": int(a["y"]),
+                "right": bool(a.get("right", False)),
+                "double": bool(a.get("double", False)),
+                "wait_ms": int(a.get("wait_ms", 350)),
+            }
+        elif name == "win_gui_click_uia":
+            uia_resp = cli.send_request(cfg, {"action": "uia", "max": 80, "depth": 8}, timeout=20)
+            if not uia_resp.get("ok"):
+                return response_to_content(uia_resp)
+            q = str(a["query"]).lower()
+            role_f = str(a.get("role", "")).lower().strip()
+            matched = None
+            for el in uia_resp.get("elements") or []:
+                if role_f and str(el.get("role", "")).lower() != role_f:
+                    continue
+                if q in str(el.get("name", "")).lower() or q in str(el.get("id", "")).lower():
+                    matched = el
+                    break
+            if not matched or not matched.get("center") or len(matched["center"]) < 2:
+                return response_to_content({
+                    "ok": False,
+                    "action": "click-uia",
+                    "error": f"UIA element not found: {a['query']!r}",
+                    "scanned": len(uia_resp.get("elements") or []),
+                })
+            cx, cy = int(matched["center"][0]), int(matched["center"][1])
+            click_resp = cli.send_request(
+                cfg,
+                {
+                    "action": "click",
+                    "x": cx,
+                    "y": cy,
+                    "right": bool(a.get("right", False)),
+                    "double": bool(a.get("double", False)),
+                    "wait_ms": int(a.get("wait_ms", 350)),
+                },
+                timeout=20,
+            )
+            click_resp["action"] = "click-uia"
+            click_resp["matched"] = matched
+            return response_to_content(click_resp)
+        elif name == "win_gui_drag":
+            payload = {
+                "action": "drag",
+                "x1": int(a["x1"]),
+                "y1": int(a["y1"]),
+                "x2": int(a["x2"]),
+                "y2": int(a["y2"]),
+                "steps": int(a.get("steps", 12)),
+            }
+        elif name == "win_gui_scroll":
+            payload = {
+                "action": "scroll",
+                "x": int(a["x"]),
+                "y": int(a["y"]),
+                "delta": int(a.get("delta", -600)),
+            }
+        elif name == "win_gui_type":
+            txt = str(a["text"])
+            payload = {"action": "type", "text": txt}
+            timeout = max(20, int(len(txt) * 0.02) + 15)
+        elif name == "win_gui_key":
+            payload = {"action": "key", "combo": str(a["combo"])}
+        elif name == "win_gui_clipboard":
+            payload = {"action": "clipboard", "mode": str(a["mode"]), "text": str(a.get("text", ""))}
+        elif name == "win_gui_batch":
             steps = a["steps"]
-            cmd = ["batch", json.dumps(steps, ensure_ascii=False)]
-            tmp_path = None
-            shot_steps = [
-                s for s in steps
-                if isinstance(s, dict) and (s.get("action") == "shot" or s.get("want_shot"))
-            ] if isinstance(steps, list) else []
-            if shot_steps:
-                last_fmt = str(shot_steps[-1].get("format", "jpeg")).lower()
-                ext = ".png" if last_fmt == "png" else ".jpg"
-                fd, tmp_path = tempfile.mkstemp(prefix="win-ssh-gui-batch-", suffix=ext)
-                os.close(fd)
-                cmd += ["--shot", tmp_path]
-            ok, out = call_cli(cmd, timeout=120)
-            return build_image_content(ok, out, tmp_path)
-        return False, [{"type": "text", "text": json.dumps({"ok": False, "error": f"Unknown tool: {name}"})}]
+            if not isinstance(steps, list):
+                raise ValueError("steps must be a list")
+            payload = {"action": "batch", "steps": steps}
+            timeout = cli.estimate_batch_timeout(steps)
+        else:
+            return False, [{"type": "text", "text": json.dumps({"ok": False, "error": f"Unknown tool: {name}"})}]
+
+        resp = cli.send_request(cfg, payload, timeout=timeout)
+        return response_to_content(resp)
     except (KeyError, ValueError, TypeError) as exc:
         return False, [{"type": "text", "text": json.dumps({"ok": False, "error": f"Invalid arguments: {exc}"})}]
+    except Exception as exc:
+        return False, [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)})}]
 
 
 def reply(obj: dict) -> None:
