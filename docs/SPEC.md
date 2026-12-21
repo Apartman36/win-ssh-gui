@@ -32,11 +32,11 @@ Health check returning version, PID, port, current WorkingSet RAM (`ram_mb`), an
 Returns lock-screen state (`locked`), active window info (`screen`), all connected displays (`monitors`), and up to 30 visible top-level windows (`windows`).
 
 ### `shot`
-Captures the primary monitor (`monitor: -1`), a specific monitor (`monitor: 0, 1, ...`), or the full multi-monitor desktop (`virtual_screen: true`).
+Captures the primary monitor (`monitor: -1`), a specific monitor (`monitor: 0, 1, ...`), or the full multi-monitor desktop (`virtual_screen: true`). Set `max_width` (e.g. `1280`) to downscale on Windows before encoding (`0` = native 1:1).
 ```json
-{"token":"...","action":"shot","format":"jpeg","quality":82,"monitor":-1,"virtual_screen":false}
+{"token":"...","action":"shot","format":"jpeg","quality":82,"monitor":-1,"virtual_screen":false,"max_width":1280}
 ```
-Response includes `image`: `{format, bytes, x, y, width, height, data_b64}`.
+Response includes `image`: `{format, bytes, x, y, width, height, orig_width, orig_height, scale_x, scale_y, data_b64}`.
 
 ### `uia`
 Walks the foreground window's Windows UI Automation (`ControlViewWalker`) tree and returns interactive elements (`Button`, `Edit`, `CheckBox`, `RadioButton`, `MenuItem`, `TabItem`, `Hyperlink`, `ListItem`, `ComboBox`, `TreeItem`, `Document`, `Text`).

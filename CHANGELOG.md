@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 — 2026-12-21
+- **On-device screenshot downscaling (`--max-width`):** `windows/win-ssh-gui.cs` now supports `max_width` (e.g. `1280` px via `InterpolationMode.HighQualityBicubic`), shrinking JPEG payload sizes ~2–3× for faster LLM vision over reverse-SSH while reporting `orig_width`, `orig_height`, `scale_x`, and `scale_y` for exact 1:1 physical coordinate mapping.
+- **Zero-subprocess in-process MCP adapter (`mcp/win_ssh_gui_mcp.py`):** loads `cli/win-ssh-gui` once in-process via `importlib` (eliminating Python subprocess spawn overhead on every tool call) and streams screenshots directly from RAM as native MCP `image` content blocks without touching disk temp files. `win_gui_shot` defaults to `max_width=1280` (pass `0` for native 1:1).
+
 ## 1.1.0 — 2026-12-21
 - **Native MCP `image` content blocks (`mcp/win_ssh_gui_mcp.py`):** `win_gui_shot` and `win_gui_batch` now return standard MCP `{"type": "image", "data": "<base64>", "mimeType": "image/jpeg|image/png"}` blocks alongside JSON metadata and automatically clean up temporary files, so Claude Desktop / Claude Code / Cursor see the Windows screen immediately in one tool call.
 - **UIA semantic click (`click-uia` / `win_gui_click_uia`):** new CLI subcommand and 13th MCP tool that queries the foreground Windows UI Automation tree by name/AutomationId (with optional `--role` filter) and clicks the matched element's exact physical center.
