@@ -1,0 +1,133 @@
+{
+  "timestamp_utc": "2026-12-20T19:14:31Z",
+  "version": "1.0.0",
+  "targets": [
+    {
+      "target": "X (Twitter)",
+      "kind": "web",
+      "url": "https://x.com/home",
+      "ok": true,
+      "wall_ms": 18399.5,
+      "win_exec_ms": 5569,
+      "active_window": "x.com/home?lang=ru - Google Chrome",
+      "shot_kb": 81.5,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Internet Archive",
+      "kind": "web",
+      "url": "https://archive.org",
+      "ok": true,
+      "wall_ms": 6248.6,
+      "win_exec_ms": 4755,
+      "active_window": "Internet Archive: Digital Library of Free & Borrowable Texts, Movies, Music & Wayback Machine - Google Chrome",
+      "shot_kb": 95.7,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "GitHub Trending",
+      "kind": "web",
+      "url": "https://github.com/trending",
+      "ok": true,
+      "wall_ms": 5519.1,
+      "win_exec_ms": 4489,
+      "active_window": "Trending repositories on GitHub today - Google Chrome",
+      "shot_kb": 209.1,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Hacker News",
+      "kind": "web",
+      "url": "https://news.ycombinator.com",
+      "ok": true,
+      "wall_ms": 4881.3,
+      "win_exec_ms": 3604,
+      "active_window": "Hacker News - Google Chrome",
+      "shot_kb": 235.8,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Wikipedia",
+      "kind": "web",
+      "url": "https://en.wikipedia.org/wiki/Model_Context_Protocol",
+      "ok": true,
+      "wall_ms": 6196.7,
+      "win_exec_ms": 4367,
+      "active_window": "Model Context Protocol - Wikipedia - Google Chrome",
+      "shot_kb": 367.6,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Reddit (r/LocalLLaMA)",
+      "kind": "web",
+      "url": "https://old.reddit.com/r/LocalLLaMA/",
+      "ok": true,
+      "wall_ms": 5736.0,
+      "win_exec_ms": 4706,
+      "active_window": "Добро пожаловать на Reddit! - Google Chrome",
+      "shot_kb": 112.7,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Stack Overflow",
+      "kind": "web",
+      "url": "https://stackoverflow.com/questions",
+      "ok": true,
+      "wall_ms": 5204.7,
+      "win_exec_ms": 4610,
+      "active_window": "Just a moment... - Google Chrome",
+      "shot_kb": 80.2,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Hugging Face Models",
+      "kind": "web",
+      "url": "https://huggingface.co/models",
+      "ok": true,
+      "wall_ms": 6922.9,
+      "win_exec_ms": 4862,
+      "active_window": "Models – Hugging Face - Google Chrome",
+      "shot_kb": 288.5,
+      "uia_count": 4,
+      "steps_done": 6
+    },
+    {
+      "target": "Windows Calculator",
+      "kind": "native_uwp",
+      "ok": true,
+      "wall_ms": 2343.4,
+      "win_exec_ms": 754,
+      "active_window": "Калькулятор",
+      "shot_kb": 175.5,
+      "uia_count": 40,
+      "steps_done": 4
+    },
+    {
+      "target": "Windows Notepad",
+      "kind": "native_winui",
+      "ok": false,
+      "wall_ms": 299.9,
+      "win_exec_ms": 28,
+      "active_window": "Калькулятор",
+      "shot_kb": 0.0,
+      "uia_count": 0,
+      "clipboard_match": false,
+      "steps_done": 1
+    }
+  ],
+  "ram_start_mb": 23.5,
+  "ram_end_mb": 42.5,
+  "primitives_ms": {
+    "ping_median": 529.1,
+    "ping_min": 310.6,
+    "shot_jpeg_median": 1050.9,
+    "shot_png_median": 1483.4
+  }
+}

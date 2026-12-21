@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""win-ssh-gui v1.0.0 — Lightweight native Windows GUI automation over SSH.
+
+Zero-dependency Python 3 client that tunnels newline-delimited JSON directly
+over `ssh -W 127.0.0.1:<gui_port>` (with OpenSSH ControlMaster multiplexing) to
+a native C# listener running in the target Windows interactive session.
+"""
+import argparse
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "1.0.0"
+DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
+
+
+def validate_config(cfg: dict) -> dict:
+    if not cfg["host"] or cfg["host"].startswith("-"):
+        raise ValueError(f"Invalid SSH host: {cfg['host']!r}")
+    for key in ("ssh_port", "gui_port"):
+        val = int(cfg[key])
+        if not (1 <= val <= 65535):
+            raise ValueError(f"Port out of range for {key}: {val}")
+    if not SAFE_NAME_RE.match(cfg["task_name"]):
+        raise ValueError(f"Unsafe task_name: {cfg['task_name']!r}")
+    if not SAFE_NAME_RE.match(cfg["exe_name"]):
+        raise ValueError(f"Unsafe exe_name: {cfg['exe_name']!r}")
+    if not SAFE_NAME_RE.match(cfg["token_name"]):
+        raise ValueError(f"Unsafe token_name: {cfg['token_name']!r}")
+    if not SAFE_RELDIR_RE.match(cfg["remote_dir"]) or ".." in cfg["remote_dir"]:
+        raise ValueError(f"Unsafe remote_dir: {cfg['remote_dir']!r}")
+    return cfg
+
+
+def load_config(args) -> dict:
+    cfg_path = Path(args.config) if args.config else DEFAULT_CONFIG_PATH
+    file_cfg = {}
+    if cfg_path.exists():
+        try:
+            file_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            sys.stderr.write(f"warning: failed to parse {cfg_path}: {exc}\n")
+
+    def pick(cli_val, env_key, cfg_key, default):
+        if cli_val is not None and cli_val != "":
+            return cli_val
+        if os.environ.get(env_key):
+            return os.environ[env_key]
+        if cfg_key in file_cfg and file_cfg[cfg_key] not in (None, ""):
+            return file_cfg[cfg_key]
+        return default
+
+    return validate_config({
+        "host": pick(args.host, "WIN_SSH_GUI_HOST", "host", "user@127.0.0.1"),
+        "ssh_port": str(pick(args.ssh_port, "WIN_SSH_GUI_SSH_PORT", "ssh_port", "22")),
+        "key": pick(args.key, "WIN_SSH_GUI_KEY", "key", ""),
+        "gui_port": int(pick(args.gui_port, "WIN_SSH_GUI_PORT", "gui_port", 18799)),
+        "task_name": pick(args.task_name, "WIN_SSH_GUI_TASK", "task_name", "WinSshGui"),
+        "remote_dir": pick(args.remote_dir, "WIN_SSH_GUI_REMOTE_DIR", "remote_dir", ".ssh"),
+        "exe_name": pick(args.exe_name, "WIN_SSH_GUI_EXE_NAME", "exe_name", "win-ssh-gui.exe"),
+        "token_name": pick(args.token_name, "WIN_SSH_GUI_TOKEN_NAME", "token_name", "win-ssh-gui.token"),
+        "token_cache": str(
+            pick(
+                args.token_cache,
+                "WIN_SSH_GUI_TOKEN_CACHE",
+                "token_cache",
+                str(Path.home() / ".config" / "win-ssh-gui" / "token"),
+            )
+        ),
+        "control_persist": str(pick(None, "WIN_SSH_GUI_CONTROL_PERSIST", "control_persist", "120")),
+    })
+
+
+def control_socket_path() -> str:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR", "")) / "win-ssh-gui" if os.environ.get("XDG_RUNTIME_DIR") else Path.home() / ".config" / "win-ssh-gui" / "sock"
+    base.mkdir(parents=True, exist_ok=True)
+    os.chmod(base, 0o700)
+    return str(base / "ctl-%C.sock")
+
+
+def ssh_opts(cfg: dict, for_scp: bool = False) -> list:
+    opts = [
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=6",
+        "-o", "ControlMaster=auto",
+        "-o", f"ControlPath={control_socket_path()}",
+        "-o", f"ControlPersist={cfg['control_persist']}",
+    ]
+    if cfg["key"]:
+        opts += ["-i", os.path.expanduser(cfg["key"])]
+    opts += ["-P" if for_scp else "-p", cfg["ssh_port"]]
+    return opts
+
+
+def write_private_file(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path.parent, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp), str(path))
+
+
+def fetch_token(cfg: dict, refresh: bool = False) -> str:
+    cache_path = Path(os.path.expanduser(cfg["token_cache"]))
+    if not refresh and cache_path.exists():
+        tok = cache_path.read_text(encoding="utf-8").strip()
+        if len(tok) >= 16:
+            return tok
+
+    rdir = cfg["remote_dir"].replace("/", "\\")
+    tok_name = cfg["token_name"]
+    ps = f"$p = Join-Path (Join-Path $env:USERPROFILE '{rdir}') '{tok_name}'; if (Test-Path $p) {{ Get-Content $p -Raw -Encoding UTF8 }}"
+    enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
+    res = subprocess.run(
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc}"],
+        capture_output=True,
+        timeout=12,
+    )
+    tok = res.stdout.decode("utf-8", errors="replace").strip()
+    if len(tok) < 16:
+        raise RuntimeError(f"Failed to read remote token from {rdir}\\{tok_name}")
+    write_private_file(cache_path, (tok + "\n").encode("utf-8"))
+    return tok
+
+
+def start_remote_listener(cfg: dict) -> None:
+    subprocess.run(
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"schtasks /Run /TN \"{cfg['task_name']}\""],
+        capture_output=True,
+        timeout=12,
+    )
+    time.sleep(0.7)
+
+
+def estimate_batch_timeout(steps: list) -> int:
+    total_ms = 0
+    for st in steps:
+        if not isinstance(st, dict):
+            continue
+        act = st.get("action", "")
+        if act == "sleep":
+            total_ms += min(15000, max(0, int(st.get("ms", 300))))
+        elif act == "drag":
+            total_ms += min(100, int(st.get("steps", 12))) * min(200, int(st.get("step_ms", 15))) + int(st.get("wait_ms", 250)) + 150
+        elif act == "type":
+            total_ms += len(str(st.get("text", ""))) * 8 + int(st.get("wait_ms", 150)) + 100
+        else:
+            total_ms += min(15000, max(0, int(st.get("wait_ms", 350)))) + 200
+    return max(20, int(total_ms / 1000.0) + 15)
+
+
+def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20) -> dict:
+    try:
+        token = fetch_token(cfg)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    req = dict(payload)
+    req["token"] = token
+    raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
+
+    try:
+        proc = subprocess.run(
+            ["ssh", "-T"] + ssh_opts(cfg) + ["-W", f"127.0.0.1:{cfg['gui_port']}", "--", cfg["host"]],
+            input=raw_req,
+            capture_output=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"Request timed out after {timeout}s"}
+
+    out = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not out:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        if retry_autostart and "Connection refused" in err or (retry_autostart and proc.returncode != 255):
+            start_remote_listener(cfg)
+            return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+        return {"ok": False, "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']} (rc={proc.returncode}): {err}"}
+
+    line = out.splitlines()[0]
+    try:
+        resp = json.loads(line)
+    except json.JSONDecodeError:
+        return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+
+    if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
+        fetch_token(cfg, refresh=True)
+        return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+    return resp
+
+
+def save_embedded_image(resp: dict, dest_path: str) -> None:
+    img = resp.pop("image", None)
+    if not img or not img.get("data_b64"):
+        return
+    out_p = Path(dest_path)
+    write_private_file(out_p, base64.b64decode(img["data_b64"]))
+    resp["local_shot"] = str(out_p)
+    resp["shot_format"] = img.get("format")
+    resp["shot_bytes"] = img.get("bytes")
+    resp["shot_rect"] = [img.get("x", 0), img.get("y", 0), img.get("width", 0), img.get("height", 0)]
+
+
+def cmd_init(cfg: dict, cs_source: str) -> int:
+    src = Path(cs_source) if cs_source else Path()
+    if not cs_source or not src.is_file():
+        repo_src = Path(__file__).resolve().parent.parent / "windows" / "win-ssh-gui.cs"
+        if repo_src.is_file():
+            src = repo_src
+        else:
+            print(json.dumps({"ok": False, "error": f"C# source not found: {cs_source}"}))
+            return 1
+
+    rdir = cfg["remote_dir"].replace("/", "\\")
+    exe_name = cfg["exe_name"]
+    tok_name = cfg["token_name"]
+    port = cfg["gui_port"]
+    task = cfg["task_name"]
+
+    # 1. Ensure remote directory exists BEFORE scp
+    ps_mkdir = f"New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '{rdir}') | Out-Null"
+    enc_mk = base64.b64encode(ps_mkdir.encode("utf-16le")).decode("ascii")
+    subprocess.run(
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc_mk}"],
+        check=True,
+        timeout=12,
+    )
+
+    remote_cs = f"{cfg['remote_dir']}/win-ssh-gui-src.cs"
+    subprocess.run(
+        ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--", str(src), f"{cfg['host']}:{remote_cs}"],
+        check=True,
+        timeout=15,
+    )
+
+    ps_install = f"""
+$ErrorActionPreference = 'Stop'
+$base = Join-Path $env:USERPROFILE '{rdir}'
+$cs = Join-Path $base 'win-ssh-gui-src.cs'
+$exe = Join-Path $base '{exe_name}'
+$tok = Join-Path $base '{tok_name}'
+Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+$csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+if (-not (Test-Path $csc)) {{ $csc = 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
+if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
+$wpf = Join-Path (Split-Path $csc) 'WPF'
+& $csc /nologo /optimize /target:winexe "/out:$exe" `
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
+  "/r:$wpf\\UIAutomationClient.dll" "/r:$wpf\\UIAutomationTypes.dll" "/r:$wpf\\WindowsBase.dll" `
+  $cs
+if ($LASTEXITCODE -ne 0) {{ throw "csc.exe failed with exit code $LASTEXITCODE" }}
+Remove-Item $cs -Force -ErrorAction SilentlyContinue
+$act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`""
+$trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName '{task}' -Action $act -Trigger $trg -Settings $set -Force | Out-Null
+Start-ScheduledTask -TaskName '{task}'
+$deadline = (Get-Date).AddSeconds(5)
+while ((Get-Date) -lt $deadline) {{
+    if (Test-Path $tok) {{ break }}
+    Start-Sleep -Milliseconds 150
+}}
+Write-Output ("INIT_OK SIZE=" + (Get-Item $exe).Length)
+"""
+    enc = base64.b64encode(ps_install.encode("utf-16le")).decode("ascii")
+    res = subprocess.run(
+        ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc}"],
+        capture_output=True,
+        timeout=35,
+    )
+    if res.returncode != 0:
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        print(json.dumps({"ok": False, "error": f"Remote build failed: {err or out}"}, ensure_ascii=False))
+        return 1
+
+    fetch_token(cfg, refresh=True)
+    ping_resp = send_request(cfg, {"action": "ping"}, retry_autostart=True, timeout=15)
+    print(json.dumps({"ok": bool(ping_resp.get("ok")), "action": "init", "ping": ping_resp}, ensure_ascii=False, indent=2))
+    return 0 if ping_resp.get("ok") else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="win-ssh-gui", description="Lightweight native Windows GUI automation over SSH")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+    parser.add_argument("--config", default="", help="Path to JSON config (default ~/.config/win-ssh-gui/config.json)")
+    parser.add_argument("--host", default="", help="SSH target, e.g. user@127.0.0.1")
+    parser.add_argument("--ssh-port", default="", help="SSH port (default 22)")
+    parser.add_argument("--key", default="", help="SSH private key path")
+    parser.add_argument("--gui-port", type=int, default=None, help="Loopback listener port on Windows (default 18799)")
+    parser.add_argument("--task-name", default="", help="Windows Scheduled Task name (default WinSshGui)")
+    parser.add_argument("--remote-dir", default="", help="Remote dir under %%USERPROFILE%% (default .ssh)")
+    parser.add_argument("--exe-name", default="", help="Remote executable name (default win-ssh-gui.exe)")
+    parser.add_argument("--token-name", default="", help="Remote token filename (default win-ssh-gui.token)")
+    parser.add_argument("--token-cache", default="", help="Local cached token path")
+
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="Upload, compile C# listener on Windows, register AtLogOn task, and verify")
+    p_init.add_argument("--source", default="", help="Path to win-ssh-gui.cs")
+
+    sub.add_parser("ping", help="Check listener version, PID, and RAM usage")
+    sub.add_parser("status", help="Check lock status, screen info, monitors, and top windows")
+
+    p_shot = sub.add_parser("shot", help="Capture DPI-aware screenshot (JPEG default)")
+    p_shot.add_argument("-o", "--output", default="/tmp/win-ssh-gui-shot.jpg")
+    p_shot.add_argument("--png", action="store_true")
+    p_shot.add_argument("--quality", type=int, default=82)
+    p_shot.add_argument("--monitor", type=int, default=-1)
+    p_shot.add_argument("--virtual-screen", action="store_true")
+
+    p_uia = sub.add_parser("uia", help="Dump Windows UI Automation tree of foreground window")
+    p_uia.add_argument("--max", type=int, default=60)
+    p_uia.add_argument("--depth", type=int, default=8)
+
+    p_focus = sub.add_parser("focus", help="Focus window by process name or title substring (preserves maximized state)")
+    p_focus.add_argument("query")
+
+    p_click = sub.add_parser("click", help="Click at physical (x, y) via SendInput")
+    p_click.add_argument("x", type=int)
+    p_click.add_argument("y", type=int)
+    p_click.add_argument("--right", action="store_true")
+    p_click.add_argument("--double", action="store_true")
+    p_click.add_argument("--wait-ms", type=int, default=350)
+    p_click.add_argument("--shot", default="")
+    p_click.add_argument("--png", action="store_true")
+
+    p_drag = sub.add_parser("drag", help="Drag mouse smoothly from (x1, y1) to (x2, y2)")
+    p_drag.add_argument("x1", type=int)
+    p_drag.add_argument("y1", type=int)
+    p_drag.add_argument("x2", type=int)
+    p_drag.add_argument("y2", type=int)
+    p_drag.add_argument("--steps", type=int, default=12)
+    p_drag.add_argument("--step-ms", type=int, default=15)
+    p_drag.add_argument("--right", action="store_true")
+    p_drag.add_argument("--wait-ms", type=int, default=250)
+    p_drag.add_argument("--shot", default="")
+    p_drag.add_argument("--png", action="store_true")
+
+    p_scroll = sub.add_parser("scroll", help="Scroll mouse wheel at (x, y)")
+    p_scroll.add_argument("x", type=int)
+    p_scroll.add_argument("y", type=int)
+    p_scroll.add_argument("delta", type=int)
+    p_scroll.add_argument("--wait-ms", type=int, default=300)
+    p_scroll.add_argument("--shot", default="")
+    p_scroll.add_argument("--png", action="store_true")
+
+    p_type = sub.add_parser("type", help="Type Unicode text via SendInput (layout-independent)")
+    p_type.add_argument("text")
+    p_type.add_argument("--wait-ms", type=int, default=150)
+    p_type.add_argument("--shot", default="")
+    p_type.add_argument("--png", action="store_true")
+
+    p_key = sub.add_parser("key", help="Press key or hotkey combo (e.g. Esc, Enter, Ctrl+K)")
+    p_key.add_argument("combo")
+    p_key.add_argument("--wait-ms", type=int, default=200)
+    p_key.add_argument("--shot", default="")
+    p_key.add_argument("--png", action="store_true")
+
+    p_clip = sub.add_parser("clipboard", help="Read or write Windows clipboard (Unicode)")
+    p_clip.add_argument("mode", choices=["get", "set"])
+    p_clip.add_argument("text", nargs="?", default="")
+
+    p_batch = sub.add_parser("batch", help="Run JSON array of steps in a single round-trip with auto-timeout")
+    p_batch.add_argument("steps_json")
+    p_batch.add_argument("--shot", default="")
+
+    sub.add_parser("shutdown", help="Stop background listener on Windows")
+
+    args = parser.parse_args()
+    try:
+        cfg = load_config(args)
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+
+    if args.cmd == "init":
+        try:
+            return cmd_init(cfg, args.source)
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+            return 1
+
+    shot_dest = ""
+    fmt = "png" if getattr(args, "png", False) else "jpeg"
+    timeout = 20
+
+    if args.cmd == "ping":
+        payload = {"action": "ping"}
+    elif args.cmd == "status":
+        payload = {"action": "status"}
+    elif args.cmd == "shot":
+        payload = {"action": "shot", "format": fmt, "quality": args.quality, "monitor": args.monitor, "virtual_screen": args.virtual_screen}
+        shot_dest = args.output
+    elif args.cmd == "uia":
+        payload = {"action": "uia", "max": args.max, "depth": args.depth}
+    elif args.cmd == "focus":
+        payload = {"action": "focus", "query": args.query}
+    elif args.cmd == "click":
+        payload = {"action": "click", "x": args.x, "y": args.y, "right": args.right, "double": args.double, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        shot_dest = args.shot
+    elif args.cmd == "drag":
+        payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        shot_dest = args.shot
+    elif args.cmd == "scroll":
+        payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": args.delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        shot_dest = args.shot
+    elif args.cmd == "type":
+        payload = {"action": "type", "text": args.text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        shot_dest = args.shot
+    elif args.cmd == "key":
+        payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        shot_dest = args.shot
+    elif args.cmd == "clipboard":
+        payload = {"action": "clipboard", "mode": args.mode, "text": args.text}
+    elif args.cmd == "batch":
+        try:
+            steps = json.loads(args.steps_json)
+            if not isinstance(steps, list):
+                raise ValueError("batch steps must be a JSON array")
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": f"Invalid batch JSON: {exc}"}, ensure_ascii=False))
+            return 2
+        payload = {"action": "batch", "steps": steps}
+        timeout = estimate_batch_timeout(steps)
+        shot_dest = args.shot
+    elif args.cmd == "shutdown":
+        payload = {"action": "shutdown"}
+    else:
+        return 2
+
+    resp = send_request(cfg, payload, timeout=timeout)
+    if resp.get("ok") and shot_dest:
+        save_embedded_image(resp, shot_dest)
+    elif "image" in resp:
+        resp["shot_bytes"] = resp["image"].get("bytes")
+        resp.pop("image", None)
+
+    print(json.dumps(resp, ensure_ascii=False, indent=2))
+    return 0 if resp.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

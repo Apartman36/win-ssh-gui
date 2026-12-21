@@ -1,0 +1,11 @@
+{
+  "host": "user@127.0.0.1",
+  "ssh_port": "2222",
+  "key": "~/.ssh/id_ed25519_windows",
+  "gui_port": 18799,
+  "task_name": "WinSshGui",
+  "remote_dir": ".ssh",
+  "exe_name": "win-ssh-gui.exe",
+  "token_name": "win-ssh-gui.token",
+  "control_persist": "120"
+}

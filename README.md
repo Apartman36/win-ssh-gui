@@ -1,0 +1,116 @@
+# win-ssh-gui
+
+**Control any Windows desktop from a remote Linux AI agent over SSH — 27 KB native C# binary, zero dependencies, ~8 MB idle RAM, 0.3s latency, no open ports.**
+
+![Demo: remote mouse drag slider + glowing virtual keyboard with live ticking clock](assets/demo-promo.gif)
+
+## Why `win-ssh-gui`?
+
+Most Windows "Computer Use" / MCP tools assume the AI agent runs **locally on the same Windows PC** and pull in heavy Python/Node runtimes (100–300 MB RAM). If your agent runs on a **Linux VPS** (OpenClaw, Claude Code, Antigravity, Hermes, custom Python) and talks to a Windows laptop behind NAT over **reverse SSH**, standard SSH commands land in **Session 0 Isolation** and cannot see the desktop or send GUI input.
+
+`win-ssh-gui` solves this cleanly:
+- **Zero dependencies on Windows:** compiles a single auditable C# file (`windows/win-ssh-gui.cs`) into a **27 KB** native `.exe` using Windows' built-in `csc.exe`. No Python, no Node, no .NET SDK, no NuGet.
+- **Zero PowerShell per click:** tunnels newline-delimited JSON directly over `ssh -W 127.0.0.1:18799` with OpenSSH `ControlMaster` multiplexing.
+- **No exposed ports:** binds strictly to `127.0.0.1` with a per-install 192-bit random auth token.
+- **Hybrid Perception (`UIA + Vision`):** extracts Windows UI Automation trees for native apps (40+ controls in <1s) and streams `1920×1200` JPEG/PNG screenshots directly inside the same SSH connection (~1.05s, no `scp`, no temp files).
+- **Layout-independent Unicode typing:** uses Win32 `SendInput` (`KEYEVENTF_UNICODE`) — types English, Cyrillic, symbols, and emojis regardless of active Windows keyboard layout.
+- **DPI-safe & Batch-native:** `PER_MONITOR_AWARE_V2` 1:1 physical pixel mapping + single-round-trip `batch` workflows with automatic timeout calculation.
+- **MCP-ready:** includes a zero-dependency stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`) for Claude Code, Cursor, Antigravity, OpenClaw, and Hermes.
+
+---
+
+## Architecture
+
+```
+Linux Agent (CLI / MCP)
+   │  ssh -T -o ControlMaster=auto -W 127.0.0.1:18799 user@host
+   ▼
+OpenSSH on Windows (Session 0) ──► 127.0.0.1:18799 (token-authenticated)
+                                        │
+                                        ▼
+                           win-ssh-gui.exe (Interactive Session 1+)
+                           • 27 KB native WinExe (csc.exe)
+                           • PER_MONITOR_AWARE_V2 + SendInput + UIA
+                           • Auto-started via Task Scheduler (AtLogOn /IT)
+```
+
+---
+
+## Benchmarks (Real Reverse-SSH Tunnel, `1920×1200 @ 125% DPI`)
+
+| Metric | Ad-hoc PowerShell (`schtasks`) | `win-ssh-gui` v1.0.0 | Speedup |
+| :--- | :---: | :---: | :---: |
+| `ping` / health check | ~4.1–11 s | **0.29–0.53 s** (`24 ms` on Win) | **~10–30×** |
+| `1920×1200` screenshot | ~5.5–12 s (720 KB PNG) | **0.98–1.05 s** (100–250 KB JPEG) | **~6–12×** |
+| 4-step `batch` + shot | ~20–45 s | **2.05 s** | **~10–22×** |
+| Binary size / Idle RAM | — | **27 KB** / **8 MB idle** | — |
+
+Full 10-target benchmark (X/Twitter, Internet Archive, GitHub, HN, Wikipedia, Reddit, Stack Overflow, Hugging Face, Windows Calculator, Notepad): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+---
+
+## Quick Start (60 Seconds)
+
+### 1. Configure your SSH target
+Create `~/.config/win-ssh-gui/config.json` (or pass `--host`, `--ssh-port`, `--key` flags / `WIN_SSH_GUI_*` env vars):
+```json
+{
+  "host": "user@127.0.0.1",
+  "ssh_port": "2222",
+  "key": "~/.ssh/id_ed25519_windows",
+  "gui_port": 18799,
+  "task_name": "WinSshGui"
+}
+```
+
+### 2. One-command remote build & install on Windows
+```bash
+chmod +x cli/win-ssh-gui mcp/win_ssh_gui_mcp.py
+./cli/win-ssh-gui init
+```
+This uploads `windows/win-ssh-gui.cs`, compiles it on Windows with `csc.exe`, registers an interactive `AtLogOn` Scheduled Task, starts the listener, caches the auth token (`chmod 600`), and verifies `ping`.
+
+### 3. Use from CLI
+```bash
+# Check lock status, monitors, and open windows
+./cli/win-ssh-gui status
+
+# Capture 1920x1200 JPEG screenshot (or --png / --monitor 1 / --virtual-screen)
+./cli/win-ssh-gui shot -o /tmp/screen.jpg
+
+# Dump Windows UI Automation tree of active window
+./cli/win-ssh-gui uia --max 50
+
+# Focus window (preserves maximized state), click, drag, scroll, type Unicode, clipboard
+./cli/win-ssh-gui focus "chrome"
+./cli/win-ssh-gui click 800 290 --shot /tmp/after.jpg
+./cli/win-ssh-gui drag 200 300 600 300 --steps 12
+./cli/win-ssh-gui type "Hello, world! Café 🚀"
+./cli/win-ssh-gui clipboard get
+
+# Run a multi-step workflow in a single SSH round-trip
+./cli/win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":"Ctrl+l"},{"action":"type","text":"https://github.com/trending"},{"action":"key","combo":"Enter","wait_ms":3000},{"action":"shot"}]' --shot /tmp/gh.jpg
+```
+
+### 4. Optional: Connect as an MCP Server
+Add to your MCP config (Claude Code, Cursor, Antigravity, OpenClaw, Hermes):
+```json
+{
+  "mcpServers": {
+    "win-ssh-gui": {
+      "command": "python3",
+      "args": ["/path/to/win-ssh-gui/mcp/win_ssh_gui_mcp.py"]
+    }
+  }
+}
+```
+
+---
+
+## Documentation
+- [`docs/SPEC.md`](docs/SPEC.md) — full JSON protocol & CLI specification
+- [`docs/SECURITY.md`](docs/SECURITY.md) — threat model, token auth, `LogonUI`, and Windows `UIPI` / `UAC` boundaries
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — full 10-target benchmark report
+
+## License
+[MIT](LICENSE)
