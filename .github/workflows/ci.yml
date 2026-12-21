@@ -34,9 +34,10 @@ jobs:
           python-version: '3.12'
       - name: Syntax & CLI checks
         run: |
-          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py
+          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py win_ssh_gui/entry.py
           python3 cli/win-ssh-gui --version
           python3 cli/win-ssh-gui --help >/dev/null
+          python3 cli/win-ssh-gui click-uia --help >/dev/null
       - name: CLI security validation checks
         run: |
           python3 - <<'EOF'
@@ -65,8 +66,9 @@ jobs:
           assert len(lines) == 5, lines
           assert lines[0]["result"]["serverInfo"]["name"] == "win-ssh-gui"
           assert lines[1]["result"] == {}
-          assert len(lines[2]["result"]["tools"]) == 12
+          assert len(lines[2]["result"]["tools"]) == 13
+          assert any(t["name"] == "win_gui_click_uia" for t in lines[2]["result"]["tools"])
           assert lines[3]["error"]["code"] == -32601
           assert lines[4]["error"]["code"] == -32700
-          print("MCP JSON-RPC checks passed (12 tools)")
+          print("MCP JSON-RPC checks passed (13 tools)")
           EOF

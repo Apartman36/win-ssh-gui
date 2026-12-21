@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
@@ -80,20 +80,31 @@ def load_config(args) -> dict:
 
 
 def control_socket_path() -> str:
-    base = Path(os.environ.get("XDG_RUNTIME_DIR", "")) / "win-ssh-gui" if os.environ.get("XDG_RUNTIME_DIR") else Path.home() / ".config" / "win-ssh-gui" / "sock"
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "")
+    if xdg:
+        base = Path(xdg) / "wsg"
+    else:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        base = Path(tempfile.gettempdir()) / f"wsg-{uid}"
     base.mkdir(parents=True, exist_ok=True)
-    os.chmod(base, 0o700)
-    return str(base / "ctl-%C.sock")
+    try:
+        os.chmod(base, 0o700)
+    except OSError:
+        pass
+    return str(base / "%C")
 
 
 def ssh_opts(cfg: dict, for_scp: bool = False) -> list:
     opts = [
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=6",
-        "-o", "ControlMaster=auto",
-        "-o", f"ControlPath={control_socket_path()}",
-        "-o", f"ControlPersist={cfg['control_persist']}",
     ]
+    if os.name != "nt":
+        opts += [
+            "-o", "ControlMaster=auto",
+            "-o", f"ControlPath={control_socket_path()}",
+            "-o", f"ControlPersist={cfg['control_persist']}",
+        ]
     if cfg["key"]:
         opts += ["-i", os.path.expanduser(cfg["key"])]
     opts += ["-P" if for_scp else "-p", cfg["ssh_port"]]
@@ -238,9 +249,13 @@ def save_embedded_image(resp: dict, dest_path: str) -> None:
 def cmd_init(cfg: dict, cs_source: str) -> int:
     src = Path(cs_source) if cs_source else Path()
     if not cs_source or not src.is_file():
-        repo_src = Path(__file__).resolve().parent.parent / "windows" / "win-ssh-gui.cs"
-        if repo_src.is_file():
-            src = repo_src
+        candidates = [
+            Path(__file__).resolve().parent.parent / "windows" / "win-ssh-gui.cs",
+            Path(__file__).resolve().parent / "win-ssh-gui.cs",
+        ]
+        found = next((c for c in candidates if c.is_file()), None)
+        if found is not None:
+            src = found
         else:
             print(json.dumps({"ok": False, "error": f"C# source not found: {cs_source}"}))
             return 1
@@ -360,6 +375,17 @@ def main() -> int:
     p_click.add_argument("--shot", default="")
     p_click.add_argument("--png", action="store_true")
 
+    p_cuia = sub.add_parser("click-uia", help="Find element by name/id in foreground UIA tree and click its center")
+    p_cuia.add_argument("query", help="Case-insensitive substring matching element name or AutomationId")
+    p_cuia.add_argument("--role", default="", help="Optional UIA role filter (e.g. Button, Edit, MenuItem)")
+    p_cuia.add_argument("--right", action="store_true")
+    p_cuia.add_argument("--double", action="store_true")
+    p_cuia.add_argument("--wait-ms", type=int, default=350)
+    p_cuia.add_argument("--max", type=int, default=80)
+    p_cuia.add_argument("--depth", type=int, default=8)
+    p_cuia.add_argument("--shot", default="")
+    p_cuia.add_argument("--png", action="store_true")
+
     p_drag = sub.add_parser("drag", help="Drag mouse smoothly from (x1, y1) to (x2, y2)")
     p_drag.add_argument("x1", type=int)
     p_drag.add_argument("y1", type=int)
@@ -434,6 +460,40 @@ def main() -> int:
     elif args.cmd == "click":
         payload = {"action": "click", "x": args.x, "y": args.y, "right": args.right, "double": args.double, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         shot_dest = args.shot
+    elif args.cmd == "click-uia":
+        uia_resp = send_request(cfg, {"action": "uia", "max": args.max, "depth": args.depth}, timeout=20)
+        if not uia_resp.get("ok"):
+            print(json.dumps(uia_resp, ensure_ascii=False, indent=2))
+            return 1
+        q = args.query.lower()
+        role_f = args.role.lower().strip()
+        matched = None
+        for el in uia_resp.get("elements") or []:
+            if role_f and str(el.get("role", "")).lower() != role_f:
+                continue
+            name_l = str(el.get("name", "")).lower()
+            id_l = str(el.get("id", "")).lower()
+            if q in name_l or q in id_l:
+                matched = el
+                break
+        if not matched or not matched.get("center") or len(matched["center"]) < 2:
+            print(json.dumps({"ok": False, "action": "click-uia", "error": f"UIA element not found: {args.query!r}", "scanned": len(uia_resp.get("elements") or [])}, ensure_ascii=False, indent=2))
+            return 1
+        cx, cy = int(matched["center"][0]), int(matched["center"][1])
+        click_resp = send_request(
+            cfg,
+            {"action": "click", "x": cx, "y": cy, "right": args.right, "double": args.double, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt},
+            timeout=20,
+        )
+        click_resp["action"] = "click-uia"
+        click_resp["matched"] = matched
+        if click_resp.get("ok") and args.shot:
+            save_embedded_image(click_resp, args.shot)
+        elif "image" in click_resp:
+            click_resp["shot_bytes"] = click_resp["image"].get("bytes")
+            click_resp.pop("image", None)
+        print(json.dumps(click_resp, ensure_ascii=False, indent=2))
+        return 0 if click_resp.get("ok") else 1
     elif args.cmd == "drag":
         payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         shot_dest = args.shot
