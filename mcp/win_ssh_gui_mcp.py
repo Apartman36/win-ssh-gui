@@ -205,12 +205,14 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             steps = a["steps"]
             cmd = ["batch", json.dumps(steps, ensure_ascii=False)]
             tmp_path = None
-            has_shot = isinstance(steps, list) and any(
-                isinstance(s, dict) and (s.get("action") == "shot" or s.get("want_shot"))
-                for s in steps
-            )
-            if has_shot:
-                fd, tmp_path = tempfile.mkstemp(prefix="win-ssh-gui-batch-", suffix=".jpg")
+            shot_steps = [
+                s for s in steps
+                if isinstance(s, dict) and (s.get("action") == "shot" or s.get("want_shot"))
+            ] if isinstance(steps, list) else []
+            if shot_steps:
+                last_fmt = str(shot_steps[-1].get("format", "jpeg")).lower()
+                ext = ".png" if last_fmt == "png" else ".jpg"
+                fd, tmp_path = tempfile.mkstemp(prefix="win-ssh-gui-batch-", suffix=ext)
                 os.close(fd)
                 cmd += ["--shot", tmp_path]
             ok, out = call_cli(cmd, timeout=120)
@@ -247,7 +249,11 @@ def main() -> None:
             continue
 
         rid = req.get("id")
-        method = req.get("method", "")
+        method = req.get("method")
+        if not isinstance(method, str):
+            if rid is not None:
+                reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32600, "message": "Invalid Request: method must be a string"}})
+            continue
         if method.startswith("notifications/"):
             continue
         if method == "initialize":
@@ -265,8 +271,19 @@ def main() -> None:
             if rid is not None:
                 reply({"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}})
         elif method == "tools/call":
-            params = req.get("params") or {}
-            ok, out = dispatch_tool(str(params.get("name", "")), params.get("arguments") or {})
+            params = req.get("params")
+            if not isinstance(params, dict):
+                if rid is not None:
+                    reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: expected object"}})
+                continue
+            tool_args = params.get("arguments")
+            if tool_args is None:
+                tool_args = {}
+            if not isinstance(tool_args, dict):
+                if rid is not None:
+                    reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}})
+                continue
+            ok, out = dispatch_tool(str(params.get("name", "")), tool_args)
             if rid is not None:
                 reply({"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": out}], "isError": not ok}})
         else:

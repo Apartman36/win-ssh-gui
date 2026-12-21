@@ -1,7 +1,10 @@
 # Changelog
 
 ## 2026-12-21
-- **MCP (`mcp/win_ssh_gui_mcp.py`):** preserve screenshots taken inside `win_gui_batch` via `--shot` temp file and clean up empty 0-byte temp files on failed `win_gui_shot` calls.
+- **CLI (`cli/win-ssh-gui`):** fix `write_private_file` so saving screenshots never `chmod 700`s parent directories (`~`, `/tmp`), use atomic `mkstemp` temp files, switch `csc.exe` discovery to `$env:WINDIR`, scale `type` and `batch` timeouts accurately, guard `fetch_token` / `estimate_batch_timeout`, and tighten `remote_dir` + retry checks.
+- **Windows agent (`windows/win-ssh-gui.cs`):** fix `EncoderParameter`, `Process.GetCurrentProcess()`, and `WindowsIdentity.GetCurrent()` disposal; cache `CurrentSessionId` and `JpegCodec`; mark clipboard STA thread as background; harden existing token files' NTFS ACLs; split UIA property vs traversal exception handling; use `CultureInfo.InvariantCulture` in `GetInt`/`GetBool`; deduplicate post-action capture via `AttachPostAction`; validate `batch` steps array and wrap `Json.Serialize`.
+- **MCP (`mcp/win_ssh_gui_mcp.py`):** validate JSON-RPC `method`/`params`/`arguments` types, preserve screenshots taken inside `win_gui_batch` with matching `.png`/`.jpg` suffix, and clean up empty 0-byte temp files on failed `win_gui_shot` calls.
+- **CI (`.github/workflows/ci.yml`):** use `$env:WINDIR` and `/warn:4` for `csc.exe`.
 - **Docs (`README.md`, `docs/BENCHMARKS.md`, `docs/SPEC.md`, `docs/SECURITY.md`):** align benchmark numbers with `benchmarks/results-2026-12-20.json` (27 KB binary, 0.31–0.53s ping, 1.05s median JPEG, 2.34s Calculator batch), clarify managed C# `.exe` (`csc.exe`) terminology, document `sleep` action, 700 ms retry delay, constant-time token auth, NTFS ACLs, 1 MB request cap, and corporate EDR note.
 
 ## 1.0.0 — 2026-12-20
