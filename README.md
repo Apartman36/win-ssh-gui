@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui/badges/score.svg)](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui)
 ![MCP: 13 tools](https://img.shields.io/badge/MCP-13_tools-blue)
 
 **Control any Windows desktop from a remote Linux, macOS, or Windows AI agent over SSH — ~35 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~8 MB idle RAM, ~0.3–0.5s latency, no exposed ports.**
