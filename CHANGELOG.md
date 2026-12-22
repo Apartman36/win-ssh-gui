@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.1 — 2026-12-22
+Windows 11 foreground-focus reliability fix, reusable state-oracle E2E benchmark suite, and expanded test coverage (**`63.5 KB` / `65,024` bytes** single-file C# `.exe`, `0` warnings under `csc.exe /warn:4`, **79 unit tests** + **41/41 live Windows 11 state-oracle E2E checks**):
+
+- **Fixed Windows 11 Foreground Lock in `focus` (`windows/win-ssh-gui.cs`):**
+  - `Win32.FocusWindowPreserveState` now verifies `GetForegroundWindow() == hwnd` after `SwitchToThisWindow` + `SetForegroundWindow`. When Windows 11 Foreground Lock blocks background activation (e.g. focusing a non-minimized window behind Chrome), it safely attaches input threads (`AttachThreadInput` via `GetCurrentThreadId` + foreground/target thread IDs with guaranteed `finally` detach), calls `AllowSetForegroundWindow(-1)` + `BringWindowToTop` + `SetForegroundWindow`, and falls back to a checked `SendVkCombo` (`VK_MENU`) retry only if still blocked.
+  - Verified live on Windows 11 Build 26300 (`focused_verified: true`, stealing focus cleanly from maximized Chrome on the first call, while keeping compiled `.exe` at `65,024` bytes `< 64 KB`).
+- **Deterministic State-Oracle E2E Benchmark (`scripts/bench_e2e.py` & `docs/BENCHMARKS.md`):**
+  - Added reusable zero-dependency E2E benchmark script (`--mode local | ssh | orchestrate-ssh`) that compiles an on-the-fly WinForms oracle app (`WinSshGui-E2E-Oracle`) and verifies real GUI state mutations across all **14 MCP tools**, CLI, security guardrails (`IsPassword` redaction, `point_off_screen`, `Unauthorized`, `untrusted_listener`, `nested_batch`, `stale_layout`, `bool("false")`, `--disable-tools`), and Win32 GDI/USER/Handle stability (**GDI `+0`**, **USER `+2`**, **Handles `+21`** across a 40-op stress burst).
+  - Updated `docs/BENCHMARKS.md` with live `v2.0.1` `--local` vs persistent SSH vs one-shot CLI latency numbers.
+- **Expanded Unit Tests (`tests/`):**
+  - Grew unit test suite from 47 to **79 tests** covering `FocusWindowPreserveState` (`AttachThreadInput` + `finally` detach + checked fallback), `PersistentClient` reconnect/endpoint switching/shutdown, `wait_for` all 4 modes & timeout scaling, `shot --annotate` / `if_changed_from`, `load_config` precedence, `validate_config` bounds, `mcp-config` all clients, `click_uia` legacy fallback scoring, and MCP strict validators / JSON-RPC error paths.
+  - Synchronized version `2.0.1` across `pyproject.toml`, `win_ssh_gui/__init__.py`, `cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`, `windows/win-ssh-gui.cs`, and CI.
+
 ## 2.0.0 — 2026-12-22
 Major performance, security, perception, and reliability release (`63.5 KB` single-file C# `.exe`, `0` warnings under `csc.exe /warn:4`, `0` Windows deps, `0` Python pip deps, **14 MCP tools**):
 

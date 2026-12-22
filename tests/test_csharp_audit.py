@@ -1,4 +1,5 @@
-"""Static audit of windows/win-ssh-gui.cs for v2.0.0 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v2.0.1 features, packaging & C# 5 compatibility."""
+import py_compile
 import re
 import unittest
 from pathlib import Path
@@ -28,18 +29,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "2.0.0"', pyproject)
-        self.assertIn('__version__ = "2.0.0"', pkg_init)
-        self.assertIn('VERSION = "2.0.0"', cli_src)
-        self.assertIn('VERSION = "2.0.0"', mcp_src)
-        self.assertIn('private const string VERSION = "2.0.0";', self.src)
+        self.assertIn('version = "2.0.1"', pyproject)
+        self.assertIn('__version__ = "2.0.1"', pkg_init)
+        self.assertIn('VERSION = "2.0.1"', cli_src)
+        self.assertIn('VERSION = "2.0.1"', mcp_src)
+        self.assertIn('private const string VERSION = "2.0.1";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "2.0.0";',
+            'private const string VERSION = "2.0.1";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -221,6 +222,79 @@ class TestCSharpV20Audit(unittest.TestCase):
                     depth -= 1
                     self.assertGreaterEqual(depth, 0, f"Unmatched closing {name}")
             self.assertEqual(depth, 0, f"Unclosed opening {name}")
+
+    def test_focus_window_preserve_state_has_attach_thread_input_fallback_and_detach(self):
+        m = re.search(r'public static void FocusWindowPreserveState\(IntPtr hwnd\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m, "FocusWindowPreserveState not found")
+        body = m.group(1)
+        for tok in (
+            "GetCurrentThreadId()",
+            "AttachThreadInput(curTid, fgTid, true)",
+            "AttachThreadInput(curTid, fgTid, false)",
+            "AttachThreadInput(curTid, tgtTid, true)",
+            "AttachThreadInput(curTid, tgtTid, false)",
+            "BringWindowToTop(hwnd)",
+            "AllowSetForegroundWindow(-1)",
+            "finally",
+            "fgTid != 0u && fgTid != curTid",
+        ):
+            self.assertIn(tok, body, f"Missing {tok} in FocusWindowPreserveState")
+
+    def test_focus_window_alt_fallback_uses_checked_sendvkcombo(self):
+        m = re.search(r'public static void FocusWindowPreserveState\(IntPtr hwnd\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        self.assertIn("SendVkCombo(new ushort[] { 0x12 })", body)
+        self.assertNotIn("SendInput(", body)
+
+    def test_setup_py_fail_hard_and_manifest_sync(self):
+        setup_src = (REPO_ROOT / "setup.py").read_text(encoding="utf-8")
+        manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+        for req in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
+            self.assertIn(req, manifest)
+            self.assertIn(Path(req).name, setup_src)
+        self.assertIn("FileNotFoundError", setup_src)
+
+    def test_clipboard_paste_checks_sequence_number_and_multiformat(self):
+        m = re.search(r'private static void RestoreClipboardOnSta\(ClipboardSnapshot snap, uint expectedSeq\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        self.assertIn("GetClipboardSequenceNumber() != expectedSeq", body)
+        for fmt in ("UnicodeText", "Rtf", "Html", "ClonedImage", "FileDrop"):
+            self.assertIn(fmt, body)
+
+    def test_mouse_drag_has_finally_release_and_monitor_validation(self):
+        m = re.search(r'public static void MouseDrag\([^)]+\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        self.assertIn("ValidatePointOnMonitor(x1, y1)", body)
+        self.assertIn("ValidatePointOnMonitor(x2, y2)", body)
+        self.assertIn("finally", body)
+        self.assertIn("if (!released)", body)
+
+    def test_uia_walk_redacts_password_and_guards_cycles(self):
+        m = re.search(r'private static void RunUiaWalkWorker\(object state\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        self.assertIn("if (!cur.IsPassword)", body)
+        self.assertIn("seenIds.Add(ridKey)", body)
+        self.assertIn("job.CancelFlag", body)
+
+    def test_parse_combo_tokens_rejects_malformed_inputs(self):
+        m = re.search(r'private static List<string> ParseComboTokens\(string combo\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        self.assertIn("string.IsNullOrWhiteSpace(combo)", body)
+        self.assertIn("if (s[0] == '+')", body)
+        self.assertGreaterEqual(body.count("Invalid key combo:"), 5)
+
+    def test_bench_e2e_script_sanitized_and_compilable(self):
+        bench = REPO_ROOT / "scripts" / "bench_e2e.py"
+        self.assertTrue(bench.is_file(), "scripts/bench_e2e.py must exist")
+        py_compile.compile(str(bench), doraise=True)
+        txt = bench.read_text(encoding="utf-8")
+        for forbidden in ("/home/anton", "sarychev", "hoh-laptop", "id_ed25519_laptop"):
+            self.assertNotIn(forbidden, txt.lower(), f"Personal string {forbidden!r} found in scripts/bench_e2e.py")
 
 
 if __name__ == "__main__":

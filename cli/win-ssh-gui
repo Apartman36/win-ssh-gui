@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v2.0.0 — Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v2.0.1 — Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a <64 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
