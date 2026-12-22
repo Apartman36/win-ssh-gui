@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v1.3.0 fail-closed session & layout guardrails)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v1.4.0 security, concurrency & accuracy hardening)."""
 import base64
 import importlib.util
 import json
@@ -35,7 +35,7 @@ class TestMcpServer(unittest.TestCase):
         self.mcp = load_mcp_module()
 
     def test_version_and_tool_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "1.3.0")
+        self.assertEqual(self.mcp.VERSION, "1.4.0")
         self.assertEqual(len(self.mcp.TOOLS), 13)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -48,6 +48,17 @@ class TestMcpServer(unittest.TestCase):
                 self.assertIn("require_active_console", props)
                 self.assertEqual(props["require_active_console"]["type"], "boolean")
                 self.assertIs(props["require_active_console"]["default"], False)
+
+        # v1.4.0 optional parameters in tool schemas
+        cuia_props = tools_by_name["win_gui_click_uia"]["inputSchema"]["properties"]
+        self.assertIn("max", cuia_props)
+        self.assertIn("depth", cuia_props)
+        drag_props = tools_by_name["win_gui_drag"]["inputSchema"]["properties"]
+        self.assertIn("step_ms", drag_props)
+        self.assertIn("right", drag_props)
+        self.assertIn("wait_ms", drag_props)
+        self.assertIn("wait_ms", tools_by_name["win_gui_type"]["inputSchema"]["properties"])
+        self.assertIn("wait_ms", tools_by_name["win_gui_key"]["inputSchema"]["properties"])
 
     def test_mutating_handlers_forward_guardrails(self):
         cli = self.mcp._get_cli_module()
@@ -106,7 +117,7 @@ class TestMcpServer(unittest.TestCase):
         self.assertFalse(ok2)
         self.assertIn("require_active_console", json.loads(blocks2[0]["text"])["error"])
 
-    def test_shot_preserves_session_and_layout_hash_with_image_block(self):
+    def test_shot_preserves_session_layout_scaling_and_offset_with_image_block(self):
         cli = self.mcp._get_cli_module()
         b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
         agent_resp = {
@@ -120,10 +131,14 @@ class TestMcpServer(unittest.TestCase):
             "image": {
                 "format": "jpeg",
                 "bytes": 4,
+                "x": -1920,
+                "y": 120,
                 "width": 1280,
                 "height": 800,
                 "orig_width": 1920,
                 "orig_height": 1200,
+                "scale_x": 1.5,
+                "scale_y": 1.5,
                 "data_b64": b64,
             },
         }
@@ -139,9 +154,81 @@ class TestMcpServer(unittest.TestCase):
         self.assertIs(meta["is_active_console"], True)
         self.assertEqual(meta["shot_size"], [1280, 800])
         self.assertEqual(meta["shot_orig_size"], [1920, 1200])
+        self.assertEqual(meta["shot_rect"], [-1920, 120, 1280, 800])
+        self.assertEqual(meta["x"], -1920)
+        self.assertEqual(meta["y"], 120)
+        self.assertEqual(meta["orig_width"], 1920)
+        self.assertEqual(meta["orig_height"], 1200)
+        self.assertEqual(meta["scale_x"], 1.5)
+        self.assertEqual(meta["scale_y"], 1.5)
         self.assertEqual(blocks[1], {"type": "image", "data": b64, "mimeType": "image/jpeg"})
         # Source response dict must not have been mutated by response_to_content
         self.assertIn("image", agent_resp)
+
+    def test_batch_image_preserves_scaling_and_offset_fields(self):
+        cli = self.mcp._get_cli_module()
+        b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+        batch_resp = {
+            "ok": True,
+            "action": "batch",
+            "steps_done": 1,
+            "completed_steps": 1,
+            "image": {
+                "format": "png",
+                "bytes": 8,
+                "x": 1920,
+                "y": 0,
+                "width": 960,
+                "height": 540,
+                "orig_width": 1920,
+                "orig_height": 1080,
+                "scale_x": 2.0,
+                "scale_y": 2.0,
+                "data_b64": b64,
+            },
+        }
+        with mock.patch.object(cli, "send_request", return_value=batch_resp):
+            ok, blocks = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "shot"}]})
+        self.assertTrue(ok)
+        self.assertEqual(len(blocks), 2)
+        meta = json.loads(blocks[0]["text"])
+        self.assertEqual(meta["shot_rect"], [1920, 0, 960, 540])
+        self.assertEqual(meta["x"], 1920)
+        self.assertEqual(meta["y"], 0)
+        self.assertEqual(meta["orig_width"], 1920)
+        self.assertEqual(meta["orig_height"], 1080)
+        self.assertEqual(meta["scale_x"], 2.0)
+        self.assertEqual(meta["scale_y"], 2.0)
+        self.assertEqual(blocks[1]["mimeType"], "image/png")
+
+    def test_v14_extra_parameters_forwarded(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+
+        def fake_send(cfg, payload, retry_autostart=True, timeout=20):
+            sent.append(dict(payload))
+            return {"ok": True, "action": payload["action"]}
+
+        with mock.patch.object(cli, "send_request", side_effect=fake_send):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "max": 150, "depth": 12})
+            ok2, _ = self.mcp.dispatch_tool(
+                "win_gui_drag",
+                {"x1": 10, "y1": 20, "x2": 300, "y2": 400, "steps": 25, "step_ms": 30, "right": True, "wait_ms": 600},
+            )
+            ok3, _ = self.mcp.dispatch_tool("win_gui_type", {"text": "hello", "wait_ms": 450})
+            ok4, _ = self.mcp.dispatch_tool("win_gui_key", {"combo": "Ctrl++", "wait_ms": 330})
+
+        self.assertTrue(ok1 and ok2 and ok3 and ok4)
+        self.assertEqual(len(sent), 4)
+        self.assertEqual(sent[0]["max"], 150)
+        self.assertEqual(sent[0]["depth"], 12)
+        self.assertEqual(sent[1]["steps"], 25)
+        self.assertEqual(sent[1]["step_ms"], 30)
+        self.assertIs(sent[1]["right"], True)
+        self.assertEqual(sent[1]["wait_ms"], 600)
+        self.assertEqual(sent[2]["wait_ms"], 450)
+        self.assertEqual(sent[3]["combo"], "Ctrl++")
+        self.assertEqual(sent[3]["wait_ms"], 330)
 
     def test_stale_layout_and_inactive_session_return_error_content(self):
         cli = self.mcp._get_cli_module()
@@ -201,7 +288,7 @@ class TestMcpServer(unittest.TestCase):
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 5)
         self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "win-ssh-gui")
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "1.3.0")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "1.4.0")
         self.assertEqual(lines[1]["result"], {})
         tools = lines[2]["result"]["tools"]
         self.assertEqual(len(tools), 13)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui v1.3.0.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v1.4.0.
 
 Compatible with Claude Code, Cursor, Antigravity, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without requiring external MCP SDK packages.
@@ -7,6 +7,8 @@ In v1.2.0+, loads the CLI module in-process (zero Python subprocess spawn per ca
 and streams screenshots directly from RAM as native MCP image content blocks.
 In v1.3.0+, supports fail-closed session & layout guardrails (expected_layout_hash
 and require_active_console) on all mutating tools.
+In v1.4.0+, preserves full coordinate-scaling & monitor offset metadata on image
+responses and forwards optional UIA/drag/type/key timing & depth parameters.
 """
 import importlib.machinery
 import importlib.util
@@ -15,7 +17,7 @@ import os
 import sys
 from pathlib import Path
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 
 GUARD_SCHEMA_PROPERTIES = {
@@ -108,6 +110,8 @@ TOOLS = [
                 "right": {"type": "boolean", "default": False},
                 "double": {"type": "boolean", "default": False},
                 "wait_ms": {"type": "integer", "default": 350},
+                "max": {"type": "integer", "default": 80},
+                "depth": {"type": "integer", "default": 8},
             }),
             "required": ["query"],
         },
@@ -123,6 +127,9 @@ TOOLS = [
                 "x2": {"type": "integer"},
                 "y2": {"type": "integer"},
                 "steps": {"type": "integer", "default": 12},
+                "step_ms": {"type": "integer", "default": 15},
+                "right": {"type": "boolean", "default": False},
+                "wait_ms": {"type": "integer", "default": 250},
             }),
             "required": ["x1", "y1", "x2", "y2"],
         },
@@ -145,7 +152,10 @@ TOOLS = [
         "description": "Type Unicode text (layout-independent) via SendInput KEYEVENTF_UNICODE.",
         "inputSchema": {
             "type": "object",
-            "properties": _with_guard_props({"text": {"type": "string"}}),
+            "properties": _with_guard_props({
+                "text": {"type": "string"},
+                "wait_ms": {"type": "integer", "default": 150},
+            }),
             "required": ["text"],
         },
     },
@@ -154,7 +164,10 @@ TOOLS = [
         "description": "Send a key or hotkey combo (e.g. Enter, Esc, Ctrl+K).",
         "inputSchema": {
             "type": "object",
-            "properties": _with_guard_props({"combo": {"type": "string"}}),
+            "properties": _with_guard_props({
+                "combo": {"type": "string"},
+                "wait_ms": {"type": "integer", "default": 200},
+            }),
             "required": ["combo"],
         },
     },
@@ -231,9 +244,19 @@ def response_to_content(resp: dict) -> tuple:
     if isinstance(img, dict) and img.get("data_b64"):
         fmt = str(img.get("format", "jpeg")).lower()
         mime = "image/png" if fmt == "png" else "image/jpeg"
+        img_x = img.get("x", 0)
+        img_y = img.get("y", 0)
+        img_w = img.get("width", 0)
+        img_h = img.get("height", 0)
         meta["shot_format"] = fmt
         meta["shot_bytes"] = img.get("bytes")
-        meta["shot_size"] = [img.get("width", 0), img.get("height", 0)]
+        meta["shot_size"] = [img_w, img_h]
+        meta["shot_rect"] = [img_x, img_y, img_w, img_h]
+        meta["x"] = img_x
+        meta["y"] = img_y
+        for key in ("orig_width", "orig_height", "scale_x", "scale_y"):
+            if img.get(key) is not None:
+                meta[key] = img[key]
         if img.get("orig_width"):
             meta["shot_orig_size"] = [img.get("orig_width"), img.get("orig_height")]
         blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False)})
@@ -287,14 +310,17 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 right=bool(a.get("right", False)),
                 double=bool(a.get("double", False)),
                 wait_ms=int(a.get("wait_ms", 350)),
-                max_items=80,
-                depth=8,
+                max_items=int(a.get("max", 80)),
+                depth=int(a.get("depth", 8)),
                 expected_layout_hash=expected_str,
                 require_active_console=req_active,
                 timeout=20,
             )
             return response_to_content(click_resp)
         elif name == "win_gui_drag":
+            steps = int(a.get("steps", 12))
+            step_ms = int(a.get("step_ms", 15))
+            wait_ms = int(a.get("wait_ms", 250))
             payload = _apply_guard_args(
                 {
                     "action": "drag",
@@ -302,10 +328,14 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     "y1": int(a["y1"]),
                     "x2": int(a["x2"]),
                     "y2": int(a["y2"]),
-                    "steps": int(a.get("steps", 12)),
+                    "steps": steps,
+                    "step_ms": step_ms,
+                    "right": bool(a.get("right", False)),
+                    "wait_ms": wait_ms,
                 },
                 a,
             )
+            timeout = max(20, int((max(1, min(100, steps)) * max(0, min(200, step_ms)) + max(0, wait_ms)) / 1000.0) + 15)
         elif name == "win_gui_scroll":
             payload = _apply_guard_args(
                 {
@@ -318,10 +348,13 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             )
         elif name == "win_gui_type":
             txt = str(a["text"])
-            payload = _apply_guard_args({"action": "type", "text": txt}, a)
-            timeout = max(20, int(len(txt) * 0.02) + 15)
+            wait_ms = int(a.get("wait_ms", 150))
+            payload = _apply_guard_args({"action": "type", "text": txt, "wait_ms": wait_ms}, a)
+            timeout = max(20, int(len(txt) * 0.02 + max(0, wait_ms) / 1000.0) + 15)
         elif name == "win_gui_key":
-            payload = _apply_guard_args({"action": "key", "combo": str(a["combo"])}, a)
+            wait_ms = int(a.get("wait_ms", 200))
+            payload = _apply_guard_args({"action": "key", "combo": str(a["combo"]), "wait_ms": wait_ms}, a)
+            timeout = max(20, int(max(0, wait_ms) / 1000.0) + 15)
         elif name == "win_gui_clipboard":
             payload = {"action": "clipboard", "mode": str(a["mode"]), "text": str(a.get("text", ""))}
         elif name == "win_gui_batch":
