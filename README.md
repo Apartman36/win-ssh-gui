@@ -8,7 +8,7 @@
 
 **Control any Windows 10/11 desktop locally with `--local` or remotely over SSH. Single 63.5 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~7 MB idle RAM, zero telemetry, no exposed ports.**
 
-![Benchmark: win-ssh-gui v1.5 vs v2.0 (11-115x faster)](assets/benchmark-v2.gif)
+![Live Windows 11 demo: win-ssh-gui v2.0.1 clicking, typing, dragging, scrolling and annotating Set-of-Marks](assets/demo-live-v2.gif)
 
 | Project | Footprint | Idle RAM | Transport | Telemetry | Verified E2E |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -29,15 +29,15 @@ Most Windows "Computer Use" MCP servers pull in heavy Python/Node stacks (15+ pa
 `win-ssh-gui` works **both** locally on Windows / Windows VMs (`--local`) **and** remotely from Linux/macOS/Windows over SSH / reverse-SSH:
 
 - **Zero dependencies on Windows & Python:** compiles a single auditable C# file (`windows/win-ssh-gui.cs`) into a **63.5 KB (`<64 KB`)** windowless `.exe` using Windows' built-in `.NET Framework 4.x csc.exe /warn:4` (0 warnings, x64/x86/ARM64). No Node, no .NET SDK, no NuGet, no pip dependencies, no unsigned downloaded binaries, **zero telemetry**.
-- **Two persistent keep-alive transports (`v2.0`):**
-  - **Local / Windows VM (`--local` / `WIN_SSH_GUI_LOCAL=1`):** persistent `TCP_NODELAY` loopback connection to `127.0.0.1:18799` with **v2 mutual HMAC-SHA256 authentication** — **1.14 ms median `ping`** (0.75 ms min), **3.8 ms `status`**, **39.8 ms active-window screenshots**, `CREATE_NO_WINDOW`, UTF-8 stdio.
-  - **Remote over SSH (default):** persistent keep-alive `ssh -W 127.0.0.1:18799` tunnel with OpenSSH `ControlMaster` multiplexing and 32 MB response cap — bypasses Session 0 Isolation over reverse-SSH behind NAT.
-- **No exposed ports & anti-port-squatting (`v2.0`):** binds strictly to `127.0.0.1` (`ExclusiveAddressUse`) with a 192-bit CSPRNG token (owner+SYSTEM NTFS ACL, ancestor symlink/junction rejection) and **mutual HMAC-SHA256 challenge-response** so tokens are never sent to untrusted local listeners.
+- **Two persistent keep-alive transports (`v2.0.1`):**
+  - **Local / Windows VM (`--local` / `WIN_SSH_GUI_LOCAL=1`):** persistent `TCP_NODELAY` loopback connection to `127.0.0.1:18799` with **v2 mutual HMAC-SHA256 authentication**: **1.14 ms median `ping`** (0.75 ms min), **3.8 ms `status`**, **39.8 ms active-window screenshots**, `CREATE_NO_WINDOW`, UTF-8 stdio.
+  - **Remote over SSH (default):** persistent keep-alive `ssh -W 127.0.0.1:18799` tunnel with OpenSSH `ControlMaster` multiplexing and 32 MB response cap, bypassing Session 0 Isolation over reverse-SSH behind NAT.
+- **No exposed ports & anti-port-squatting (`v2.0.1`):** binds strictly to `127.0.0.1` (`ExclusiveAddressUse`) with a 192-bit CSPRNG token (owner+SYSTEM NTFS ACL, ancestor symlink/junction rejection) and **mutual HMAC-SHA256 challenge-response** so tokens are never sent to untrusted local listeners.
 - **Hybrid Perception (`CacheRequest UIA + Set-of-Marks + frame_hash`):** captures full desktop, monitor, foreground window, or custom region with fast `Bilinear` downscaling, zero-copy Base64, 16×16 luma **`frame_hash`** (`--if-changed-from` skips unchanged frames), optional in-memory high-contrast **Set-of-Marks (`--annotate`)** with 0-ms **`--uia-index`** click/type resolution, and **`.NET CacheRequest`** UIA trees (**34 ms median**) with `RuntimeId` cycle guard and hard outer `timeout_ms`.
-- **Blazing batched Unicode typing & multi-format paste (`v2.0`):** batched `SendInput` (`KEYEVENTF_UNICODE`, 64-char chunks) types 200 Cyrillic+Latin chars in **27–61 ms** (**50–115× faster** than v1.5's 3.1 s), plus multi-format-safe `--paste` (preserves text/RTF/HTML/images/files with `GetClipboardSequenceNumber()` check), `--clear`, and `--press-enter`.
-- **Bounded Windows-side `wait_for` (`v2.0`):** polls `window_title`, `active_window`, `uia_text`, or `frame_change` directly inside C# without holding `_inputLock` (**7.5 ms** immediate match), cutting polling round-trips.
+- **Blazing batched Unicode typing & multi-format paste (`v2.0.1`):** batched `SendInput` (`KEYEVENTF_UNICODE`, 64-char chunks) types 200 Cyrillic+Latin chars in **27–61 ms** (**50–115× faster** than v1.5's 3.1 s), plus multi-format-safe `--paste` (preserves text/RTF/HTML/images/files with `GetClipboardSequenceNumber()` check), `--clear`, and `--press-enter`.
+- **Bounded Windows-side `wait_for` (`v2.0.1`):** polls `window_title`, `active_window`, `uia_text`, or `frame_change` directly inside C# without holding `_inputLock` (**7.5 ms** immediate match), cutting polling round-trips.
 - **Fail-Closed Security & Policy Controls:** `<0.02 ms` `OpenInputDesktop` lock & UAC secure-desktop detection, `MonitorFromPoint` dead-gap check (`point_off_screen`), `GW_ENABLEDPOPUP` modal dialog warnings, `expected_layout_hash`, `require_active_console` (including `clipboard`), checked `SendInput` (`input_blocked`), and MCP flags (`--read-only`, `--disable-tools`, `--require-active-console`).
-- **Lean 14-tool MCP server with fused `want_shot` & MCP `annotations`:** cuts agent turns in half via optional post-action screenshots on mutating tools — works out of the box with **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI** (no `structuredContent` image bug), **Cursor**, **OpenClaw**, and **Hermes Agent**.
+- **Lean 14-tool MCP server with fused `want_shot` & MCP `annotations`:** cuts agent turns in half via optional post-action screenshots on mutating tools. Works out of the box with **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI** (no `structuredContent` image bug), **Cursor**, **OpenClaw**, and **Hermes Agent**.
 
 ---
 
@@ -182,6 +182,8 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 ---
 
 ## Benchmarks (`v2.0.1` Live Windows 11 `--local`, `1920×1200 @ 125% DPI`)
+
+![Benchmark: win-ssh-gui v1.5 vs v2.0 (11-115x faster)](assets/benchmark-v2.gif)
 
 | Metric | `v1.5.0` (`--local`) | `v2.0.1` (`--local` keep-alive) | Speedup |
 | :--- | :---: | :---: | :---: |

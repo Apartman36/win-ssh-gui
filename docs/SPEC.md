@@ -1,4 +1,4 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v2.0.0)
+# Protocol, CLI & MCP Specification (`win-ssh-gui` v2.0.1)
 
 ## 1. Transport Architecture
 
@@ -18,7 +18,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                 (63.5 KB C# .exe via csc.exe /warn:4, ~8 MB idle RAM)
 ```
 
-- **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Legacy v1.x clients get 1 request → close; v2.0.0 clients opt into `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a strict **32 MB** response cap.
+- **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Legacy v1.x clients get 1 request -> close; v2.0+ clients opt into `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a strict **32 MB** response cap.
 - **Concurrency:** Accepted sockets run on `ThreadPool` workers (up to 32 concurrent connections; overflow returns `server_busy`). `_inputLock` serializes mutating GUI actions (`click`, `drag`, `scroll`, `type`, `key`, `focus`, `batch`, `clipboard`; top-level `click_uia` walks UIA outside `_inputLock` before locking for click). `_captureLock` prevents concurrent 4K bitmap LOH spikes, `_uiaGate` caps concurrent UIA walks at 2, and a dedicated persistent `StaWorker` thread (`MsgWaitForMultipleObjectsEx` pump) handles all `Clipboard` and cached `IVirtualDesktopManager` COM calls.
 - **Authentication (v2 Mutual HMAC-SHA256):**
   1. Client sends `{"action":"auth_challenge","nonce":"<32-hex>","keep_alive":true}` (no secret sent).
@@ -53,7 +53,7 @@ Captures primary monitor (`monitor: -1`), explicit monitor (`0, 1, ...`), full d
 - Fast `Bilinear` downscaling (`max_width`), zero-copy `ms.GetBuffer()` Base64, and 16×16 luma-grid `frame_hash`.
 - `if_changed_from: "<16-hex>"`: skips JPEG/PNG encoding and returns `{"ok":true,"unchanged":true,"frame_hash":"..."}` when unchanged.
 - `annotate: true` (`annotate_max`, default 60): overlays high-contrast role-colored Set-of-Marks boxes + `[1..N]` badges in memory and returns `annotated: true`, `annotation_id`, and indexed `elements` (60 s server-side TTL cache for 0-ms `uia_index` clicks/typing).
-- **Physical `shot_rect` (v2.0.0):** `shot_rect` is strictly physical `[x, y, orig_width, orig_height]`, while `shot_size` is the encoded image `[width, height]`.
+- **Physical `shot_rect` (v2.0+):** `shot_rect` is strictly physical `[x, y, orig_width, orig_height]`, while `shot_size` is the encoded image `[width, height]`.
 
 ### `uia`
 Walks the foreground window's UI Automation tree using `.NET CacheRequest` (`TreeScope.Element | TreeScope.Children`, never `Subtree`), `RuntimeId` cycle guard, `IsPassword` value redaction, expanded `InteractiveTypes` (`Button`, `Edit`, `CheckBox`, `RadioButton`, `MenuItem`, `TabItem`, `Hyperlink`, `ListItem`, `ComboBox`, `TreeItem`, `Document`, `Text`, `DataItem`, `Slider`, `Spinner`, `SplitButton`, `HeaderItem`), hard outer wall-clock `timeout_ms` (`200..10000`), and `_uiaGate` concurrency cap.
@@ -63,6 +63,7 @@ Polls on the Windows side **outside `_inputLock`** until all specified condition
 
 ### `focus`
 Single-pass `EnumWindows` matching process name or title (skipping suspended `DWM_CLOAKED_APP` ghosts, preferring current virtual desktop). Supports `state` (`focus`, `maximize`, `minimize`, `restore`, `close`), optional physical `rect`, fail-closed guardrails, and fused `want_shot`.
+- **Windows 11 foreground-lock fallback (`v2.0.1`, `FocusWindowPreserveState`):** verifies `GetForegroundWindow() == hwnd` after `SwitchToThisWindow` + `SetForegroundWindow`. If Windows 11 Foreground Lock blocks activation, safely attaches input threads (`AttachThreadInput` for foreground and target thread IDs with guaranteed `finally` detach), invokes `AllowSetForegroundWindow(-1)` + `BringWindowToTop` + `SetForegroundWindow`, and falls back to a checked `SendVkCombo` (`VK_MENU`) retry only if still blocked. Reports `focused_verified: true|false`.
 
 ### `click` / `click_uia`
 - `click`: clicks physical `(x, y)` OR annotated `uia_index` (+ optional `annotation_id`, failing with `stale_element` if window/layout/TTL changed). Validates coordinates via `MonitorFromPoint(MONITOR_DEFAULTTONULL)` (`point_off_screen` on dead gaps).
@@ -106,3 +107,11 @@ Exposes **14 tools** over stdio JSON-RPC 2.0 (negotiating `2024-11-05` / `2025-0
 - `invalid_monitor` / `invalid_region` / `invalid_window_rect` / `invalid_argument` / `nested_batch`: explicit validation error (no silent fallback).
 - `wait_timeout`: `wait_for` condition not met within `timeout_ms`.
 - `read_timeout` / `truncated_request` / `server_busy`: slowloris 5 s line deadline exceeded, EOF before newline, or 32 concurrent slots saturated.
+
+---
+
+## 6. Verification & E2E State-Oracle Suite (`scripts/bench_e2e.py`)
+
+`scripts/bench_e2e.py` is a zero-dependency live E2E functional, security, latency, and resource-leak harness supporting `--mode local` (isolated loopback listener, default port `18803`), `--mode ssh` (non-destructive persistent-SSH vs one-shot CLI benchmark), and `--mode orchestrate-ssh` (stage from Linux/macOS onto Windows via SSH, execute `--mode local`, clean up, then run `--mode ssh`).
+
+It compiles an independent WinForms state-oracle window (`WinSshGui-E2E-Oracle`) via `csc.exe` that records real GUI mutations to disk (`clicks`, `input_text`, `slider_value`, `list_top_index`, `focused`, `dwm_rect`, `closed`) and verifies all **14 MCP tools**, CLI commands, security guardrails (`IsPassword` redaction, `point_off_screen`, `Unauthorized`, `untrusted_listener`, `nested_batch`, `stale_layout`, `--disable-tools`), and Win32 GDI/USER/handle stability (`GetGuiResources`, `GetProcessHandleCount`, `K32GetProcessMemoryInfo`).

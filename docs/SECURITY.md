@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v2.0.0`)
+# Security Model & OS Boundaries (`v2.0.1`)
 
 ## Threat Model
 
@@ -6,7 +6,7 @@
 
 ### Built-in Protections
 
-1. **Strict loopback-only binding + `ExclusiveAddressUse`:** `win-ssh-gui.exe` binds strictly to `IPAddress.Loopback` (`127.0.0.1`) with `ExclusiveAddressUse = true` (`SO_EXCLUSIVEADDRUSE`), preventing port hijacking via `SO_REUSEADDR` and never exposing Wi-Fi, LAN, or public interfaces.
+1. **Strict loopback-only binding, `ExclusiveAddressUse` & bind-first startup:** `win-ssh-gui.exe` binds strictly to `IPAddress.Loopback` (`127.0.0.1`) with `ExclusiveAddressUse = true` (`SO_EXCLUSIVEADDRUSE`), preventing port hijacking via `SO_REUSEADDR` and never exposing Wi-Fi, LAN, or public interfaces. `listener.Start()` binds and acquires the port *before* `EnsureTokenDirectorySecure` / `WriteTokenSecurely` create or rotate the token file, preventing failed duplicate startups from clobbering an active listener's token.
 2. **v2 Mutual HMAC-SHA256 Challenge-Response (anti-port-squatting & anti-downgrade):**
    - On multi-user Windows hosts, TCP loopback ports are host-global. Before ever transmitting credentials, v2 clients send `{"action":"auth_challenge","nonce":"<32-hex>"}` (zero secrets on the wire) and verify the listener's `HMAC-SHA256(token, "wsg-srv:" + nonce)` proof locally.
    - If another local user squatted on the port, proof verification fails with `error_code: "untrusted_listener"` and the secret token is **never revealed**.
@@ -14,6 +14,7 @@
 3. **Browser DNS rebinding & CSRF immunity:** Raw NDJSON over loopback TCP (no HTTP/SSE/WebSocket). Any browser `fetch`/`XHR` fails JSON parsing on line 1 and immediately closes the socket.
 4. **TOCTOU-free token creation, owner-only NTFS ACLs & full ancestor reparse-point/junction refusal:**
    - 192-bit CSPRNG hex token (`win-ssh-gui.token`, 48 hex chars), created empty with owner+SYSTEM `FileSecurity`, atomically swapped via `File.Replace` and fail-closed `HardenTokenAcl`.
+   - Non-destructive `EnsureTokenDirectorySecure`: owner+SYSTEM `DirectorySecurity` is applied *only* when creating a new directory; pre-existing directory ACLs are never stripped or overwritten.
    - C# walks all existing path ancestors (`EnsurePathSafeNoReparsePoints`) refusing `FileAttributes.ReparsePoint`; Python 3.9–3.12 refuses POSIX symlinks and Windows NTFS junctions (`os.path.isjunction` + `FILE_ATTRIBUTE_REPARSE_POINT`).
    - SSH mode caches remote tokens under host/port/path-keyed files (`~/.config/win-ssh-gui/tokens/<sha256[:16]>.token`, `0600` atomic write) so separate hosts never collide or leak tokens across targets.
 5. **Fail-closed lock-screen, UAC secure desktop & session/layout guardrails:**
@@ -25,8 +26,8 @@
    - `_captureLock` prevents concurrent 4K bitmap LOH spikes, `_uiaGate` caps concurrent UIA walks at 2 with hard outer `timeout_ms` cancellation, `batch` forbids nesting (`nested_batch`, hard 100-step cap), and `MouseDrag` guarantees mouse-up via `try/finally`.
 7. **MCP blast-radius policy controls & strict typing:**
    - `--read-only` exposes ONLY 5 read-only tools (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`).
-   - `--disable-tools` hides & rejects named tools (`tool_disabled`), including inside `win_gui_batch` steps (which also block `shutdown` and nested `batch`); `--require-active-console` enforces active-console checks on all 9 mutating tools.
-   - Owner-only `DirectorySecurity` is applied only when creating new directories (pre-existing directory ACLs are never stripped), and `listener.Start()` binds before creating/rotating the token file.
+   - `--disable-tools` hides & rejects named tools (`tool_disabled`), including per-step enforcement inside `win_gui_batch` (which also explicitly blocks `shutdown` and nested `batch`); `--require-active-console` enforces active-console checks on all 9 mutating tools (including `win_gui_clipboard`).
+   - `FocusWindowPreserveState` (`v2.0.1`) guarantees `AttachThreadInput` detachment in `finally` and uses checked `SendInput` only when required; it remains strictly non-elevated (`RunLevel Limited`) and never bypasses UIPI or UAC.
    - Strict type validation rejects `bool("false") -> True`, `str(None) -> "None"`, and invalid clipboard modes.
 8. **Zero third-party binaries & zero telemetry:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4` (**63.5 KB** `.exe`), launched as `Interactive` / `Limited`, with **zero** outbound network calls.
 
