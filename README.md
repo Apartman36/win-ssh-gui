@@ -10,6 +10,22 @@
 
 ![Demo: remote mouse drag slider + glowing virtual keyboard with live ticking clock](assets/demo-promo.gif)
 
+### v2.0.1 at a Glance (Live Windows 11 Benchmark)
+
+![Benchmark: win-ssh-gui v1.5 vs v2.0 (11-115x faster)](assets/benchmark-v2.gif)
+
+| Project | Footprint | Idle RAM | Transport | Telemetry | Verified E2E |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`win-ssh-gui v2.0.1`** | **63.5 KB** C# `.exe` (0 deps) | **~7 MB** | Local TCP (`1.4 ms`) + SSH | **None (0 outbound)** | **41/41** state-oracle + 79 unit |
+| `Windows-MCP` | 33K LOC Python + 91 packages | ~200–400 MB | Local stdio/HTTP | PostHog on by default | Unit tests |
+| `DeskDive` | 14.9 MB Rust binary | Low | Local daemon | None | Local benchmarks |
+
+**2-command local quickstart (Windows / Windows VM, zero SSH):**
+```powershell
+uvx --from git+https://github.com/Apartman36/win-ssh-gui win-ssh-gui init --local
+uvx --from git+https://github.com/Apartman36/win-ssh-gui win-ssh-gui mcp-config --local --client claude
+```
+
 ## Why `win-ssh-gui`?
 
 Most Windows "Computer Use" MCP servers pull in heavy Python/Node stacks (15+ packages, Python 3.14+ requirements, 100–300 MB RAM, telemetry) or break on mixed DPI, non-English keyboards, ARM64 wheels, locked desktops, and remote SSH Session 0 Isolation.
@@ -34,7 +50,7 @@ Most Windows "Computer Use" MCP servers pull in heavy Python/Node stacks (15+ pa
 ```
 Local Windows / VM Agent (--local)         Remote Linux/macOS Agent (SSH mode)
    │  Direct TCP 127.0.0.1:18799              │  ssh -T -o ControlMaster=auto -W 127.0.0.1:18799 user@host
-   │  (zero SSH, ~5 ms ping)                  ▼
+   │  (zero SSH, ~1.4 ms ping)                  ▼
    │                                       OpenSSH on Windows (Session 0)
    └─────────────────────────┬────────────────┘
                              ▼
@@ -42,7 +58,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS Agent (SSH mode)
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited)
-                • ~48 KB windowless C# .exe (built-in csc.exe)
+                • 63.5 KB windowless C# .exe (built-in csc.exe /warn:4)
                 • PER_MONITOR_AWARE_V2 + SendInput + bounded UIA + DWM window crop
 ```
 
