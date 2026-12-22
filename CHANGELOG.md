@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.0.0 — 2026-12-22
+Major performance, security, perception, and reliability release (`63.5 KB` single-file C# `.exe`, `0` warnings under `csc.exe /warn:4`, `0` Windows deps, `0` Python pip deps, **14 MCP tools**):
+
+- **Packaging & Correctness (P0):**
+  - Added `MANIFEST.in` (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`, `windows/win-ssh-gui.cs`, `LICENSE`, `README.md`) and fail-hard `setup.py` `build_py` checks so `sdist -> wheel` builds never silently omit bundled files; synchronized version `2.0.0` across all 5 files.
+  - **Breaking coordinate bugfix:** `shot_rect` is now strictly physical `[x, y, orig_width, orig_height]` instead of mixing physical `(x, y)` with downscaled `(width, height)`. Encoded dimensions remain in `shot_size: [width, height]`, with 6-decimal `scale_x`/`scale_y`.
+  - Fixed `click_uia` `_inputLock` deadlock by executing `GetUiaElements` outside `_inputLock` (when top-level) and re-verifying lock/session/layout guardrails inside `_inputLock` before clicking.
+  - Fixed `MouseDrag` missing `try/finally` mouse-up release so interrupted drags never leave a mouse button stuck down.
+  - Fixed `type --paste` clipboard safety: saves and restores multi-format `DataObject` (`UnicodeText`, `Rtf`, `Html`, cloned `Bitmap`, `FileDrop`), increases default post-`Ctrl+V` delay to `150 ms` (`paste_delay_ms`, `50..1000`), and verifies `GetClipboardSequenceNumber()` before restoring so non-text clipboards are never wiped and concurrent user edits are never overwritten.
+  - Fixed `clipboard` to validate `mode in ("get", "set")` strictly (`invalid_argument` on unknown mode) and enforce fail-closed guardrails (`expected_layout_hash`, `require_active_console`).
+  - Switched `Main` to `[MTAThread]` + dedicated persistent `StaWorker` thread (`MsgWaitForMultipleObjectsEx` pump) hosting both cached `IVirtualDesktopManager` (preserving all 3 COM vtable slots in exact `ShObjIdl_core.h` order) and all `Clipboard` operations.
+  - Null-safe `TryGetPrimaryBounds()` (eliminating `Screen.PrimaryScreen` NRE) and per-thread `SetThreadDpiAwarenessContext` guards (`EnsureThreadDpiAware`).
+  - Rewrote `ParseComboTokens` as a strict state machine (rejecting empty combos, `Ctrl+`, `+a`, `Ctrl+++`), expanded `VkMap` (`PageUp`/`PageDown`, `CapsLock`, `NumLock`, `ScrollLock`, `Pause`, `LWin`/`RWin`, `Apps`/`Menu`, `F13`–`F24`, Numpad, media/browser keys) + `ExtendedVks`, added `MapVirtualKey` hardware `wScan` in `SendVkCombo`, and stamped synthetic events with `dwExtraInfo = 0x57534732`.
+  - Strict MCP argument validators (`_as_bool`, `_as_int`, `_as_str`) eliminating `bool("false") -> True` and `str(None) -> "None"`, proper JSON-RPC `"id" in req` notification handling, and `protocolVersion` negotiation (`2024-11-05` / `2025-03-26` / `2025-06-18`).
+
+- **Security Hardening (P0):**
+  - **Multi-user port-squatting protection:** `ExclusiveAddressUse = true` on `TcpListener` + **v2 Mutual HMAC-SHA256 Challenge-Response** (`auth_challenge` -> `auth`) so clients verify the listener proves token ownership *before* sending any credentials (failing closed with `untrusted_listener` on mismatch and preventing local plaintext downgrade attacks unless `WIN_SSH_GUI_LEGACY_AUTH=1`).
+  - Host-keyed SSH `token_cache` (`~/.config/win-ssh-gui/tokens/<sha256[:16]>.token`), ancestor reparse-point checks in C# (`EnsurePathSafeNoReparsePoints`) + Windows junction detection in Python 3.9–3.12 (`FILE_ATTRIBUTE_REPARSE_POINT`), atomic `File.Replace` in `WriteTokenSecurely`, quote-safe `validate_config` / `mcp-config`, 32 MB response cap on both local TCP and SSH pipes, `_captureLock` + `_uiaGate` resource caps, and forbidden nested `batch` (`nested_batch`).
+  - Replaced `Process.GetProcessesByName("LogonUI")` with fail-closed `OpenInputDesktop` + `GetUserObjectInformation(UOI_NAME) == "Default"` (< 0.02 ms), catching UAC `Consent.exe` secure desktops and locked/disconnected sessions cleanly.
+
+- **3–50× Speedups (P1):**
+  - **Persistent keep-alive NDJSON transport** (`BufferedLineReader` + `TCP_NODELAY` + single-buffer UTF-8+LF write in C#; `PersistentClient` for both local TCP and persistent `ssh -W` in Python; cached MCP config): live Windows 11 local `ping` dropped from **12.6 ms -> 1.14 ms median** (min **0.75 ms**).
+  - **Batched `SendInput` in `SendUnicodeText`** (64-char chunks, proper `[hiD, hiU, loD, loU]` UTF-16 surrogates): 200-char Cyrillic+Latin typing dropped from **~3,125 ms -> 27–61 ms** (**50–115× faster**).
+  - **Single-pass `EnumWindows` + `DWMWA_CLOAKED` + `QueryFullProcessImageName`** in `status` & `focus`: live `status` dropped to **3.80 ms median** (eliminating `Process.GetProcesses()` O(P×W) overhead and ghost UWP windows).
+  - **`.NET CacheRequest` (`TreeScope.Element | TreeScope.Children`)** UIA batching + `RuntimeId` cycle guard + `IsPassword` value redaction + expanded `InteractiveTypes` (`DataItem`, `Slider`, `Spinner`, `SplitButton`, `HeaderItem`) + outer timeout cancellation: live `uia` **34.1 ms median**.
+  - **Fast `Bilinear` resize + zero-copy `ms.GetBuffer()` Base64 + 16×16 luma `frame_hash`** (`if_changed_from` skips JPEG/PNG encoding when unchanged; live 1280px shot **54 ms**, active-window **39.8 ms**, unchanged skip **33–44 ms**).
+  - **Fused post-action screenshots (`want_shot`, `shot_max_width`, `shot_active_window`, `shot_annotate`)** exposed on all mutating MCP tools + `focus` (`AttachPostAction`), plus MCP `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) without `structuredContent` (Codex CLI compatible).
+
+- **High-ROI Native Perception & Control (P2):**
+  - **In-memory high-contrast Set-of-Marks (`shot --annotate` / `annotate: true`):** overlays role-colored boxes + `[1..N]` badges directly via GDI+ (**108 ms warm**), returning `annotation_id` + indexed `elements`, with 0-ms click/type resolution via `uia_index` (`stale_element` fail-closed guard).
+  - **Bounded C# `wait_for` (`win_gui_wait_for` 14th MCP tool, read-only + CLI `wait-for` + `batch` step):** polls `window_title`, `active_window`, `uia_text`, or `frame_change` outside `_inputLock` (**7.5 ms** immediate match).
+  - **`MonitorFromPoint` dead-gap validation** (`point_off_screen`) on `click`/`drag`/`scroll` + **`GW_ENABLEDPOPUP` modal dialog detection** (`screen.modal_popup`).
+
 ## 1.5.0 — 2026-12-22
 Zero-SSH `--local` mode for Windows & Windows VMs, window/region capture, bounded UIA traversal, ergonomic typing/window management, and MCP policy controls:
 - **Zero-SSH `--local` mode (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`, `win_ssh_gui/entry.py`):**

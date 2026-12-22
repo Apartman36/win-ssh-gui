@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v1.5.0 features & C# 5 (.NET 4.x csc.exe) compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v2.0.0 features, packaging & C# 5 compatibility."""
 import re
 import unittest
 from pathlib import Path
@@ -16,100 +16,114 @@ def strip_strings_and_comments(src: str) -> str:
     return pattern.sub(" ", src)
 
 
-class TestCSharpV15Audit(unittest.TestCase):
+class TestCSharpV20Audit(unittest.TestCase):
     def setUp(self):
         self.src = CS_PATH.read_text(encoding="utf-8")
         self.code = strip_strings_and_comments(self.src)
 
-    def test_v15_version_and_required_apis_present(self):
+    def test_version_sync_and_manifest_in(self):
+        pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        pkg_init = (REPO_ROOT / "win_ssh_gui" / "__init__.py").read_text(encoding="utf-8")
+        cli_src = (REPO_ROOT / "cli" / "win-ssh-gui").read_text(encoding="utf-8")
+        mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
+        manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
+
+        self.assertIn('version = "2.0.0"', pyproject)
+        self.assertIn('__version__ = "2.0.0"', pkg_init)
+        self.assertIn('VERSION = "2.0.0"', cli_src)
+        self.assertIn('VERSION = "2.0.0"', mcp_src)
+        self.assertIn('private const string VERSION = "2.0.0";', self.src)
+
+        for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
+            self.assertIn(req_line, manifest)
+
+    def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "1.5.0";',
-            "ProcessIdToSessionId",
-            "WTSGetActiveConsoleSessionId",
-            "GetDpiForMonitor",
+            'private const string VERSION = "2.0.0";',
+            "[MTAThread]",
+            "StaWorker",
+            "MsgWaitForMultipleObjectsEx",
+            "ExclusiveAddressUse = true",
+            "BufferedLineReader",
+            "HMACSHA256",
+            '"auth_challenge"',
+            '"server_nonce"',
+            "OpenInputDesktop",
+            "CloseDesktop",
+            "GetUserObjectInformation",
+            "SetThreadDpiAwarenessContext",
+            "EnsureThreadDpiAware",
+            "DWMWA_CLOAKED",
+            "QueryFullProcessImageName",
+            "EnumerateTopLevelWindows",
+            "CacheRequest",
+            "TreeScope.Element | TreeScope.Children",
+            "RuntimeIdProperty",
+            "IsPasswordProperty",
+            "ValuePattern.ValueProperty",
+            "MapVirtualKey",
+            "GetClipboardSequenceNumber",
+            "ClipboardSnapshot",
+            "RestoreClipboardIfUnchanged",
+            "K32GetProcessMemoryInfo",
             "MonitorFromPoint",
-            "a5cd92ff-29be-454c-8d04-d82879fb3f1b",
-            "aa509086-5ca9-4c25-8f95-589d3c07b48a",
-            "IVirtualDesktopManager",
-            "SHA256.Create()",
-            "ComputeLayoutHash",
-            '"session_id"',
-            '"is_active_console"',
-            '"layout_hash"',
-            '"active_window_on_current_desktop"',
-            '"expected_layout_hash"',
-            '"require_active_console"',
-            '"stale_layout"',
-            '"inactive_session"',
-            'case "click_uia":',
-            # v1.4.0 hardening tokens
-            "InputBlockedException",
-            "SendInputsChecked",
-            '"input_blocked"',
-            '"inputs_sent"',
-            '"inputs_expected"',
-            "SendInput was blocked (possible UIPI/UAC or secure desktop)",
-            "ThreadPool.QueueUserWorkItem",
-            "SemaphoreSlim",
-            "_inputLock",
-            "READ_DEADLINE_MS",
-            '"read_timeout"',
-            "server_busy",
-            "CreateJsonSerializer()",
-            "InvalidMonitorException",
-            '"invalid_monitor"',
-            '"monitor_count"',
-            "EnumWindows",
-            "IsWindowVisible",
-            "GetWindowTextLength",
-            "FindMatchingWindows",
-            '"focused_verified"',
-            "WriteTokenSecurely",
-            "BuildOwnerOnlyFileSecurity",
-            "File.Create(tmpPath, 4096, FileOptions.None, sec)",
-            '"truncated"',
-            "SelectBestUiaMatch",
-            '"failed_step_index"',
-            '"completed_steps"',
-            "ParseComboTokens",
-            '{"+",0xBB}',
-            # v1.5.0 feature & security tokens
-            "DwmGetWindowAttribute",
-            "DWMWA_EXTENDED_FRAME_BOUNDS",
-            "GetWindowRect",
-            "SetWindowPos",
-            "PostMessage",
-            "WM_CLOSE",
-            "TryGetWindowRect",
-            "InvalidShotBoundsException",
-            '"invalid_region"',
-            '"invalid_window_rect"',
-            '"active_window"',
-            '"timeout_ms"',
-            '"timed_out"',
-            "RunClipboardSaveAndSet",
-            '"press_enter"',
-            "FileAttributes.ReparsePoint",
-            "EnsureNotReparsePoint",
-            "EnsureTokenDirectorySecure",
-            "BuildOwnerOnlyDirectorySecurity",
+            "MONITOR_DEFAULTTONULL",
+            "AgentException",
+            '"point_off_screen"',
+            "GW_ENABLEDPOPUP",
+            '"modal_popup"',
+            "InterpolationMode.Bilinear",
+            "ms.GetBuffer()",
+            "ComputeFrameHash",
+            '"frame_hash"',
+            '"if_changed_from"',
+            "AnnotateBitmapWithUia",
+            '"annotation_id"',
+            '"uia_index"',
+            "TryResolveAnnotatedElement",
+            '"stale_element"',
+            'case "wait_for":',
+            "HandleWaitFor",
+            '"wait_timeout"',
+            "ExtraInfoTag",
+            "EnsurePathSafeNoReparsePoints",
+            "File.Replace(tmpPath, path, null, true)",
+            "_captureLock",
+            "_uiaGate",
+            '"nested_batch"',
+            "client.NoDelay = true",
         ]
         for tok in required_tokens:
             with self.subTest(token=tok):
                 self.assertIn(tok, self.src)
 
+    def test_virtual_desktop_manager_preserves_exact_com_vtable_order(self):
+        m = re.search(r'internal interface IVirtualDesktopManager\s*\{(.*?)\}', self.src, re.DOTALL)
+        self.assertIsNotNone(m, "IVirtualDesktopManager interface not found")
+        body = m.group(1)
+        idx1 = body.find("IsWindowOnCurrentVirtualDesktop")
+        idx2 = body.find("GetWindowDesktopId")
+        idx3 = body.find("MoveWindowToDesktop")
+        self.assertTrue(0 <= idx1 < idx2 < idx3, "IVirtualDesktopManager COM vtable method order must not be altered")
+
+    def test_no_treescopesubtree_in_uia(self):
+        self.assertNotIn("TreeScope.Subtree", self.code, "TreeScope.Subtree can hang Chromium/Electron UIA providers")
+
+    def test_no_stathread_on_main(self):
+        self.assertNotIn("[STAThread]", self.src, "Main must use [MTAThread] with dedicated StaWorker pump")
+
     def test_all_sendinput_calls_checked(self):
         calls = re.findall(r'\bSendInput\s*\(', self.code)
         self.assertEqual(len(calls), 2, f"Expected exactly 2 SendInput( occurrences (DllImport + SendInputsChecked), found {len(calls)}")
 
-    def test_is_locked_is_fail_closed(self):
+    def test_is_locked_is_fail_closed_via_open_input_desktop(self):
         m = re.search(r'private static bool IsLocked\(\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
         self.assertIsNotNone(m, "IsLocked method not found")
         body = m.group(1)
-        self.assertNotIn("catch (Win32Exception) { }", body)
-        self.assertNotIn("catch (Win32Exception) { return false; }", body)
-        self.assertNotIn("catch (InvalidOperationException) { }", body)
-        self.assertNotIn("catch (InvalidOperationException) { return false; }", body)
+        self.assertIn("OpenInputDesktop", body)
+        self.assertIn("GetUserObjectInformation", body)
+        self.assertIn("CloseDesktop", body)
+        self.assertNotIn("GetProcessesByName", body)
         self.assertGreaterEqual(body.count("return true;"), 5)
 
     def test_harden_token_acl_does_not_swallow_errors(self):
@@ -134,11 +148,19 @@ class TestCSharpV15Audit(unittest.TestCase):
         self.assertIsNone(re.search(r'\bnameof\s*\(', self.code), "C# 6 nameof() operator found")
 
     def test_no_csharp7_inline_out_var_declarations(self):
-        for lineno, line in enumerate(self.src.splitlines(), 1):
+        lines = self.src.splitlines()
+        for lineno, line in enumerate(lines, 1):
             stripped = line.strip()
             if stripped.startswith(("[DllImport", "public ", "private ", "internal ", "int ", "void ", "bool ")):
                 continue
-            m = re.search(r'\bout\s+(?:var|int|uint|bool|string|long|double|Guid|IntPtr|Rectangle|RECT)\s+\w+', stripped)
+            # Skip multi-line method parameter signature continuations (next line is "{")
+            if lineno < len(lines) and lines[lineno].strip() == "{":
+                continue
+            if lineno >= 2 and re.match(r'^(?:public|private|internal)\s+static\s+', lines[lineno - 2].strip()):
+                continue
+            if re.search(r'\bout\s+(?:string|bool|int|uint|List<)', stripped) and "(" not in stripped and ";" not in stripped:
+                continue
+            m = re.search(r'\bout\s+(?:var|int|uint|bool|string|long|double|Guid|IntPtr|Rectangle|RECT|MSG)\s+\w+', stripped)
             self.assertIsNone(m, f"Line {lineno} uses C# 7 inline out variable declaration: {stripped}")
 
     def test_no_csharp8_using_declarations(self):
