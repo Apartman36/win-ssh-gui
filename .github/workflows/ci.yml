@@ -28,7 +28,7 @@ jobs:
           $sz = (Get-Item win-ssh-gui.exe).Length
           Write-Host "Compiled win-ssh-gui.exe successfully ($sz bytes)"
           if ($sz -gt 65536) { throw "Unexpected binary size: $sz bytes (limit 65536)" }
-      - name: Run live Windows --local E2E smoke test (v2.0.0)
+      - name: Run live Windows --local E2E smoke test (v2.0.1)
         shell: pwsh
         run: |
           $tmpDir = Join-Path $env:RUNNER_TEMP 'win-ssh-gui-ci-local'
@@ -47,7 +47,7 @@ jobs:
 
             $pingJson = python cli/win-ssh-gui ping --local --gui-port $port --local-dir $tmpDir | Out-String
             $ping = $pingJson | ConvertFrom-Json
-            if (-not $ping.ok -or $ping.version -ne '2.0.0') { throw "ping failed: $pingJson" }
+            if (-not $ping.ok -or $ping.version -ne '2.0.1') { throw "ping failed: $pingJson" }
 
             $statusJson = python cli/win-ssh-gui status --local --gui-port $port --local-dir $tmpDir | Out-String
             $status = $statusJson | ConvertFrom-Json
@@ -90,7 +90,7 @@ jobs:
           python-version: '3.12'
       - name: Syntax & CLI checks
         run: |
-          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py win_ssh_gui/entry.py
+          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py win_ssh_gui/entry.py
           python3 cli/win-ssh-gui --version
           python3 cli/win-ssh-gui --help >/dev/null
           python3 cli/win-ssh-gui init --help >/dev/null
@@ -139,7 +139,7 @@ jobs:
           lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
           assert len(lines) == 5, lines
           assert lines[0]["result"]["serverInfo"]["name"] == "win-ssh-gui"
-          assert lines[0]["result"]["serverInfo"]["version"] == "2.0.0"
+          assert lines[0]["result"]["serverInfo"]["version"] == "2.0.1"
           assert lines[0]["result"]["protocolVersion"] == "2025-03-26"
           assert lines[1]["result"] == {}
           assert len(lines[2]["result"]["tools"]) == 14

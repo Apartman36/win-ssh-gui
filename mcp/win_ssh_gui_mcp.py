@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui v2.0.0.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v2.0.1.
 
 Compatible with Antigravity CLI, Claude Code, Codex, Cursor, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without requiring external MCP SDK packages.
@@ -18,7 +18,7 @@ import os
 import sys
 from pathlib import Path
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 SUPPORTED_PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 

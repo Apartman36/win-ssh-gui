@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -66,15 +65,6 @@ namespace WinSshGui
         public string Html;
         public Bitmap ClonedImage;
         public StringCollection FileDrop;
-
-        public void DisposeImage()
-        {
-            if (ClonedImage != null)
-            {
-                try { ClonedImage.Dispose(); } catch (Exception) { }
-                ClonedImage = null;
-            }
-        }
     }
 
     internal sealed class BufferedLineReader
@@ -232,8 +222,7 @@ namespace WinSshGui
                 int hr = _vdm.IsWindowOnCurrentVirtualDesktop(hwnd, out onCurrent);
                 return hr == 0 ? onCurrent : true;
             }
-            catch (COMException) { ReleaseVdm(); return true; }
-            catch (InvalidComObjectException) { ReleaseVdm(); return true; }
+            catch (Exception) { ReleaseVdm(); return true; }
         }
 
         private static string TryGetClipText(TextDataFormat fmt)
@@ -397,6 +386,7 @@ namespace WinSshGui
     internal static class Win32
     {
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool K32GetProcessMemoryInfo(IntPtr Process, out PROCESS_MEMORY_COUNTERS ppsmemCounters, uint cb);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
@@ -418,6 +408,9 @@ namespace WinSshGui
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
         [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
@@ -468,7 +461,7 @@ namespace WinSshGui
         public static readonly IntPtr ExtraInfoTag = new IntPtr(0x57534732);
         public static readonly Guid ClsidVirtualDesktopManager = new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a");
 
-        private static readonly HashSet<ushort> ExtendedVks = new HashSet<ushort>
+        private static readonly ushort[] ExtendedVks = new ushort[]
         {
             0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E,
             0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5
@@ -514,6 +507,31 @@ namespace WinSshGui
             if (IsIconic(hwnd)) ShowWindow(hwnd, 9);
             SwitchToThisWindow(hwnd, true);
             SetForegroundWindow(hwnd);
+            if (GetForegroundWindow() == hwnd) return;
+
+            uint curTid = GetCurrentThreadId();
+            IntPtr fg = GetForegroundWindow();
+            uint p;
+            uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out p) : 0u;
+            uint tgtTid = GetWindowThreadProcessId(hwnd, out p);
+            bool attFg = false, attTgt = false;
+            try
+            {
+                if (fgTid != 0u && fgTid != curTid) attFg = AttachThreadInput(curTid, fgTid, true);
+                if (tgtTid != 0u && tgtTid != curTid && tgtTid != fgTid) attTgt = AttachThreadInput(curTid, tgtTid, true);
+                AllowSetForegroundWindow(-1);
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+            }
+            finally
+            {
+                if (attTgt) AttachThreadInput(curTid, tgtTid, false);
+                if (attFg) AttachThreadInput(curTid, fgTid, false);
+            }
+            if (GetForegroundWindow() == hwnd) return;
+
+            try { SendVkCombo(new ushort[] { 0x12 }); AllowSetForegroundWindow(-1); BringWindowToTop(hwnd); SetForegroundWindow(hwnd); }
+            catch (Exception) { }
         }
 
         private static void SendInputsChecked(INPUT[] inputs)
@@ -599,7 +617,7 @@ namespace WinSshGui
 
         private static INPUT MakeVkInput(ushort vk, bool keyUp)
         {
-            uint ext = ExtendedVks.Contains(vk) ? 0x0001u : 0u;
+            uint ext = Array.IndexOf(ExtendedVks, vk) >= 0 ? 0x0001u : 0u;
             ushort scan = (ushort)(MapVirtualKey(vk, 0) & 0xFF);
             INPUT inp = new INPUT();
             inp.type = 1;
@@ -816,7 +834,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "2.0.0";
+        private const string VERSION = "2.0.1";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_CONCURRENT_CLIENTS = 32;
@@ -845,11 +863,6 @@ namespace WinSshGui
         private static readonly Dictionary<string, ushort> VkMap;
         private static readonly HashSet<string> InteractiveTypes;
         private static Font _badgeFont;
-
-        private static JavaScriptSerializer CreateJsonSerializer()
-        {
-            return new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
-        }
 
         static Program()
         {
@@ -1164,12 +1177,6 @@ namespace WinSshGui
             return diff == 0;
         }
 
-        private static bool FixedTimeTokenEquals(string candidate)
-        {
-            if (string.IsNullOrEmpty(candidate) || _tokenBytes == null) return false;
-            return FixedTimeBytesEquals(Utf8NoBom.GetBytes(candidate), _tokenBytes);
-        }
-
         private static string ComputeHmacHex(byte[] key, string message)
         {
             using (HMACSHA256 hmac = new HMACSHA256(key))
@@ -1197,7 +1204,7 @@ namespace WinSshGui
 
         private static void HandleClient(TcpClient client)
         {
-            JavaScriptSerializer json = CreateJsonSerializer();
+            JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
             BufferedLineReader reader = new BufferedLineReader();
             bool sessionAuthed = false;
             bool keepAlive = false;
@@ -1270,7 +1277,7 @@ namespace WinSshGui
                                     closeAfter = true;
                                 }
                             }
-                            else if (!sessionAuthed && !FixedTimeTokenEquals(GetStr(req, "token", "")))
+                            else if (!sessionAuthed && (_tokenBytes == null || !FixedTimeBytesEquals(Utf8NoBom.GetBytes(GetStr(req, "token", "")), _tokenBytes)))
                             {
                                 resp = new Dictionary<string, object> { { "ok", false }, { "error", "Unauthorized" } };
                                 closeAfter = true;
@@ -1328,7 +1335,6 @@ namespace WinSshGui
 
                 return false;
             }
-            catch (Win32Exception) { return true; }
             catch (Exception) { return true; }
             finally
             {
@@ -1563,21 +1569,12 @@ namespace WinSshGui
 
         private static Color GetRoleColor(string role)
         {
-            switch ((role ?? "").ToLowerInvariant())
-            {
-                case "button": case "splitbutton": return Color.FromArgb(229, 57, 53);
-                case "edit": case "combobox": case "document": return Color.FromArgb(30, 136, 229);
-                case "hyperlink": case "menuitem": case "tabitem": return Color.FromArgb(46, 125, 50);
-                case "checkbox": case "radiobutton": case "slider": case "spinner": return Color.FromArgb(245, 124, 0);
-                default: return Color.FromArgb(142, 36, 170);
-            }
-        }
-
-        private static Font GetBadgeFont()
-        {
-            if (_badgeFont == null)
-                _badgeFont = new Font(FontFamily.GenericSansSerif, 9f, FontStyle.Bold, GraphicsUnit.Point);
-            return _badgeFont;
+            string r = (role ?? "").ToLowerInvariant();
+            if (r == "button" || r == "splitbutton") return Color.FromArgb(229, 57, 53);
+            if (r == "edit" || r == "combobox" || r == "document") return Color.FromArgb(30, 136, 229);
+            if (r == "hyperlink" || r == "menuitem" || r == "tabitem") return Color.FromArgb(46, 125, 50);
+            if (r == "checkbox" || r == "radiobutton" || r == "slider" || r == "spinner") return Color.FromArgb(245, 124, 0);
+            return Color.FromArgb(142, 36, 170);
         }
 
         private static List<Dictionary<string, object>> AnnotateBitmapWithUia(
@@ -1589,7 +1586,9 @@ namespace WinSshGui
             var byIndex = new Dictionary<int, Dictionary<string, object>>();
             int outW = outBmp.Width;
             int outH = outBmp.Height;
-            Font badgeFont = GetBadgeFont();
+            if (_badgeFont == null)
+                _badgeFont = new Font(FontFamily.GenericSansSerif, 9f, FontStyle.Bold, GraphicsUnit.Point);
+            Font badgeFont = _badgeFont;
 
             using (Graphics g = Graphics.FromImage(outBmp))
             using (SolidBrush whiteBrush = new SolidBrush(Color.White))
@@ -2009,12 +2008,16 @@ namespace WinSshGui
             return Math.Max(0, Math.Min(15000, GetInt(req, key, defVal)));
         }
 
-        private static bool RequiresInputLock(string action, int batchDepth)
+        private static bool IsMutatingAction(string action)
         {
-            if (action == "click_uia" && batchDepth == 0) return false;
             return action == "click" || action == "click_uia" || action == "drag" ||
                    action == "scroll" || action == "type" || action == "key" ||
                    action == "focus" || action == "batch" || action == "clipboard";
+        }
+
+        private static bool RequiresInputLock(string action, int batchDepth)
+        {
+            return !(action == "click_uia" && batchDepth == 0) && IsMutatingAction(action);
         }
 
         private static bool CheckMutatingGuardrails(Dictionary<string, object> req, Dictionary<string, object> resp, int sessionId, bool isActiveConsole, Stopwatch sw)
@@ -2158,20 +2161,14 @@ namespace WinSshGui
                 _running = false; resp["exec_ms"] = sw.ElapsedMilliseconds; return resp;
             }
 
-            bool requiresUnlocked = action != "status" && action != "sleep";
-            if (locked && requiresUnlocked &&
-                (action == "click" || action == "click_uia" || action == "drag" || action == "scroll" ||
-                 action == "type" || action == "key" || action == "focus" || action == "batch" ||
-                 action == "clipboard" || action == "shot" || action == "uia" || action == "wait_for"))
+            bool isMutating = IsMutatingAction(action);
+            if (locked && (isMutating || action == "shot" || action == "uia" || action == "wait_for"))
             {
                 Fail(resp, null, "Screen is locked or on secure desktop");
                 AttachSession(resp, sessionId, isActiveConsole); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 return resp;
             }
 
-            bool isMutating = action == "click" || action == "click_uia" || action == "drag" ||
-                              action == "scroll" || action == "type" || action == "key" ||
-                              action == "focus" || action == "batch" || action == "clipboard";
             if (isMutating && !(action == "click_uia" && batchDepth == 0))
             {
                 if (!CheckMutatingGuardrails(req, resp, sessionId, isActiveConsole, sw)) return resp;
@@ -2360,7 +2357,7 @@ namespace WinSshGui
                             finally
                             {
                                 StaWorker.RestoreClipboardIfUnchanged(snap, seqAfterSet);
-                                if (snap != null) snap.DisposeImage();
+                                if (snap != null && snap.ClonedImage != null) { try { snap.ClonedImage.Dispose(); } catch (Exception) { } snap.ClonedImage = null; }
                             }
                         }
                         else { Win32.SendUnicodeText(typeText); }
