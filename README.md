@@ -6,11 +6,7 @@
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-apartman36-win-ssh-gui-fde194cb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
 ![MCP: 14 tools](https://img.shields.io/badge/MCP-14_tools-blue)
 
-**Control any Windows 10/11 desktop locally (`--local`, zero SSH) or remotely over SSH — 63.5 KB (`<64 KB`) C# `.exe` compiled with built-in `csc.exe /warn:4`, zero dependencies, ~8 MB idle RAM, zero telemetry, no exposed ports.**
-
-![Demo: remote mouse drag slider + glowing virtual keyboard with live ticking clock](assets/demo-promo.gif)
-
-### v2.0.1 at a Glance (Live Windows 11 Benchmark)
+**Control any Windows 10/11 desktop locally with `--local` or remotely over SSH. Single 63.5 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~7 MB idle RAM, zero telemetry, no exposed ports.**
 
 ![Benchmark: win-ssh-gui v1.5 vs v2.0 (11-115x faster)](assets/benchmark-v2.gif)
 
