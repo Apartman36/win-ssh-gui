@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v1.4.0 features & C# 5 (.NET 4.x csc.exe) compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v1.5.0 features & C# 5 (.NET 4.x csc.exe) compatibility."""
 import re
 import unittest
 from pathlib import Path
@@ -16,14 +16,14 @@ def strip_strings_and_comments(src: str) -> str:
     return pattern.sub(" ", src)
 
 
-class TestCSharpV14Audit(unittest.TestCase):
+class TestCSharpV15Audit(unittest.TestCase):
     def setUp(self):
         self.src = CS_PATH.read_text(encoding="utf-8")
         self.code = strip_strings_and_comments(self.src)
 
-    def test_v14_version_and_required_apis_present(self):
+    def test_v15_version_and_required_apis_present(self):
         required_tokens = [
-            'private const string VERSION = "1.4.0";',
+            'private const string VERSION = "1.5.0";',
             "ProcessIdToSessionId",
             "WTSGetActiveConsoleSessionId",
             "GetDpiForMonitor",
@@ -54,7 +54,7 @@ class TestCSharpV14Audit(unittest.TestCase):
             "_inputLock",
             "READ_DEADLINE_MS",
             '"read_timeout"',
-            'server_busy',
+            "server_busy",
             "CreateJsonSerializer()",
             "InvalidMonitorException",
             '"invalid_monitor"',
@@ -73,13 +73,32 @@ class TestCSharpV14Audit(unittest.TestCase):
             '"completed_steps"',
             "ParseComboTokens",
             '{"+",0xBB}',
+            # v1.5.0 feature & security tokens
+            "DwmGetWindowAttribute",
+            "DWMWA_EXTENDED_FRAME_BOUNDS",
+            "GetWindowRect",
+            "SetWindowPos",
+            "PostMessage",
+            "WM_CLOSE",
+            "TryGetWindowRect",
+            "InvalidShotBoundsException",
+            '"invalid_region"',
+            '"invalid_window_rect"',
+            '"active_window"',
+            '"timeout_ms"',
+            '"timed_out"',
+            "RunClipboardSaveAndSet",
+            '"press_enter"',
+            "FileAttributes.ReparsePoint",
+            "EnsureNotReparsePoint",
+            "EnsureTokenDirectorySecure",
+            "BuildOwnerOnlyDirectorySecurity",
         ]
         for tok in required_tokens:
             with self.subTest(token=tok):
                 self.assertIn(tok, self.src)
 
     def test_all_sendinput_calls_checked(self):
-        # Only the DllImport declaration and SendInputsChecked should reference SendInput(
         calls = re.findall(r'\bSendInput\s*\(', self.code)
         self.assertEqual(len(calls), 2, f"Expected exactly 2 SendInput( occurrences (DllImport + SendInputsChecked), found {len(calls)}")
 
@@ -119,7 +138,7 @@ class TestCSharpV14Audit(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith(("[DllImport", "public ", "private ", "internal ", "int ", "void ", "bool ")):
                 continue
-            m = re.search(r'\bout\s+(?:var|int|uint|bool|string|long|double|Guid|IntPtr)\s+\w+', stripped)
+            m = re.search(r'\bout\s+(?:var|int|uint|bool|string|long|double|Guid|IntPtr|Rectangle|RECT)\s+\w+', stripped)
             self.assertIsNone(m, f"Line {lineno} uses C# 7 inline out variable declaration: {stripped}")
 
     def test_no_csharp8_using_declarations(self):
@@ -131,14 +150,12 @@ class TestCSharpV14Audit(unittest.TestCase):
     def test_no_csharp6_plus_other_features(self):
         self.assertIsNone(re.search(r'\busing\s+static\b', self.code), "C# 6 using static found")
         self.assertIsNone(re.search(r'\bcatch\s*\([^)]*\)\s*when\s*\(', self.code), "C# 6 catch-when filter found")
-        # Check no expression-bodied methods/properties (e.g. `public int Foo() => 1;` or `public int Bar => 1;`)
         for lineno, line in enumerate(self.src.splitlines(), 1):
             stripped = line.strip()
             if re.match(r'^(?:public|private|internal|protected)\s+(?:static\s+)?[\w<>\[\],.?]+\s+\w+(?:\s*\([^)]*\))?\s*=>', stripped):
                 self.fail(f"Line {lineno} uses C# 6+ expression-bodied member: {stripped}")
 
     def test_no_unused_catch_variables(self):
-        # Prevent csc /warn:4 CS0168 unused exception variable warnings
         for m in re.finditer(r'catch\s*\(\s*[A-Za-z0-9_.]+\s+([A-Za-z_]\w*)\s*\)\s*\{', self.code):
             var_name = m.group(1)
             idx = m.end()

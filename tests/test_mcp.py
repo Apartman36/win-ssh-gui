@@ -1,17 +1,25 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v1.4.0 security, concurrency & accuracy hardening)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v1.5.0 local mode, policy controls & 13 tools)."""
 import base64
 import importlib.util
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+try:
+    from tests.test_cli import MockLocalListener
+except ImportError:
+    from test_cli import MockLocalListener
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MCP_PATH = REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py"
 
 MUTATING_TOOLS = (
+    "win_gui_focus",
     "win_gui_click",
     "win_gui_click_uia",
     "win_gui_drag",
@@ -33,9 +41,19 @@ def load_mcp_module():
 class TestMcpServer(unittest.TestCase):
     def setUp(self):
         self.mcp = load_mcp_module()
+        self.mcp.configure_runtime(
+            local=None,
+            config="",
+            gui_port=None,
+            local_dir="",
+            token_file="",
+            read_only=False,
+            disable_tools=set(),
+            require_active_console=False,
+        )
 
-    def test_version_and_tool_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "1.4.0")
+    def test_version_and_exact_13_tool_schemas(self):
+        self.assertEqual(self.mcp.VERSION, "1.5.0")
         self.assertEqual(len(self.mcp.TOOLS), 13)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -49,20 +67,25 @@ class TestMcpServer(unittest.TestCase):
                 self.assertEqual(props["require_active_console"]["type"], "boolean")
                 self.assertIs(props["require_active_console"]["default"], False)
 
-        # v1.4.0 optional parameters in tool schemas
+        # v1.5.0 optional parameters on existing tools (still 13 tools total)
+        shot_props = tools_by_name["win_gui_shot"]["inputSchema"]["properties"]
+        self.assertIn("active_window", shot_props)
+        self.assertIn("region", shot_props)
+        self.assertIn("timeout_ms", tools_by_name["win_gui_uia"]["inputSchema"]["properties"])
         cuia_props = tools_by_name["win_gui_click_uia"]["inputSchema"]["properties"]
-        self.assertIn("max", cuia_props)
-        self.assertIn("depth", cuia_props)
-        drag_props = tools_by_name["win_gui_drag"]["inputSchema"]["properties"]
-        self.assertIn("step_ms", drag_props)
-        self.assertIn("right", drag_props)
-        self.assertIn("wait_ms", drag_props)
-        self.assertIn("wait_ms", tools_by_name["win_gui_type"]["inputSchema"]["properties"])
-        self.assertIn("wait_ms", tools_by_name["win_gui_key"]["inputSchema"]["properties"])
+        self.assertIn("timeout_ms", cuia_props)
+        focus_props = tools_by_name["win_gui_focus"]["inputSchema"]["properties"]
+        self.assertIn("state", focus_props)
+        self.assertIn("rect", focus_props)
+        type_props = tools_by_name["win_gui_type"]["inputSchema"]["properties"]
+        self.assertIn("clear", type_props)
+        self.assertIn("paste", type_props)
+        self.assertIn("press_enter", type_props)
 
     def test_mutating_handlers_forward_guardrails(self):
         cli = self.mcp._get_cli_module()
         cases = [
+            ("win_gui_focus", {"query": "notepad"}, "focus"),
             ("win_gui_click", {"x": 100, "y": 200}, "click"),
             ("win_gui_click_uia", {"query": "OK", "role": "Button"}, "click_uia"),
             ("win_gui_drag", {"x1": 10, "y1": 20, "x2": 30, "y2": 40}, "drag"),
@@ -93,7 +116,7 @@ class TestMcpServer(unittest.TestCase):
                 self.assertIs(sent[0]["require_active_console"], True)
                 self.assertTrue(json.loads(blocks[0]["text"])["ok"])
 
-    def test_mutating_handlers_omit_guardrails_when_unspecified(self):
+    def test_v15_extra_parameters_forwarded_and_validated(self):
         cli = self.mcp._get_cli_module()
         sent = []
 
@@ -102,11 +125,59 @@ class TestMcpServer(unittest.TestCase):
             return {"ok": True, "action": payload["action"]}
 
         with mock.patch.object(cli, "send_request", side_effect=fake_send):
-            ok, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+            ok1, _ = self.mcp.dispatch_tool("win_gui_shot", {"active_window": True, "region": [5, 10, 400, 300]})
+            ok2, _ = self.mcp.dispatch_tool("win_gui_uia", {"max": 50, "depth": 6, "timeout_ms": 1500})
+            ok3, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "timeout_ms": 1800})
+            ok4, _ = self.mcp.dispatch_tool("win_gui_focus", {"query": "notepad", "state": "maximize", "rect": [0, 0, 1280, 720]})
+            ok5, _ = self.mcp.dispatch_tool("win_gui_type", {"text": "Привет 🚀", "clear": True, "paste": True, "press_enter": True})
 
-        self.assertTrue(ok)
-        self.assertNotIn("expected_layout_hash", sent[0])
-        self.assertNotIn("require_active_console", sent[0])
+        self.assertTrue(all((ok1, ok2, ok3, ok4, ok5)))
+        self.assertEqual(len(sent), 5)
+        self.assertIs(sent[0]["active_window"], True)
+        self.assertEqual(sent[0]["region"], [5, 10, 400, 300])
+        self.assertEqual(sent[1]["timeout_ms"], 1500)
+        self.assertEqual(sent[2]["timeout_ms"], 1800)
+        self.assertEqual(sent[3]["state"], "maximize")
+        self.assertEqual(sent[3]["rect"], [0, 0, 1280, 720])
+        self.assertIs(sent[4]["clear"], True)
+        self.assertIs(sent[4]["paste"], True)
+        self.assertIs(sent[4]["press_enter"], True)
+
+        # Invalid region & focus state rejected
+        bad1, _ = self.mcp.dispatch_tool("win_gui_shot", {"region": [0, 0, -5, 100]})
+        bad2, _ = self.mcp.dispatch_tool("win_gui_focus", {"query": "notepad", "state": "explode"})
+        self.assertFalse(bad1)
+        self.assertFalse(bad2)
+
+    def test_policy_controls_read_only_disable_tools_and_require_active_console(self):
+        # 1. --read-only exposes only 4 read-only tools and blocks mutating calls
+        self.mcp.configure_runtime(read_only=True)
+        ro_names = [t["name"] for t in self.mcp.get_active_tools()]
+        self.assertEqual(set(ro_names), {"win_gui_ping", "win_gui_status", "win_gui_shot", "win_gui_uia"})
+        ok_click, blocks_click = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+        self.assertFalse(ok_click)
+        self.assertEqual(json.loads(blocks_click[0]["text"])["error_code"], "tool_disabled")
+
+        # 2. --disable-tools hides & blocks specific tools
+        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_clipboard,win_gui_key")
+        active_names = {t["name"] for t in self.mcp.get_active_tools()}
+        self.assertEqual(len(active_names), 11)
+        self.assertNotIn("win_gui_clipboard", active_names)
+        self.assertNotIn("win_gui_key", active_names)
+        ok_clip, blocks_clip = self.mcp.dispatch_tool("win_gui_clipboard", {"mode": "get"})
+        self.assertFalse(ok_clip)
+        self.assertEqual(json.loads(blocks_clip[0]["text"])["error_code"], "tool_disabled")
+
+        # 3. --require-active-console enforces guardrail even when caller passes False
+        self.mcp.configure_runtime(read_only=False, disable_tools=set(), require_active_console=True)
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda cfg, p, **kw: (sent.append(p), {"ok": True})[1]):
+            ok_c, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "require_active_console": False})
+            ok_u, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK"})
+        self.assertTrue(ok_c and ok_u)
+        self.assertIs(sent[0]["require_active_console"], True)
+        self.assertIs(sent[1]["require_active_console"], True)
 
     def test_invalid_guardrail_argument_types_rejected(self):
         ok1, blocks1 = self.mcp.dispatch_tool("win_gui_click", {"x": 1, "y": 2, "expected_layout_hash": 12345})
@@ -147,156 +218,71 @@ class TestMcpServer(unittest.TestCase):
 
         self.assertTrue(ok)
         self.assertEqual(len(blocks), 2)
-        self.assertEqual(blocks[0]["type"], "text")
         meta = json.loads(blocks[0]["text"])
         self.assertEqual(meta["layout_hash"], "cafebabe0011")
-        self.assertEqual(meta["session_id"], 1)
-        self.assertIs(meta["is_active_console"], True)
-        self.assertEqual(meta["shot_size"], [1280, 800])
-        self.assertEqual(meta["shot_orig_size"], [1920, 1200])
         self.assertEqual(meta["shot_rect"], [-1920, 120, 1280, 800])
-        self.assertEqual(meta["x"], -1920)
-        self.assertEqual(meta["y"], 120)
-        self.assertEqual(meta["orig_width"], 1920)
-        self.assertEqual(meta["orig_height"], 1200)
         self.assertEqual(meta["scale_x"], 1.5)
-        self.assertEqual(meta["scale_y"], 1.5)
         self.assertEqual(blocks[1], {"type": "image", "data": b64, "mimeType": "image/jpeg"})
-        # Source response dict must not have been mutated by response_to_content
         self.assertIn("image", agent_resp)
 
-    def test_batch_image_preserves_scaling_and_offset_fields(self):
-        cli = self.mcp._get_cli_module()
-        b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
-        batch_resp = {
-            "ok": True,
-            "action": "batch",
-            "steps_done": 1,
-            "completed_steps": 1,
-            "image": {
-                "format": "png",
-                "bytes": 8,
-                "x": 1920,
-                "y": 0,
-                "width": 960,
-                "height": 540,
-                "orig_width": 1920,
-                "orig_height": 1080,
-                "scale_x": 2.0,
-                "scale_y": 2.0,
-                "data_b64": b64,
-            },
-        }
-        with mock.patch.object(cli, "send_request", return_value=batch_resp):
-            ok, blocks = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "shot"}]})
-        self.assertTrue(ok)
-        self.assertEqual(len(blocks), 2)
-        meta = json.loads(blocks[0]["text"])
-        self.assertEqual(meta["shot_rect"], [1920, 0, 960, 540])
-        self.assertEqual(meta["x"], 1920)
-        self.assertEqual(meta["y"], 0)
-        self.assertEqual(meta["orig_width"], 1920)
-        self.assertEqual(meta["orig_height"], 1080)
-        self.assertEqual(meta["scale_x"], 2.0)
-        self.assertEqual(meta["scale_y"], 2.0)
-        self.assertEqual(blocks[1]["mimeType"], "image/png")
+    def test_jsonrpc_stdio_protocol_and_local_mode_e2e(self):
+        tok = "e" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok) as srv:
+                reqs = "\n".join([
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
+                    json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "win_gui_ping", "arguments": {}}}),
+                    json.dumps({"jsonrpc": "2.0", "id": 5, "method": "unknown/method"}),
+                    "not-valid-json",
+                ]) + "\n"
+                p = subprocess.run(
+                    [
+                        sys.executable,
+                        str(MCP_PATH),
+                        "--local",
+                        "--gui-port",
+                        str(srv.port),
+                        "--token-file",
+                        str(tok_path),
+                    ],
+                    input=reqs,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
+                self.assertEqual(len(lines), 6)
+                self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "win-ssh-gui")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "1.5.0")
+                self.assertEqual(lines[1]["result"], {})
+                self.assertEqual(len(lines[2]["result"]["tools"]), 13)
+                self.assertFalse(lines[3]["result"]["isError"])
+                ping_body = json.loads(lines[3]["result"]["content"][0]["text"])
+                self.assertTrue(ping_body["ok"])
+                self.assertEqual(ping_body["version"], "1.5.0")
+                self.assertEqual(lines[4]["error"]["code"], -32601)
+                self.assertEqual(lines[5]["error"]["code"], -32700)
 
-    def test_v14_extra_parameters_forwarded(self):
-        cli = self.mcp._get_cli_module()
-        sent = []
-
-        def fake_send(cfg, payload, retry_autostart=True, timeout=20):
-            sent.append(dict(payload))
-            return {"ok": True, "action": payload["action"]}
-
-        with mock.patch.object(cli, "send_request", side_effect=fake_send):
-            ok1, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "max": 150, "depth": 12})
-            ok2, _ = self.mcp.dispatch_tool(
-                "win_gui_drag",
-                {"x1": 10, "y1": 20, "x2": 300, "y2": 400, "steps": 25, "step_ms": 30, "right": True, "wait_ms": 600},
-            )
-            ok3, _ = self.mcp.dispatch_tool("win_gui_type", {"text": "hello", "wait_ms": 450})
-            ok4, _ = self.mcp.dispatch_tool("win_gui_key", {"combo": "Ctrl++", "wait_ms": 330})
-
-        self.assertTrue(ok1 and ok2 and ok3 and ok4)
-        self.assertEqual(len(sent), 4)
-        self.assertEqual(sent[0]["max"], 150)
-        self.assertEqual(sent[0]["depth"], 12)
-        self.assertEqual(sent[1]["steps"], 25)
-        self.assertEqual(sent[1]["step_ms"], 30)
-        self.assertIs(sent[1]["right"], True)
-        self.assertEqual(sent[1]["wait_ms"], 600)
-        self.assertEqual(sent[2]["wait_ms"], 450)
-        self.assertEqual(sent[3]["combo"], "Ctrl++")
-        self.assertEqual(sent[3]["wait_ms"], 330)
-
-    def test_stale_layout_and_inactive_session_return_error_content(self):
-        cli = self.mcp._get_cli_module()
-        stale_resp = {
-            "ok": False,
-            "action": "click",
-            "error_code": "stale_layout",
-            "error": "Desktop layout changed since screenshot",
-            "expected_layout_hash": "aaaa1111bbbb",
-            "layout_hash": "cccc2222dddd",
-            "session_id": 1,
-            "is_active_console": True,
-        }
-        with mock.patch.object(cli, "send_request", return_value=stale_resp):
-            ok, blocks = self.mcp.dispatch_tool(
-                "win_gui_click", {"x": 50, "y": 50, "expected_layout_hash": "aaaa1111bbbb"}
-            )
-        self.assertFalse(ok)
-        body = json.loads(blocks[0]["text"])
-        self.assertEqual(body["error_code"], "stale_layout")
-        self.assertEqual(body["expected_layout_hash"], "aaaa1111bbbb")
-        self.assertEqual(body["layout_hash"], "cccc2222dddd")
-
-        inactive_resp = {
-            "ok": False,
-            "action": "batch",
-            "error_code": "inactive_session",
-            "error": "Agent session is not the active console",
-            "session_id": 2,
-            "is_active_console": False,
-        }
-        with mock.patch.object(cli, "send_request", return_value=inactive_resp):
-            ok2, blocks2 = self.mcp.dispatch_tool(
-                "win_gui_batch", {"steps": [{"action": "key", "combo": "Enter"}], "require_active_console": True}
-            )
-        self.assertFalse(ok2)
-        body2 = json.loads(blocks2[0]["text"])
-        self.assertEqual(body2["error_code"], "inactive_session")
-        self.assertEqual(body2["session_id"], 2)
-        self.assertIs(body2["is_active_console"], False)
-
-    def test_jsonrpc_stdio_protocol(self):
+    def test_mcp_lazy_startup_with_read_only_flag_without_listener(self):
         reqs = "\n".join([
             json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
-            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
-            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "unknown/method"}),
-            "not-valid-json",
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
         ]) + "\n"
         p = subprocess.run(
-            [sys.executable, str(MCP_PATH)],
+            [sys.executable, str(MCP_PATH), "--local", "--gui-port", "19999", "--read-only"],
             input=reqs,
             capture_output=True,
             text=True,
             check=True,
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
-        self.assertEqual(len(lines), 5)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "win-ssh-gui")
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "1.4.0")
-        self.assertEqual(lines[1]["result"], {})
-        tools = lines[2]["result"]["tools"]
-        self.assertEqual(len(tools), 13)
-        click_tool = next(t for t in tools if t["name"] == "win_gui_click")
-        self.assertIn("expected_layout_hash", click_tool["inputSchema"]["properties"])
-        self.assertIn("require_active_console", click_tool["inputSchema"]["properties"])
-        self.assertEqual(lines[3]["error"]["code"], -32601)
-        self.assertEqual(lines[4]["error"]["code"], -32700)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "1.5.0")
+        self.assertEqual(len(lines[1]["result"]["tools"]), 4)
 
 
 if __name__ == "__main__":

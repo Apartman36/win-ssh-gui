@@ -34,7 +34,7 @@ def _load_module(name: str, path: Path):
 def run_cli() -> None:
     cli_path = _resolve_script("cli/win-ssh-gui", "win-ssh-gui")
     mod = _load_module("win_ssh_gui_cli_mod", cli_path)
-    sys.exit(mod.main())
+    sys.exit(mod.main(sys.argv[1:]))
 
 
 def run_mcp() -> None:
@@ -42,4 +42,4 @@ def run_mcp() -> None:
     os.environ.setdefault("WIN_SSH_GUI_CLI", str(cli_path))
     mcp_path = _resolve_script("mcp/win_ssh_gui_mcp.py", "win_ssh_gui_mcp.py")
     mod = _load_module("win_ssh_gui_mcp_mod", mcp_path)
-    mod.main()
+    mod.main(sys.argv[1:])

@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.5.0 — 2026-12-22
+Zero-SSH `--local` mode for Windows & Windows VMs, window/region capture, bounded UIA traversal, ergonomic typing/window management, and MCP policy controls:
+- **Zero-SSH `--local` mode (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`, `win_ssh_gui/entry.py`):**
+  - Added `--local` (`WIN_SSH_GUI_LOCAL=1` / `"local": true`), `--local-dir` (default `%LOCALAPPDATA%\win-ssh-gui`), and `--token-file` across CLI and MCP — talks directly to `127.0.0.1:<gui_port>` over loopback TCP (32 MB response cap, ~5–20 ms local `ping`, zero OpenSSH required).
+  - Added `win-ssh-gui init --local [--no-task]`: compiles `windows/win-ssh-gui.cs` directly via built-in `csc.exe /warn:4` (no `ssh`/`scp`/PowerShell build script), gracefully stops any existing listener on the target port, optionally registers an `AtLogOn` task with graceful fallback, and launches the listener detached with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
+  - Added `win-ssh-gui doctor [--local]` (JSON setup/health diagnostics) and `win-ssh-gui mcp-config [--local] [--client antigravity|claude|codex|cursor|json]` (read-only config generator).
+  - Reconfigured UTF-8 `stdin`/`stdout`/`stderr` and added `CREATE_NO_WINDOW` for all Windows subprocesses (eliminating `UnicodeEncodeError` and flashing console popups on Windows).
+  - Lazy MCP connection: `initialize`/`tools/list` never fail if the Windows screen is locked or listener is not yet started; uninitialized `--local` setups return actionable `error_code: "not_initialized"`.
+- **Active-window & region screenshots + window geometry (`windows/win-ssh-gui.cs`, CLI, MCP):**
+  - `shot` now accepts `active_window: true` (`DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` with `GetWindowRect` fallback, clamped to `VirtualScreen`) and `region: [x, y, width, height]`, failing explicitly with `invalid_window_rect` / `invalid_region` instead of falling back.
+  - `status` now includes physical `rect: [x, y, width, height]` for each listed window.
+- **Wall-clock UIA budget (`windows/win-ssh-gui.cs`, CLI, MCP):**
+  - `uia` and `click_uia` accept `timeout_ms` (default `2500`, clamped `200..10000`) and return `timed_out: true|false`, preventing slow Chromium/Electron COM UIA providers from hanging worker threads or stalling `_inputLock`.
+- **Ergonomic `type` & window management (`windows/win-ssh-gui.cs`, CLI, MCP):**
+  - `type` now supports optional `clear: true` (`Ctrl+A` + settle + `Backspace` + settle), `paste: true` (fast Unicode clipboard paste via STA with previous text clipboard restoration), and `press_enter: true`.
+  - `focus` now supports optional `state` (`focus`, `maximize`, `minimize`, `restore`, `close` via `PostMessage(WM_CLOSE)`), optional `rect: [x, y, width, height]` (`SetWindowPos`), and fail-closed guardrails (`expected_layout_hash`, `require_active_console`).
+- **Security & MCP policy hardening (`windows/win-ssh-gui.cs`, `mcp/win_ssh_gui_mcp.py`):**
+  - Added `ReparsePoint`/symlink refusal for token directories & files and owner+SYSTEM `DirectorySecurity` hardening for dedicated token directories.
+  - Added MCP server policy flags `--read-only` (`WIN_SSH_GUI_READ_ONLY=1`), `--disable-tools` (`WIN_SSH_GUI_DISABLE_TOOLS`), and `--require-active-console` (`WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE=1`) while keeping the tool surface lean at **13 tools**.
+- **CI & Tests (`.github/workflows/ci.yml`, `tests/`):**
+  - Added live `windows-latest` `--local` E2E smoke test (`init --local --no-task` → `doctor` → `ping` → `status` → `Unauthorized` check → `shutdown`) and expanded unit tests with a loopback mock TCP listener.
+
 ## 1.4.0 — 2026-12-22
 Security, concurrency, and accuracy hardening across the Windows agent, CLI, and MCP adapter:
 - **Checked `SendInput` return values (`windows/win-ssh-gui.cs`):** all `SendInput` callers (`MouseClick`, `MouseDrag`, `MouseScroll`, `SendUnicodeText`, `SendVkCombo`) now verify `sent == expected` via `SendInputsChecked`; if blocked (UIPI/UAC/secure desktop), requests fail closed with `error_code: "input_blocked"`, `inputs_sent`, and `inputs_expected` instead of silently returning `ok: true`.
