@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v1.0.0 — Lightweight native Windows GUI automation over SSH.
+"""win-ssh-gui v1.3.0 — Lightweight native Windows GUI automation over SSH.
 
 Zero-dependency Python 3 client that tunnels newline-delimited JSON directly
 over `ssh -W 127.0.0.1:<gui_port>` (with OpenSSH ControlMaster multiplexing) to
@@ -16,7 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
@@ -346,7 +346,100 @@ Write-Output ("INIT_OK SIZE=" + (Get-Item $exe).Length)
     return 0 if ping_resp.get("ok") else 1
 
 
-def main() -> int:
+def add_guard_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument(
+        "--expect-layout",
+        default="",
+        help="Fail closed (stale_layout) if monitor/DPI layout_hash changed since screenshot",
+    )
+    subparser.add_argument(
+        "--require-active-console",
+        action="store_true",
+        help="Fail closed (inactive_session) if agent session is not the active Windows console",
+    )
+
+
+def apply_guard_fields(payload: dict, expected_layout_hash: str = "", require_active_console: bool = False) -> dict:
+    expected = str(expected_layout_hash or "").strip()
+    if expected:
+        payload["expected_layout_hash"] = expected
+    if require_active_console:
+        payload["require_active_console"] = True
+    return payload
+
+
+def execute_click_uia(
+    cfg: dict,
+    query: str,
+    role: str = "",
+    right: bool = False,
+    double: bool = False,
+    wait_ms: int = 350,
+    max_items: int = 80,
+    depth: int = 8,
+    want_shot: bool = False,
+    fmt: str = "jpeg",
+    expected_layout_hash: str = "",
+    require_active_console: bool = False,
+    timeout: int = 20,
+) -> dict:
+    payload = {
+        "action": "click_uia",
+        "query": query,
+        "role": role,
+        "right": bool(right),
+        "double": bool(double),
+        "wait_ms": int(wait_ms),
+        "max": int(max_items),
+        "depth": int(depth),
+        "want_shot": bool(want_shot),
+        "format": fmt,
+    }
+    apply_guard_fields(payload, expected_layout_hash, require_active_console)
+    resp = send_request(cfg, payload, timeout=timeout)
+    if not resp.get("ok") and resp.get("error") == "Unknown action: click_uia":
+        # Fallback for pre-v1.3.0 remote Windows agents
+        uia_resp = send_request(cfg, {"action": "uia", "max": int(max_items), "depth": int(depth)}, timeout=timeout)
+        if not uia_resp.get("ok"):
+            return uia_resp
+        q = str(query).lower()
+        role_f = str(role).lower().strip()
+        matched = None
+        for el in uia_resp.get("elements") or []:
+            if role_f and str(el.get("role", "")).lower() != role_f:
+                continue
+            name_l = str(el.get("name", "")).lower()
+            id_l = str(el.get("id", "")).lower()
+            if q in name_l or q in id_l:
+                matched = el
+                break
+        if not matched or not matched.get("center") or len(matched["center"]) < 2:
+            return {
+                "ok": False,
+                "action": "click-uia",
+                "error": f"UIA element not found: {query!r}",
+                "scanned": len(uia_resp.get("elements") or []),
+            }
+        cx, cy = int(matched["center"][0]), int(matched["center"][1])
+        click_payload = {
+            "action": "click",
+            "x": cx,
+            "y": cy,
+            "right": bool(right),
+            "double": bool(double),
+            "wait_ms": int(wait_ms),
+            "want_shot": bool(want_shot),
+            "format": fmt,
+        }
+        apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
+        click_resp = send_request(cfg, click_payload, timeout=timeout)
+        click_resp["action"] = "click-uia"
+        click_resp["matched"] = matched
+        return click_resp
+    return resp
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="win-ssh-gui", description="Lightweight native Windows GUI automation over SSH")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     parser.add_argument("--config", default="", help="Path to JSON config (default ~/.config/win-ssh-gui/config.json)")
@@ -391,6 +484,7 @@ def main() -> int:
     p_click.add_argument("--wait-ms", type=int, default=350)
     p_click.add_argument("--shot", default="")
     p_click.add_argument("--png", action="store_true")
+    add_guard_args(p_click)
 
     p_cuia = sub.add_parser("click-uia", help="Find element by name/id in foreground UIA tree and click its center")
     p_cuia.add_argument("query", help="Case-insensitive substring matching element name or AutomationId")
@@ -402,6 +496,7 @@ def main() -> int:
     p_cuia.add_argument("--depth", type=int, default=8)
     p_cuia.add_argument("--shot", default="")
     p_cuia.add_argument("--png", action="store_true")
+    add_guard_args(p_cuia)
 
     p_drag = sub.add_parser("drag", help="Drag mouse smoothly from (x1, y1) to (x2, y2)")
     p_drag.add_argument("x1", type=int)
@@ -414,6 +509,7 @@ def main() -> int:
     p_drag.add_argument("--wait-ms", type=int, default=250)
     p_drag.add_argument("--shot", default="")
     p_drag.add_argument("--png", action="store_true")
+    add_guard_args(p_drag)
 
     p_scroll = sub.add_parser("scroll", help="Scroll mouse wheel at (x, y)")
     p_scroll.add_argument("x", type=int)
@@ -422,18 +518,21 @@ def main() -> int:
     p_scroll.add_argument("--wait-ms", type=int, default=300)
     p_scroll.add_argument("--shot", default="")
     p_scroll.add_argument("--png", action="store_true")
+    add_guard_args(p_scroll)
 
     p_type = sub.add_parser("type", help="Type Unicode text via SendInput (layout-independent)")
     p_type.add_argument("text")
     p_type.add_argument("--wait-ms", type=int, default=150)
     p_type.add_argument("--shot", default="")
     p_type.add_argument("--png", action="store_true")
+    add_guard_args(p_type)
 
     p_key = sub.add_parser("key", help="Press key or hotkey combo (e.g. Esc, Enter, Ctrl+K)")
     p_key.add_argument("combo")
     p_key.add_argument("--wait-ms", type=int, default=200)
     p_key.add_argument("--shot", default="")
     p_key.add_argument("--png", action="store_true")
+    add_guard_args(p_key)
 
     p_clip = sub.add_parser("clipboard", help="Read or write Windows clipboard (Unicode)")
     p_clip.add_argument("mode", choices=["get", "set"])
@@ -442,10 +541,15 @@ def main() -> int:
     p_batch = sub.add_parser("batch", help="Run JSON array of steps in a single round-trip with auto-timeout")
     p_batch.add_argument("steps_json")
     p_batch.add_argument("--shot", default="")
+    add_guard_args(p_batch)
 
     sub.add_parser("shutdown", help="Stop background listener on Windows")
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
     try:
         cfg = load_config(args)
     except ValueError as exc:
@@ -476,34 +580,24 @@ def main() -> int:
         payload = {"action": "focus", "query": args.query}
     elif args.cmd == "click":
         payload = {"action": "click", "x": args.x, "y": args.y, "right": args.right, "double": args.double, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         shot_dest = args.shot
     elif args.cmd == "click-uia":
-        uia_resp = send_request(cfg, {"action": "uia", "max": args.max, "depth": args.depth}, timeout=20)
-        if not uia_resp.get("ok"):
-            print(json.dumps(uia_resp, ensure_ascii=False, indent=2))
-            return 1
-        q = args.query.lower()
-        role_f = args.role.lower().strip()
-        matched = None
-        for el in uia_resp.get("elements") or []:
-            if role_f and str(el.get("role", "")).lower() != role_f:
-                continue
-            name_l = str(el.get("name", "")).lower()
-            id_l = str(el.get("id", "")).lower()
-            if q in name_l or q in id_l:
-                matched = el
-                break
-        if not matched or not matched.get("center") or len(matched["center"]) < 2:
-            print(json.dumps({"ok": False, "action": "click-uia", "error": f"UIA element not found: {args.query!r}", "scanned": len(uia_resp.get("elements") or [])}, ensure_ascii=False, indent=2))
-            return 1
-        cx, cy = int(matched["center"][0]), int(matched["center"][1])
-        click_resp = send_request(
+        click_resp = execute_click_uia(
             cfg,
-            {"action": "click", "x": cx, "y": cy, "right": args.right, "double": args.double, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt},
+            query=args.query,
+            role=args.role,
+            right=args.right,
+            double=args.double,
+            wait_ms=args.wait_ms,
+            max_items=args.max,
+            depth=args.depth,
+            want_shot=bool(args.shot),
+            fmt=fmt,
+            expected_layout_hash=args.expect_layout,
+            require_active_console=args.require_active_console,
             timeout=20,
         )
-        click_resp["action"] = "click-uia"
-        click_resp["matched"] = matched
         if click_resp.get("ok") and args.shot:
             save_embedded_image(click_resp, args.shot)
         elif "image" in click_resp:
@@ -513,16 +607,20 @@ def main() -> int:
         return 0 if click_resp.get("ok") else 1
     elif args.cmd == "drag":
         payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         shot_dest = args.shot
     elif args.cmd == "scroll":
         payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": args.delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         shot_dest = args.shot
     elif args.cmd == "type":
         payload = {"action": "type", "text": args.text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = max(20, int(len(args.text) * 0.02) + 15)
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         shot_dest = args.shot
     elif args.cmd == "clipboard":
         payload = {"action": "clipboard", "mode": args.mode, "text": args.text}
@@ -535,6 +633,7 @@ def main() -> int:
             print(json.dumps({"ok": False, "error": f"Invalid batch JSON: {exc}"}, ensure_ascii=False))
             return 2
         payload = {"action": "batch", "steps": steps}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = estimate_batch_timeout(steps)
         shot_dest = args.shot
     elif args.cmd == "shutdown":

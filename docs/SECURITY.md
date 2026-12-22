@@ -10,7 +10,8 @@
 3. **Per-install random token with restricted ACLs & constant-time check:** On first start, the listener generates a 192-bit random hex token (`win-ssh-gui.token`, 48 hex chars) inside `%USERPROFILE%\.ssh\`, locks its NTFS ACL to the current user (`HardenTokenAcl`), and validates every JSON request using constant-time byte comparison (`FixedTimeTokenEquals`), preventing unauthorized local processes or browsers from talking to the loopback socket.
 4. **Bounded request size (`1 MB`):** Incoming NDJSON requests are capped at `1,048,576` bytes (`MAX_REQ_BYTES`) to prevent memory exhaustion on the loopback listener.
 5. **Lock-screen guardrail (`LogonUI`):** Before executing any mutating action or screenshot, the listener checks whether `LogonUI.exe` is running and refuses the request rather than clicking blindly.
-6. **Zero third-party binaries:** Compiled directly on the target Windows host from a single auditable C# file (`windows/win-ssh-gui.cs`) using Microsoft's built-in .NET Framework compiler (`csc.exe`).
+6. **Fail-closed session & layout guardrails (`v1.3.0`):** Every `ping`, `status`, and `shot` reports the agent's Windows session (`session_id`, `is_active_console` via `ProcessIdToSessionId` + `WTSGetActiveConsoleSessionId`) and a deterministic 12-char SHA-256 `layout_hash` of monitor rects, primary flag, per-monitor DPI, and virtual screen bounds (plus best-effort `IVirtualDesktopManager` virtual-desktop visibility in `status`/`screen`). Mutating actions accept `expected_layout_hash` and `require_active_console` and fail closed (`stale_layout` / `inactive_session`) without injecting input if the desktop topology changed or the session is no longer the active console.
+7. **Zero third-party binaries:** Compiled directly on the target Windows host from a single auditable C# file (`windows/win-ssh-gui.cs`) using Microsoft's built-in .NET Framework compiler (`csc.exe`).
 
 ---
 

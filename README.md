@@ -20,7 +20,8 @@ Most Windows "Computer Use" / MCP tools assume the AI agent runs **locally on th
 - **Hybrid Perception (`UIA + Vision`):** extracts Windows UI Automation trees for native apps (40+ controls in <1s) and streams `1920×1200` JPEG/PNG screenshots directly inside the same SSH connection (~1.05s, no `scp`, no temp files).
 - **Layout-independent Unicode typing:** uses Win32 `SendInput` (`KEYEVENTF_UNICODE`) — types English, Cyrillic, symbols, and emojis regardless of active Windows keyboard layout.
 - **DPI-safe & Batch-native:** `PER_MONITOR_AWARE_V2` 1:1 physical pixel mapping + single-round-trip `batch` workflows with automatic timeout calculation.
-- **MCP-ready (`v1.2`):** zero-dependency in-process stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`, 13 tools, zero Python subprocess spawn per call) with **native MCP `image` content blocks**, `--max-width 1280` downscaling for faster LLM vision, `win_gui_click_uia`, and 1-command `uvx`/`pipx` install.
+- **Fail-Closed Session & Layout Guardrails (`v1.3`):** `ping`, `status`, and `shot` return `session_id`, `is_active_console`, and a deterministic 12-char monitor/DPI `layout_hash` (plus `active_window_on_current_desktop` in `status`). Pass `--expect-layout <hash>` or `--require-active-console` (CLI or MCP) on any mutating action to fail closed (`stale_layout` / `inactive_session`) without injecting input if monitors/DPI changed or the session lost the active console.
+- **MCP-ready (`v1.3`):** zero-dependency in-process stdio MCP adapter (`mcp/win_ssh_gui_mcp.py`, 13 tools, zero Python subprocess spawn per call) with **native MCP `image` content blocks**, `--max-width 1280` downscaling for faster LLM vision, `win_gui_click_uia`, fail-closed guardrails, and 1-command `uvx`/`pipx` install.
 
 ---
 
@@ -89,7 +90,8 @@ This uploads `windows/win-ssh-gui.cs`, compiles it on Windows with `csc.exe`, re
 # Focus window (preserves maximized state), click by coordinates OR by UIA element name
 ./cli/win-ssh-gui focus "chrome"
 ./cli/win-ssh-gui click 800 290 --shot /tmp/after.jpg
-./cli/win-ssh-gui click-uia "Save" --role Button
+./cli/win-ssh-gui click 800 290 --expect-layout a1b2c3d4e5f6 --require-active-console
+./cli/win-ssh-gui click-uia "Save" --role Button --expect-layout a1b2c3d4e5f6
 ./cli/win-ssh-gui drag 200 300 600 300 --steps 12
 ./cli/win-ssh-gui type "Hello, world! Café 🚀"
 ./cli/win-ssh-gui clipboard get
