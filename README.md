@@ -3,6 +3,8 @@
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui/badges/score.svg)](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-apartman36-win-ssh-gui-fde194cb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
+
 ![MCP: 13 tools](https://img.shields.io/badge/MCP-13_tools-blue)
 
 **Control any Windows 10/11 desktop locally (`--local`, zero SSH) or remotely over SSH — ~48 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~8 MB idle RAM, zero telemetry, no exposed ports.**
