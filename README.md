@@ -223,3 +223,9 @@ Yes — `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc
 
 ## License
 [MIT](LICENSE)
+
+## Articles, Benchmarks & Listings
+
+- **Deep-dive article (DEV.to):** [Why OpenSSH Session 0 Breaks Windows Computer Use](https://dev.to/apartman36/why-openssh-session-0-breaks-windows-computer-use-and-how-i-solved-it-in-a-27-kb-c-exe-1ne1)
+- **Live E2E State-Oracle Benchmark:** [`scripts/bench_e2e.py`](scripts/bench_e2e.py) & [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (`41/41` local + `4/4` SSH pass, `GDI +0` leaks)
+- **MCP Registries:** [Glama (`A/B/B`)](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) · [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
