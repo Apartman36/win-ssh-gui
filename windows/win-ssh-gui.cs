@@ -535,10 +535,16 @@ namespace WinSshGui
             SendInputsChecked(inp);
         }
 
+        private static void SetCursorChecked(int x, int y)
+        {
+            if (!SetCursorPos(x, y))
+                throw new AgentException("input_blocked", "SetCursorPos failed (possible UIPI or secure desktop)", 0, 1);
+        }
+
         public static void MouseClick(int x, int y, bool rightButton, bool doubleClick)
         {
             ValidatePointOnMonitor(x, y);
-            SetCursorPos(x, y);
+            SetCursorChecked(x, y);
             Thread.Sleep(25);
             uint down = rightButton ? 0x0008u : 0x0002u;
             uint up = rightButton ? 0x0010u : 0x0004u;
@@ -562,7 +568,7 @@ namespace WinSshGui
             uint down = rightButton ? 0x0008u : 0x0002u;
             uint up = rightButton ? 0x0010u : 0x0004u;
 
-            SetCursorPos(x1, y1);
+            SetCursorChecked(x1, y1);
             Thread.Sleep(35);
             SendMouseEvent(down, 0);
             bool released = false;
@@ -571,7 +577,7 @@ namespace WinSshGui
                 Thread.Sleep(25);
                 for (int i = 1; i <= steps; i++)
                 {
-                    SetCursorPos(x1 + (int)Math.Round((x2 - x1) * (i / (double)steps)), y1 + (int)Math.Round((y2 - y1) * (i / (double)steps)));
+                    SetCursorChecked(x1 + (int)Math.Round((x2 - x1) * (i / (double)steps)), y1 + (int)Math.Round((y2 - y1) * (i / (double)steps)));
                     Thread.Sleep(stepMs);
                 }
                 SendMouseEvent(up, 0);
@@ -586,7 +592,7 @@ namespace WinSshGui
         public static void MouseScroll(int x, int y, int delta)
         {
             ValidatePointOnMonitor(x, y);
-            SetCursorPos(x, y);
+            SetCursorChecked(x, y);
             Thread.Sleep(25);
             SendMouseEvent(0x0800u, unchecked((uint)delta));
         }
@@ -623,9 +629,9 @@ namespace WinSshGui
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
-                if (c == '\r') continue;
+                if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') continue;
 
-                if (c == '\n')
+                if (c == '\n' || c == '\r')
                 {
                     batch.Add(MakeVkInput(0x0D, false));
                     batch.Add(MakeVkInput(0x0D, true));
@@ -746,16 +752,11 @@ namespace WinSshGui
             public bool Callback(IntPtr hWnd, IntPtr lParam)
             {
                 if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return true;
-                int len = GetWindowTextLength(hWnd);
-                if (len <= 0) return true;
+                string title = GetWindowTitle(hWnd);
+                if (string.IsNullOrEmpty(title)) return true;
                 int cloaked = GetWindowCloakedState(hWnd);
                 if (SkipAllCloaked && cloaked != 0) return true;
                 if (!SkipAllCloaked && (cloaked & 1) != 0) return true;
-
-                StringBuilder sb = new StringBuilder(Math.Min(len + 1, 513));
-                GetWindowText(hWnd, sb, sb.Capacity);
-                string title = sb.ToString();
-                if (string.IsNullOrEmpty(title)) return true;
 
                 uint pid;
                 GetWindowThreadProcessId(hWnd, out pid);
@@ -946,29 +947,38 @@ namespace WinSshGui
             {
                 if (!createdNew) return;
 
-                string tokDir = Path.GetDirectoryName(_tokenPath);
-                if (!string.IsNullOrEmpty(tokDir)) EnsureTokenDirectorySecure(tokDir);
-                EnsurePathSafeNoReparsePoints(_tokenPath);
-
-                string token = "";
-                if (File.Exists(_tokenPath))
-                {
-                    HardenTokenAcl(_tokenPath);
-                    token = File.ReadAllText(_tokenPath, Encoding.UTF8).Trim();
-                }
-                if (string.IsNullOrEmpty(token) || token.Length < 16)
-                {
-                    byte[] buf = new byte[24];
-                    using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(buf);
-                    token = BitConverter.ToString(buf).Replace("-", "").ToLowerInvariant();
-                    WriteTokenSecurely(_tokenPath, token);
-                }
-                _tokenBytes = Utf8NoBom.GetBytes(token);
-
+                // Bind listening socket FIRST so port conflicts never touch or overwrite the token file
                 TcpListener listener = new TcpListener(IPAddress.Loopback, _port);
                 listener.Server.ExclusiveAddressUse = true;
                 _listener = listener;
                 listener.Start();
+
+                try
+                {
+                    string tokDir = Path.GetDirectoryName(_tokenPath);
+                    if (!string.IsNullOrEmpty(tokDir)) EnsureTokenDirectorySecure(tokDir);
+                    EnsurePathSafeNoReparsePoints(_tokenPath);
+
+                    string token = "";
+                    if (File.Exists(_tokenPath))
+                    {
+                        HardenTokenAcl(_tokenPath);
+                        token = File.ReadAllText(_tokenPath, Encoding.UTF8).Trim().TrimStart('\uFEFF');
+                    }
+                    if (string.IsNullOrEmpty(token) || token.Length < 16)
+                    {
+                        byte[] buf = new byte[24];
+                        using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(buf);
+                        token = BitConverter.ToString(buf).Replace("-", "").ToLowerInvariant();
+                        WriteTokenSecurely(_tokenPath, token);
+                    }
+                    _tokenBytes = Utf8NoBom.GetBytes(token);
+                }
+                catch
+                {
+                    StopListenerSafe();
+                    throw;
+                }
 
                 while (_running)
                 {
@@ -1074,16 +1084,6 @@ namespace WinSshGui
             return sec;
         }
 
-        private static void EnsureNotReparsePoint(string path)
-        {
-            if (string.IsNullOrEmpty(path)) return;
-            if (File.Exists(path) || Directory.Exists(path))
-            {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    throw new UnauthorizedAccessException("Refusing symlink/reparse point: " + path);
-            }
-        }
-
         private static void EnsurePathSafeNoReparsePoints(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
@@ -1092,38 +1092,18 @@ namespace WinSshGui
             while (!string.IsNullOrEmpty(cur))
             {
                 if (!string.IsNullOrEmpty(root) && string.Equals(cur, root, StringComparison.OrdinalIgnoreCase)) break;
-                EnsureNotReparsePoint(cur);
+                if ((File.Exists(cur) || Directory.Exists(cur)) && (File.GetAttributes(cur) & FileAttributes.ReparsePoint) != 0)
+                    throw new UnauthorizedAccessException("Refusing symlink/reparse point: " + cur);
                 string parent = Path.GetDirectoryName(cur);
                 if (string.IsNullOrEmpty(parent) || string.Equals(parent, cur, StringComparison.OrdinalIgnoreCase)) break;
                 cur = parent;
             }
         }
 
-        private static bool IsSharedProfileDir(string dirPath)
-        {
-            string norm = Path.GetFullPath(dirPath).TrimEnd('\\', '/');
-            if (string.Equals(Path.GetFileName(norm), ".ssh", StringComparison.OrdinalIgnoreCase)) return true;
-            string[] shared = new string[] {
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                Path.GetTempPath()
-            };
-            for (int i = 0; i < shared.Length; i++)
-            {
-                if (!string.IsNullOrEmpty(shared[i]) && string.Equals(norm, Path.GetFullPath(shared[i]).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
-
         private static void EnsureTokenDirectorySecure(string dirPath)
         {
             EnsurePathSafeNoReparsePoints(dirPath);
-            if (Directory.Exists(dirPath))
-            {
-                if (!IsSharedProfileDir(dirPath)) Directory.SetAccessControl(dirPath, BuildOwnerOnlyDirectorySecurity());
-            }
-            else
+            if (!Directory.Exists(dirPath))
             {
                 Directory.CreateDirectory(dirPath, BuildOwnerOnlyDirectorySecurity());
                 EnsurePathSafeNoReparsePoints(dirPath);
@@ -1767,6 +1747,13 @@ namespace WinSshGui
             }
         }
 
+        private static string TruncateSafe(string s, int maxLen)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length <= maxLen) return s;
+            if (maxLen > 0 && char.IsHighSurrogate(s[maxLen - 1])) maxLen--;
+            return s.Substring(0, maxLen);
+        }
+
         private static string FormatRuntimeId(object ridObj)
         {
             int[] rid = ridObj as int[];
@@ -1866,7 +1853,7 @@ namespace WinSshGui
 
                         if (validRect && InteractiveTypes.Contains(ct) && (name.Length > 0 || aid.Length > 0 || ct == "ControlType.Edit"))
                         {
-                            if (name.Length > 120) name = name.Substring(0, 120);
+                            name = TruncateSafe(name, 120);
                             var entry = new Dictionary<string, object>
                             {
                                 {"role", ct.Replace("ControlType.", "")}, {"name", name}, {"id", aid},
@@ -1881,7 +1868,7 @@ namespace WinSshGui
                                 {
                                     string valStr = valObj.ToString().Trim();
                                     if (valStr.Length > 0 && !string.Equals(valStr, name, StringComparison.Ordinal))
-                                        entry["value"] = valStr.Length > 80 ? valStr.Substring(0, 80) : valStr;
+                                        entry["value"] = TruncateSafe(valStr, 80);
                                 }
                             }
                             lock (job.ResLock)
@@ -2278,7 +2265,10 @@ namespace WinSshGui
                             Win32.ShowWindow(targetWin.Hwnd, 9);
                         Win32.FocusWindowPreserveState(targetWin.Hwnd);
                         if (fRect.HasValue)
-                            Win32.SetWindowPos(targetWin.Hwnd, IntPtr.Zero, fRect.Value.X, fRect.Value.Y, fRect.Value.Width, fRect.Value.Height, 0x0004u);
+                        {
+                            if (!Win32.SetWindowPos(targetWin.Hwnd, IntPtr.Zero, fRect.Value.X, fRect.Value.Y, fRect.Value.Width, fRect.Value.Height, 0x0004u))
+                            { Fail(resp, "input_blocked", "SetWindowPos failed (possible UIPI/UAC)"); break; }
+                        }
                         if (fState == "maximize") Win32.ShowWindow(targetWin.Hwnd, 3);
                         Thread.Sleep(200);
                         var focusedObj = MakeFocusedDict(targetWin, true);
@@ -2429,13 +2419,20 @@ namespace WinSshGui
                                 }
                             }
 
+                            if (string.Equals(GetStr(effectiveStep, "action", ""), "shutdown", StringComparison.OrdinalIgnoreCase))
+                            {
+                                Fail(resp, "invalid_argument", "shutdown is not allowed inside batch");
+                                resp["failed_step_index"] = stepIdx; resp["completed_steps"] = completedSteps;
+                                break;
+                            }
+
                             var r = Dispatch(effectiveStep, batchDepth + 1);
                             if (!(bool)r["ok"])
                             {
                                 resp["ok"] = false;
                                 resp["error"] = r.ContainsKey("error") ? r["error"] : "Batch step failed";
                                 resp["failed_step_index"] = stepIdx; resp["completed_steps"] = completedSteps;
-                                string[] copyKeys = new string[] { "error_code", "expected_layout_hash", "layout_hash", "inputs_sent", "inputs_expected", "monitor", "monitor_count" };
+                                string[] copyKeys = new string[] { "error_code", "expected_layout_hash", "layout_hash", "inputs_sent", "inputs_expected", "monitor", "monitor_count", "timed_out" };
                                 for (int k = 0; k < copyKeys.Length; k++)
                                     if (r.ContainsKey(copyKeys[k])) resp[copyKeys[k]] = r[copyKeys[k]];
                                 break;
@@ -2443,9 +2440,9 @@ namespace WinSshGui
 
                             completedSteps++;
                             lastStepHadShot = r.ContainsKey("image");
-                            if (lastStepHadShot) resp["image"] = r["image"];
-                            if (r.ContainsKey("frame_hash")) resp["frame_hash"] = r["frame_hash"];
-                            if (r.ContainsKey("annotation_id")) resp["annotation_id"] = r["annotation_id"];
+                            string[] okCopy = new string[] { "image", "frame_hash", "annotation_id", "timed_out" };
+                            for (int k = 0; k < okCopy.Length; k++)
+                                if (r.ContainsKey(okCopy[k])) resp[okCopy[k]] = r[okCopy[k]];
                             if (r.ContainsKey("elements")) { resp["elements"] = r["elements"]; if (r.ContainsKey("truncated")) resp["truncated"] = r["truncated"]; }
                             if (r.ContainsKey("text") && GetStr(effectiveStep, "action", "") == "clipboard") resp["clipboard_text"] = r["text"];
                         }
@@ -2481,41 +2478,41 @@ namespace WinSshGui
 
         private static List<string> ParseComboTokens(string combo)
         {
-            if (string.IsNullOrWhiteSpace(combo)) throw new ArgumentException("Key combo must not be empty");
+            if (string.IsNullOrWhiteSpace(combo)) throw new ArgumentException("Invalid key combo: " + combo);
             string s = combo.Trim();
             var tokens = new List<string>();
             if (s == "+") { tokens.Add("+"); return tokens; }
-            if (s[0] == '+') throw new ArgumentException("Invalid key combo syntax: " + combo);
+            if (s[0] == '+') throw new ArgumentException("Invalid key combo: " + combo);
 
             int i = 0; int len = s.Length;
             while (i < len)
             {
                 while (i < len && char.IsWhiteSpace(s[i])) i++;
-                if (i >= len) throw new ArgumentException("Invalid trailing '+' in key combo: " + combo);
+                if (i >= len) throw new ArgumentException("Invalid key combo: " + combo);
                 if (s[i] == '+')
                 {
                     tokens.Add("+"); i++;
                     while (i < len && char.IsWhiteSpace(s[i])) i++;
                     if (i >= len) break;
-                    if (s[i] != '+') throw new ArgumentException("Invalid key combo syntax: " + combo);
+                    if (s[i] != '+') throw new ArgumentException("Invalid key combo: " + combo);
                     i++;
                     while (i < len && char.IsWhiteSpace(s[i])) i++;
-                    if (i >= len) throw new ArgumentException("Invalid trailing '+' in key combo: " + combo);
+                    if (i >= len) throw new ArgumentException("Invalid key combo: " + combo);
                     continue;
                 }
                 int nextPlus = s.IndexOf('+', i);
                 if (nextPlus < 0)
                 {
                     string tail = s.Substring(i).Trim();
-                    if (tail.Length == 0) throw new ArgumentException("Invalid key combo syntax: " + combo);
+                    if (tail.Length == 0) throw new ArgumentException("Invalid key combo: " + combo);
                     tokens.Add(tail); break;
                 }
                 string part = s.Substring(i, nextPlus - i).Trim();
-                if (part.Length == 0) throw new ArgumentException("Invalid empty token in key combo: " + combo);
+                if (part.Length == 0) throw new ArgumentException("Invalid key combo: " + combo);
                 tokens.Add(part);
                 i = nextPlus + 1;
                 while (i < len && char.IsWhiteSpace(s[i])) i++;
-                if (i >= len) throw new ArgumentException("Invalid trailing '+' in key combo: " + combo);
+                if (i >= len) throw new ArgumentException("Invalid key combo: " + combo);
             }
             return tokens;
         }

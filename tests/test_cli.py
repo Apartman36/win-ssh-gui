@@ -515,6 +515,107 @@ class TestCliV20(unittest.TestCase):
         self.assertEqual(p3.returncode, 2)
         self.assertFalse(json.loads(p3.stdout)["ok"])
 
+        # Dot / dotdot names rejected
+        for flag, bad in (("--exe-name", "."), ("--token-name", ".."), ("--task-name", "a..b")):
+            with self.subTest(flag=flag, bad=bad):
+                p4 = subprocess.run([sys.executable, str(CLI_PATH), flag, bad, "ping"], capture_output=True, text=True)
+                self.assertEqual(p4.returncode, 2)
+
+    def test_config_non_dict_ssh_port_int_bom_token_and_remote_posix_path(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_cfg = Path(tmpdir) / "bad.json"
+            bad_cfg.write_text('["not", "a", "dict"]', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.cli.load_default_config(str(bad_cfg))
+
+            cfg = self.cli.load_default_config("/nonexistent/config.json", host="user@127.0.0.1", ssh_port="2222", remote_dir=r".ssh\sub")
+            self.assertIsInstance(cfg["ssh_port"], int)
+            self.assertEqual(cfg["ssh_port"], 2222)
+
+            # UTF-8 BOM token file read cleanly
+            bom_tok = Path(tmpdir) / "bom.token"
+            bom_tok.write_bytes(b"\xef\xbb\xbf" + b"a" * 48 + b"\r\n")
+            self.assertEqual(self.cli._read_regular_token_file(bom_tok), "a" * 48)
+
+            # cmd_init normalizes backslash in remote_cs for OpenSSH 9+ SFTP mode
+            scp_cmds = []
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "scp":
+                    scp_cmds.append(cmd)
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"INIT_OK\n", stderr=b"")
+
+            buf = io.StringIO()
+            with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
+                with mock.patch.object(self.cli, "fetch_token", return_value="a" * 48):
+                    with mock.patch.object(self.cli, "send_request", return_value={"ok": True}):
+                        with redirect_stdout(buf):
+                            rc = self.cli.cmd_init(cfg, "")
+            self.assertEqual(rc, 0)
+            self.assertEqual(scp_cmds[0][-1], "user@127.0.0.1:.ssh/sub/win-ssh-gui-src.cs")
+
+    def test_dynamic_timeouts_and_empty_click_uia_query_rejected(self):
+        # estimate_batch_timeout clamps wait_ms to 15000 and includes uia/click_uia timeout_ms
+        t_huge = self.cli.estimate_batch_timeout([{"action": "drag", "steps": 100, "step_ms": 200, "wait_ms": 999999}])
+        self.assertEqual(t_huge, 50)
+        t_uia = self.cli.estimate_batch_timeout([{"action": "click_uia", "query": "OK", "timeout_ms": 10000, "wait_ms": 5000}])
+        self.assertGreaterEqual(t_uia, 30)
+
+        # Empty query rejected cleanly with consistent action='click_uia'
+        cfg = self.cli.load_default_config("/nonexistent/config.json")
+        r_empty = self.cli.execute_click_uia(cfg, query="   ")
+        self.assertFalse(r_empty["ok"])
+        self.assertEqual(r_empty["action"], "click_uia")
+        self.assertEqual(r_empty["error_code"], "invalid_argument")
+
+    def test_cmd_init_local_compile_failure_preserves_existing_listener(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_csc = Path(tmpdir) / "csc.exe"
+            fake_wpf = Path(tmpdir) / "WPF"
+            fake_csc.write_text("", encoding="utf-8")
+            fake_wpf.mkdir()
+            existing_exe = Path(tmpdir) / "win-ssh-gui.exe"
+            existing_exe.write_bytes(b"OLD_EXE")
+
+            cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18809, local_dir=tmpdir)
+            buf = io.StringIO()
+            with mock.patch.object(self.cli, "_is_windows", return_value=True):
+                with mock.patch.object(self.cli, "find_local_csc", return_value=(fake_csc, fake_wpf)):
+                    with mock.patch.object(self.cli, "_try_shutdown_existing_local_listener") as mock_stop:
+                        with mock.patch.object(
+                            self.cli.subprocess, "run",
+                            return_value=subprocess.CompletedProcess(args=["csc"], returncode=1, stdout=b"", stderr=b"CS1002"),
+                        ):
+                            with redirect_stdout(buf):
+                                rc = self.cli.cmd_init_local(cfg, "", no_task=True)
+            self.assertEqual(rc, 1)
+            mock_stop.assert_not_called()
+            self.assertEqual(existing_exe.read_bytes(), b"OLD_EXE")
+
+    def test_doctor_local_reports_ssh_token_fallback(self):
+        tok = "d" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir) / "home"
+            (fake_home / ".ssh").mkdir(parents=True)
+            fb_tok = fake_home / ".ssh" / "win-ssh-gui.token"
+            fb_tok.write_text(tok + "\n", encoding="utf-8")
+            empty_local = Path(tmpdir) / "empty_local"
+            empty_local.mkdir()
+            with MockLocalListener(tok) as srv:
+                buf = io.StringIO()
+                with mock.patch.object(self.cli.Path, "home", return_value=fake_home):
+                    with redirect_stdout(buf):
+                        rc = self.cli.main([
+                            "--config", "/nonexistent/config.json",
+                            "doctor", "--local", "--gui-port", str(srv.port), "--local-dir", str(empty_local),
+                        ])
+                self.assertEqual(rc, 0)
+                doc = json.loads(buf.getvalue())
+                self.assertTrue(doc["ok"])
+                self.assertTrue(doc["token_exists"])
+                self.assertTrue(doc.get("token_fallback"))
+                self.assertEqual(doc["token_path"], str(fb_tok))
+
 
 if __name__ == "__main__":
     unittest.main()

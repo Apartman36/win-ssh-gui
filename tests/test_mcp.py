@@ -189,6 +189,35 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertFalse(ok_click)
         self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
 
+    def test_batch_enforces_disable_tools_blocks_shutdown_and_nested_batch(self):
+        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_clipboard,win_gui_key")
+        cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("blocked batch must not call send_request")):
+            ok1, b1 = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "clipboard", "mode": "get"}]})
+            ok2, b2 = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "key", "combo": "Alt+F4"}]})
+            ok3, b3 = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "shutdown"}]})
+            ok4, b4 = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "batch", "steps": []}]})
+        self.assertFalse(any((ok1, ok2, ok3, ok4)))
+        self.assertEqual(json.loads(b1[0]["text"])["error_code"], "tool_disabled")
+        self.assertEqual(json.loads(b2[0]["text"])["error_code"], "tool_disabled")
+        self.assertEqual(json.loads(b3[0]["text"])["error_code"], "tool_disabled")
+        self.assertEqual(json.loads(b4[0]["text"])["error_code"], "nested_batch")
+
+    def test_configure_runtime_explicit_false_overrides_env_vars(self):
+        with mock.patch.dict(
+            "os.environ",
+            {"WIN_SSH_GUI_READ_ONLY": "1", "WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE": "1", "WIN_SSH_GUI_DISABLE_TOOLS": "win_gui_click"},
+            clear=False,
+        ):
+            self.mcp.configure_runtime(read_only=False, disable_tools=set(), require_active_console=False)
+            self.assertEqual(len(self.mcp.get_active_tools()), 14)
+            cli = self.mcp._get_cli_module()
+            sent = []
+            with mock.patch.object(cli, "send_request", side_effect=lambda cfg, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+                ok, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+            self.assertTrue(ok)
+            self.assertNotIn("require_active_console", sent[0])
+
     def test_shot_preserves_physical_shot_rect_and_frame_hash_without_structured_content(self):
         cli = self.mcp._get_cli_module()
         b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")

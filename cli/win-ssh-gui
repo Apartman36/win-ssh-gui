@@ -178,12 +178,10 @@ def validate_config(cfg: dict) -> dict:
         raise ValueError(f"Port out of range for gui_port: {gui_port}")
     cfg["gui_port"] = gui_port
 
-    if not SAFE_NAME_RE.match(cfg["task_name"]):
-        raise ValueError(f"Unsafe task_name: {cfg['task_name']!r}")
-    if not SAFE_NAME_RE.match(cfg["exe_name"]):
-        raise ValueError(f"Unsafe exe_name: {cfg['exe_name']!r}")
-    if not SAFE_NAME_RE.match(cfg["token_name"]):
-        raise ValueError(f"Unsafe token_name: {cfg['token_name']!r}")
+    for field in ("task_name", "exe_name", "token_name"):
+        val = cfg[field]
+        if not SAFE_NAME_RE.match(val) or val in (".", "..") or ".." in val:
+            raise ValueError(f"Unsafe {field}: {val!r}")
 
     if is_local:
         ldir = str(cfg.get("local_dir", "")).strip()
@@ -198,6 +196,7 @@ def validate_config(cfg: dict) -> dict:
         ssh_port = int(cfg["ssh_port"])
         if not (1 <= ssh_port <= 65535):
             raise ValueError(f"Port out of range for ssh_port: {ssh_port}")
+        cfg["ssh_port"] = ssh_port
         if not SAFE_RELDIR_RE.match(cfg["remote_dir"]) or ".." in cfg["remote_dir"] or cfg["remote_dir"].startswith(("/", "\\")):
             raise ValueError(f"Unsafe remote_dir: {cfg['remote_dir']!r}")
     return cfg
@@ -208,9 +207,13 @@ def load_config(args) -> dict:
     file_cfg = {}
     if cfg_path.exists():
         try:
-            file_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            parsed_cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         except Exception as exc:
             sys.stderr.write(f"warning: failed to parse {cfg_path}: {exc}\n")
+            parsed_cfg = {}
+        if not isinstance(parsed_cfg, dict):
+            raise ValueError(f"Config file {cfg_path} must contain a JSON object")
+        file_cfg = parsed_cfg
 
     def pick(cli_val, env_key, cfg_key, default):
         if cli_val is not None and cli_val != "":
@@ -349,7 +352,7 @@ def ssh_opts(cfg: dict, for_scp: bool = False) -> list:
         ]
     if cfg["key"]:
         opts += ["-i", os.path.expanduser(cfg["key"])]
-    opts += ["-P" if for_scp else "-p", cfg["ssh_port"]]
+    opts += ["-P" if for_scp else "-p", str(cfg["ssh_port"])]
     return opts
 
 
@@ -383,7 +386,7 @@ def _read_regular_token_file(path: Path) -> str:
     _ensure_path_no_reparse_points(path)
     if not path.is_file():
         raise FileNotFoundError(f"Local token file not found: {path}")
-    tok = path.read_text(encoding="utf-8").strip()
+    tok = path.read_text(encoding="utf-8-sig").strip()
     if len(tok) < 16:
         raise RuntimeError(f"Token file is empty or too short: {path}")
     return tok
@@ -490,6 +493,14 @@ def _safe_int(val, default: int) -> int:
         return default
 
 
+def _clamp_wait_ms(val, default: int) -> int:
+    return min(15000, max(0, _safe_int(val, default)))
+
+
+def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0) -> int:
+    return max(20, int((_clamp_wait_ms(wait_ms, 0) + max(0, int(extra_ms))) / 1000.0) + 15)
+
+
 def estimate_batch_timeout(steps: list) -> int:
     total_ms = 0
     for st in steps:
@@ -497,18 +508,25 @@ def estimate_batch_timeout(steps: list) -> int:
             continue
         act = st.get("action", "")
         if act == "sleep":
-            total_ms += min(15000, max(0, _safe_int(st.get("ms", 300), 300)))
+            total_ms += _clamp_wait_ms(st.get("ms", 300), 300)
         elif act == "wait_for":
             total_ms += min(30000, max(200, _safe_int(st.get("timeout_ms", 5000), 5000))) + 500
+        elif act == "uia":
+            total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + 500
+        elif act == "click_uia":
+            total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + _clamp_wait_ms(st.get("wait_ms", 350), 350) + 500
         elif act == "drag":
-            total_ms += min(100, max(1, _safe_int(st.get("steps", 12), 12))) * min(200, max(0, _safe_int(st.get("step_ms", 15), 15))) + max(0, _safe_int(st.get("wait_ms", 250), 250)) + 150
+            steps_n = min(100, max(2, _safe_int(st.get("steps", 12), 12)))
+            step_ms = min(200, max(5, _safe_int(st.get("step_ms", 15), 15)))
+            total_ms += steps_n * step_ms + _clamp_wait_ms(st.get("wait_ms", 250), 250) + 250
         elif act == "type":
             if st.get("paste"):
-                total_ms += 300 + max(0, _safe_int(st.get("wait_ms", 150), 150))
+                paste_delay = min(1000, max(50, _safe_int(st.get("paste_delay_ms", 150), 150)))
+                total_ms += paste_delay + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 200
             else:
-                total_ms += len(str(st.get("text", ""))) * 3 + max(0, _safe_int(st.get("wait_ms", 150), 150)) + 150
+                total_ms += len(str(st.get("text", ""))) * 3 + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 150
         else:
-            total_ms += min(15000, max(0, _safe_int(st.get("wait_ms", 350), 350))) + 200
+            total_ms += _clamp_wait_ms(st.get("wait_ms", 350), 350) + 200
     return max(20, int(total_ms / 1000.0) + 15)
 
 
@@ -1213,6 +1231,36 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         return 1
     tok_path.parent.mkdir(parents=True, exist_ok=True)
 
+    # Compile to temporary output FIRST so a compile error never kills an existing running listener
+    tmp_exe = exe_path.with_name(exe_path.name + ".new")
+    cmd = [
+        str(csc),
+        "/nologo",
+        "/warn:4",
+        "/optimize",
+        "/target:winexe",
+        f"/out:{tmp_exe}",
+        "/r:System.Windows.Forms.dll",
+        "/r:System.Drawing.dll",
+        "/r:System.Web.Extensions.dll",
+        f"/r:{wpf / 'UIAutomationClient.dll'}",
+        f"/r:{wpf / 'UIAutomationTypes.dll'}",
+        f"/r:{wpf / 'WindowsBase.dll'}",
+        str(src),
+    ]
+    res = subprocess.run(cmd, capture_output=True, timeout=35, creationflags=_win_creationflags())
+    if res.returncode != 0:
+        try:
+            if tmp_exe.exists():
+                tmp_exe.unlink()
+        except OSError:
+            pass
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        if not quiet:
+            print(json.dumps({"ok": False, "error": f"csc.exe failed (rc={res.returncode}): {err or out}"}, ensure_ascii=False))
+        return 1
+
     _try_shutdown_existing_local_listener(cfg)
     if exe_path.exists():
         exe_ps = str(exe_path).replace("'", "''")
@@ -1228,29 +1276,7 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
             time.sleep(0.2)
         except Exception:
             pass
-
-    cmd = [
-        str(csc),
-        "/nologo",
-        "/warn:4",
-        "/optimize",
-        "/target:winexe",
-        f"/out:{exe_path}",
-        "/r:System.Windows.Forms.dll",
-        "/r:System.Drawing.dll",
-        "/r:System.Web.Extensions.dll",
-        f"/r:{wpf / 'UIAutomationClient.dll'}",
-        f"/r:{wpf / 'UIAutomationTypes.dll'}",
-        f"/r:{wpf / 'WindowsBase.dll'}",
-        str(src),
-    ]
-    res = subprocess.run(cmd, capture_output=True, timeout=35, creationflags=_win_creationflags())
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", errors="replace").strip()
-        out = res.stdout.decode("utf-8", errors="replace").strip()
-        if not quiet:
-            print(json.dumps({"ok": False, "error": f"csc.exe failed (rc={res.returncode}): {err or out}"}, ensure_ascii=False))
-        return 1
+    os.replace(str(tmp_exe), str(exe_path))
 
     try:
         if tok_path.exists() and not _is_reparse_or_symlink(tok_path):
@@ -1308,7 +1334,8 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         creationflags=_win_creationflags(),
     )
 
-    remote_cs = f"{cfg['remote_dir']}/win-ssh-gui-src.cs"
+    remote_posix_dir = cfg["remote_dir"].replace("\\", "/").strip("/")
+    remote_cs = f"{remote_posix_dir}/win-ssh-gui-src.cs"
     subprocess.run(
         ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--", str(src), f"{cfg['host']}:{remote_cs}"],
         check=True,
@@ -1382,6 +1409,12 @@ def cmd_doctor(cfg: dict) -> int:
     if mode == "local":
         exe = local_exe_path(cfg)
         tok = local_token_path(cfg)
+        token_fallback = False
+        if not tok.is_file() and not _is_reparse_or_symlink(tok) and not cfg.get("token_file"):
+            ssh_fb = Path.home() / ".ssh" / cfg["token_name"]
+            if ssh_fb.is_file() or _is_reparse_or_symlink(ssh_fb):
+                tok = ssh_fb
+                token_fallback = True
         csc, wpf = find_local_csc() if _is_windows() else (None, None)
         report["csc_found"] = csc is not None
         if csc is not None:
@@ -1394,6 +1427,8 @@ def cmd_doctor(cfg: dict) -> int:
         report["token_path"] = str(tok)
         report["token_exists"] = tok.is_file()
         report["token_is_symlink"] = _is_reparse_or_symlink(tok)
+        if token_fallback:
+            report["token_fallback"] = True
     else:
         report["host"] = cfg["host"]
         report["ssh_port"] = cfg["ssh_port"]
@@ -1551,11 +1586,21 @@ def execute_click_uia(
     shot_annotate: bool = False,
     expected_layout_hash: str = "",
     require_active_console: bool = False,
-    timeout: int = 20,
+    timeout: int = None,
 ) -> dict:
+    clean_query = str(query or "").strip()
+    if not clean_query:
+        return {
+            "ok": False,
+            "action": "click_uia",
+            "error_code": "invalid_argument",
+            "error": "click_uia query must not be empty",
+        }
+    if timeout is None:
+        timeout = calc_action_timeout(wait_ms, extra_ms=min(10000, max(200, int(timeout_ms))) + 500)
     payload = {
         "action": "click_uia",
-        "query": query,
+        "query": clean_query,
         "role": role,
         "right": bool(right),
         "double": bool(double),
@@ -1581,7 +1626,7 @@ def execute_click_uia(
         uia_resp = send_request(cfg, {"action": "uia", "max": int(max_items), "depth": int(depth)}, timeout=timeout)
         if not uia_resp.get("ok"):
             return uia_resp
-        q = str(query).lower()
+        q = clean_query.lower()
         role_f = str(role).lower().strip()
         matched = None
         best_score = 99
@@ -1612,8 +1657,8 @@ def execute_click_uia(
         if not matched or not matched.get("center") or len(matched["center"]) < 2:
             return {
                 "ok": False,
-                "action": "click-uia",
-                "error": f"UIA element not found: {query!r}",
+                "action": "click_uia",
+                "error": f"UIA element not found: {clean_query!r}",
                 "scanned": len(uia_resp.get("elements") or []),
             }
         cx, cy = int(matched["center"][0]), int(matched["center"][1])
@@ -1629,7 +1674,7 @@ def execute_click_uia(
         }
         apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
         click_resp = send_request(cfg, click_payload, timeout=timeout)
-        click_resp["action"] = "click-uia"
+        click_resp["action"] = "click_uia"
         click_resp["matched"] = matched
         return click_resp
     return resp
@@ -1849,6 +1894,7 @@ def main(argv=None) -> int:
         shot_dest = args.output
     elif args.cmd == "uia":
         payload = {"action": "uia", "max": args.max, "depth": args.depth, "timeout_ms": args.timeout_ms}
+        timeout = calc_action_timeout(0, extra_ms=min(10000, max(200, int(args.timeout_ms))) + 500)
     elif args.cmd == "wait-for":
         payload = {
             "action": "wait_for",
@@ -1923,6 +1969,7 @@ def main(argv=None) -> int:
             }
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "click-uia":
         click_resp = execute_click_uia(
@@ -1942,7 +1989,6 @@ def main(argv=None) -> int:
             shot_annotate=args.shot_annotate,
             expected_layout_hash=args.expect_layout,
             require_active_console=args.require_active_console,
-            timeout=20,
         )
         if click_resp.get("ok") and args.shot:
             save_embedded_image(click_resp, args.shot)
@@ -1959,11 +2005,14 @@ def main(argv=None) -> int:
         payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        drag_ms = min(100, max(2, int(args.steps))) * min(200, max(5, int(args.step_ms))) + 250
+        timeout = calc_action_timeout(args.wait_ms, extra_ms=drag_ms)
         shot_dest = args.shot
     elif args.cmd == "scroll":
         payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": args.delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "type":
         payload = {"action": "type", "text": args.text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
@@ -1982,14 +2031,15 @@ def main(argv=None) -> int:
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         if args.paste:
-            timeout = max(20, int(max(0, args.wait_ms) / 1000.0) + 15)
+            timeout = calc_action_timeout(args.wait_ms, extra_ms=min(1000, max(50, int(args.paste_delay_ms))) + 200)
         else:
-            timeout = max(20, int(len(args.text) * 0.005 + max(0, args.wait_ms) / 1000.0) + 15)
+            timeout = calc_action_timeout(args.wait_ms, extra_ms=len(args.text) * 5 + 200)
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "clipboard":
         payload = {"action": "clipboard", "mode": args.mode, "text": args.text}

@@ -91,6 +91,11 @@ class TestCSharpV20Audit(unittest.TestCase):
             "_captureLock",
             "_uiaGate",
             '"nested_batch"',
+            "SetCursorChecked",
+            "TruncateSafe",
+            "char.IsHighSurrogate",
+            "SetWindowPos failed",
+            "shutdown is not allowed inside batch",
             "client.NoDelay = true",
         ]
         for tok in required_tokens:
@@ -108,6 +113,21 @@ class TestCSharpV20Audit(unittest.TestCase):
 
     def test_no_treescopesubtree_in_uia(self):
         self.assertNotIn("TreeScope.Subtree", self.code, "TreeScope.Subtree can hang Chromium/Electron UIA providers")
+
+    def test_ensure_token_dir_does_not_overwrite_existing_dir_acl(self):
+        m = re.search(r'private static void EnsureTokenDirectorySecure\(string dirPath\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m, "EnsureTokenDirectorySecure not found")
+        body = m.group(1)
+        self.assertNotIn("Directory.SetAccessControl", body, "Must not overwrite ACLs of pre-existing directories")
+        self.assertIn("Directory.CreateDirectory(dirPath, BuildOwnerOnlyDirectorySecurity())", body)
+
+    def test_listener_starts_before_writing_token(self):
+        m = re.search(r'public static void Main\(string\[\] args\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m)
+        body = m.group(1)
+        start_idx = body.find("listener.Start();")
+        write_idx = body.find("WriteTokenSecurely(")
+        self.assertTrue(0 <= start_idx < write_idx, "listener.Start() must happen before writing/rotating token file")
 
     def test_no_stathread_on_main(self):
         self.assertNotIn("[STAThread]", self.src, "Main must use [MTAThread] with dedicated StaWorker pump")

@@ -25,7 +25,8 @@
    - `_captureLock` prevents concurrent 4K bitmap LOH spikes, `_uiaGate` caps concurrent UIA walks at 2 with hard outer `timeout_ms` cancellation, `batch` forbids nesting (`nested_batch`, hard 100-step cap), and `MouseDrag` guarantees mouse-up via `try/finally`.
 7. **MCP blast-radius policy controls & strict typing:**
    - `--read-only` exposes ONLY 5 read-only tools (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`).
-   - `--disable-tools` hides & rejects named tools (`tool_disabled`); `--require-active-console` enforces active-console checks on all 9 mutating tools.
+   - `--disable-tools` hides & rejects named tools (`tool_disabled`), including inside `win_gui_batch` steps (which also block `shutdown` and nested `batch`); `--require-active-console` enforces active-console checks on all 9 mutating tools.
+   - Owner-only `DirectorySecurity` is applied only when creating new directories (pre-existing directory ACLs are never stripped), and `listener.Start()` binds before creating/rotating the token file.
    - Strict type validation rejects `bool("false") -> True`, `str(None) -> "None"`, and invalid clipboard modes.
 8. **Zero third-party binaries & zero telemetry:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4` (**63.5 KB** `.exe`), launched as `Interactive` / `Limited`, with **zero** outbound network calls.
 

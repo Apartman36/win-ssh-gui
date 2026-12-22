@@ -30,6 +30,22 @@ READ_ONLY_TOOLS = frozenset({
     "win_gui_wait_for",
 })
 
+BATCH_ACTION_TO_TOOL = {
+    "ping": "win_gui_ping",
+    "status": "win_gui_status",
+    "shot": "win_gui_shot",
+    "uia": "win_gui_uia",
+    "wait_for": "win_gui_wait_for",
+    "focus": "win_gui_focus",
+    "click": "win_gui_click",
+    "click_uia": "win_gui_click_uia",
+    "drag": "win_gui_drag",
+    "scroll": "win_gui_scroll",
+    "type": "win_gui_type",
+    "key": "win_gui_key",
+    "clipboard": "win_gui_clipboard",
+}
+
 GUARD_SCHEMA_PROPERTIES = {
     "expected_layout_hash": {
         "type": "string",
@@ -356,9 +372,9 @@ _RUNTIME_OPTS = {
     "gui_port": None,
     "local_dir": "",
     "token_file": "",
-    "read_only": False,
-    "disable_tools": set(),
-    "require_active_console": False,
+    "read_only": None,
+    "disable_tools": None,
+    "require_active_console": None,
 }
 
 _CONFIG_ENV_KEYS = (
@@ -422,28 +438,26 @@ def configure_runtime(
     _RUNTIME_OPTS["gui_port"] = gui_port
     _RUNTIME_OPTS["local_dir"] = local_dir or ""
     _RUNTIME_OPTS["token_file"] = token_file or ""
-    _RUNTIME_OPTS["read_only"] = bool(read_only) if read_only is not None else _parse_bool_env("WIN_SSH_GUI_READ_ONLY")
+    _RUNTIME_OPTS["read_only"] = bool(read_only) if read_only is not None else None
     if disable_tools is not None:
         if isinstance(disable_tools, str):
             _RUNTIME_OPTS["disable_tools"] = _parse_disabled_tools(disable_tools)
         else:
             _RUNTIME_OPTS["disable_tools"] = {str(x).strip() for x in disable_tools if str(x).strip()}
     else:
-        _RUNTIME_OPTS["disable_tools"] = _parse_disabled_tools(os.environ.get("WIN_SSH_GUI_DISABLE_TOOLS", ""))
-    _RUNTIME_OPTS["require_active_console"] = (
-        bool(require_active_console)
-        if require_active_console is not None
-        else _parse_bool_env("WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE")
-    )
+        _RUNTIME_OPTS["disable_tools"] = None
+    _RUNTIME_OPTS["require_active_console"] = bool(require_active_console) if require_active_console is not None else None
     _CFG_CACHE["key"] = None
     _CFG_CACHE["cfg"] = None
 
 
 def _is_tool_enabled(name: str) -> bool:
-    read_only = bool(_RUNTIME_OPTS.get("read_only")) or _parse_bool_env("WIN_SSH_GUI_READ_ONLY")
+    ro_opt = _RUNTIME_OPTS.get("read_only")
+    read_only = bool(ro_opt) if ro_opt is not None else _parse_bool_env("WIN_SSH_GUI_READ_ONLY")
     if read_only and name not in READ_ONLY_TOOLS:
         return False
-    disabled = set(_RUNTIME_OPTS.get("disable_tools") or ()) | _parse_disabled_tools(os.environ.get("WIN_SSH_GUI_DISABLE_TOOLS", ""))
+    dis_opt = _RUNTIME_OPTS.get("disable_tools")
+    disabled = set(dis_opt) if dis_opt is not None else _parse_disabled_tools(os.environ.get("WIN_SSH_GUI_DISABLE_TOOLS", ""))
     if name in disabled:
         return False
     return True
@@ -532,7 +546,9 @@ def _as_str(a: dict, key: str, default: str = "", required: bool = False) -> str
 def _extract_guard_args(a: dict) -> tuple:
     expected_str = _as_str(a, "expected_layout_hash", default="").strip()
     req_active = _as_bool(a, "require_active_console", default=False)
-    if bool(_RUNTIME_OPTS.get("require_active_console")) or _parse_bool_env("WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE"):
+    force_opt = _RUNTIME_OPTS.get("require_active_console")
+    force_active = bool(force_opt) if force_opt is not None else _parse_bool_env("WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE")
+    if force_active:
         req_active = True
     return expected_str, req_active
 
@@ -646,12 +662,14 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if a.get("region") is not None:
                 payload["region"] = _parse_rect_param(a["region"], "region")
         elif name == "win_gui_uia":
+            uia_to = _as_int(a, "timeout_ms", default=2500)
             payload = {
                 "action": "uia",
                 "max": _as_int(a, "max", default=60),
                 "depth": _as_int(a, "depth", default=8),
-                "timeout_ms": _as_int(a, "timeout_ms", default=2500),
+                "timeout_ms": uia_to,
             }
+            timeout = cli.calc_action_timeout(0, extra_ms=min(10000, max(200, uia_to)) + 500)
         elif name == "win_gui_wait_for":
             timeout_ms = _as_int(a, "timeout_ms", default=5000)
             poll_ms = _as_int(a, "poll_ms", default=200)
@@ -702,11 +720,12 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             _apply_guard_args(payload, a)
         elif name == "win_gui_click":
             uia_idx = _as_int(a, "uia_index", default=0)
+            wait_ms = _as_int(a, "wait_ms", default=350)
             payload = {
                 "action": "click",
                 "right": _as_bool(a, "right", default=False),
                 "double": _as_bool(a, "double", default=False),
-                "wait_ms": _as_int(a, "wait_ms", default=350),
+                "wait_ms": wait_ms,
             }
             if uia_idx > 0:
                 payload["uia_index"] = uia_idx
@@ -718,19 +737,22 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 payload["y"] = _as_int(a, "y", required=True)
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
+            timeout = cli.calc_action_timeout(wait_ms)
         elif name == "win_gui_click_uia":
             expected_str, req_active = _extract_guard_args(a)
             want_shot = _as_bool(a, "want_shot", default=False)
+            cuia_wait = _as_int(a, "wait_ms", default=350)
+            cuia_to = _as_int(a, "timeout_ms", default=2500)
             click_resp = cli.execute_click_uia(
                 cfg,
                 query=_as_str(a, "query", required=True),
                 role=_as_str(a, "role", default=""),
                 right=_as_bool(a, "right", default=False),
                 double=_as_bool(a, "double", default=False),
-                wait_ms=_as_int(a, "wait_ms", default=350),
+                wait_ms=cuia_wait,
                 max_items=_as_int(a, "max", default=80),
                 depth=_as_int(a, "depth", default=8),
-                timeout_ms=_as_int(a, "timeout_ms", default=2500),
+                timeout_ms=cuia_to,
                 want_shot=want_shot,
                 fmt="png" if _as_bool(a, "shot_png", default=False) else "jpeg",
                 quality=_as_int(a, "shot_quality", default=82),
@@ -739,7 +761,6 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 shot_annotate=_as_bool(a, "shot_annotate", default=False),
                 expected_layout_hash=expected_str,
                 require_active_console=req_active,
-                timeout=20,
             )
             return response_to_content(click_resp)
         elif name == "win_gui_drag":
@@ -759,21 +780,25 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             }
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
-            timeout = max(20, int((max(1, min(100, steps)) * max(0, min(200, step_ms)) + max(0, wait_ms)) / 1000.0) + 15)
+            drag_ms = max(2, min(100, steps)) * max(5, min(200, step_ms)) + 250
+            timeout = cli.calc_action_timeout(wait_ms, extra_ms=drag_ms)
         elif name == "win_gui_scroll":
+            wait_ms = _as_int(a, "wait_ms", default=300)
             payload = {
                 "action": "scroll",
                 "x": _as_int(a, "x", required=True),
                 "y": _as_int(a, "y", required=True),
                 "delta": _as_int(a, "delta", default=-600),
-                "wait_ms": _as_int(a, "wait_ms", default=300),
+                "wait_ms": wait_ms,
             }
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
+            timeout = cli.calc_action_timeout(wait_ms)
         elif name == "win_gui_type":
             txt = _as_str(a, "text", required=True)
             wait_ms = _as_int(a, "wait_ms", default=150)
             paste = _as_bool(a, "paste", default=False)
+            paste_delay = _as_int(a, "paste_delay_ms", default=150)
             payload = {"action": "type", "text": txt, "wait_ms": wait_ms}
             uia_idx = _as_int(a, "uia_index", default=0)
             if uia_idx > 0:
@@ -785,7 +810,6 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 payload["clear"] = True
             if paste:
                 payload["paste"] = True
-                paste_delay = _as_int(a, "paste_delay_ms", default=150)
                 if paste_delay != 150:
                     payload["paste_delay_ms"] = paste_delay
             if _as_bool(a, "press_enter", default=False):
@@ -793,15 +817,15 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
             if paste:
-                timeout = max(20, int(max(0, wait_ms) / 1000.0) + 15)
+                timeout = cli.calc_action_timeout(wait_ms, extra_ms=min(1000, max(50, paste_delay)) + 200)
             else:
-                timeout = max(20, int(len(txt) * 0.005 + max(0, wait_ms) / 1000.0) + 15)
+                timeout = cli.calc_action_timeout(wait_ms, extra_ms=len(txt) * 5 + 200)
         elif name == "win_gui_key":
             wait_ms = _as_int(a, "wait_ms", default=200)
             payload = {"action": "key", "combo": _as_str(a, "combo", required=True), "wait_ms": wait_ms}
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
-            timeout = max(20, int(max(0, wait_ms) / 1000.0) + 15)
+            timeout = cli.calc_action_timeout(wait_ms)
         elif name == "win_gui_clipboard":
             mode = _as_str(a, "mode", required=True).strip().lower()
             if mode not in ("get", "set"):
@@ -813,6 +837,36 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             steps = a["steps"]
             if not isinstance(steps, list):
                 raise ValueError("steps must be a list")
+            for idx, st in enumerate(steps):
+                if not isinstance(st, dict):
+                    raise ValueError(f"batch step {idx} must be an object")
+                act = st.get("action")
+                if not isinstance(act, str) or not act.strip():
+                    raise ValueError(f"batch step {idx} requires a string action")
+                act_norm = act.strip().lower()
+                if act_norm == "shutdown":
+                    return False, [{"type": "text", "text": json.dumps({
+                        "ok": False,
+                        "error_code": "tool_disabled",
+                        "error": "Action 'shutdown' is not allowed inside win_gui_batch",
+                    })}]
+                if act_norm == "batch":
+                    return False, [{"type": "text", "text": json.dumps({
+                        "ok": False,
+                        "error_code": "nested_batch",
+                        "error": "Nested batch actions are not allowed inside win_gui_batch",
+                    })}]
+                if act_norm == "sleep":
+                    continue
+                mapped_tool = BATCH_ACTION_TO_TOOL.get(act_norm)
+                if mapped_tool is None:
+                    raise ValueError(f"Unknown batch step action at index {idx}: {act!r}")
+                if not _is_tool_enabled(mapped_tool):
+                    return False, [{"type": "text", "text": json.dumps({
+                        "ok": False,
+                        "error_code": "tool_disabled",
+                        "error": f"Batch step action '{act_norm}' blocked because tool '{mapped_tool}' is disabled by server policy",
+                    })}]
             payload = {"action": "batch", "steps": steps}
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
