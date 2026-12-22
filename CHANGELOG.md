@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0 — 2026-12-22
+Security, concurrency, and accuracy hardening across the Windows agent, CLI, and MCP adapter:
+- **Checked `SendInput` return values (`windows/win-ssh-gui.cs`):** all `SendInput` callers (`MouseClick`, `MouseDrag`, `MouseScroll`, `SendUnicodeText`, `SendVkCombo`) now verify `sent == expected` via `SendInputsChecked`; if blocked (UIPI/UAC/secure desktop), requests fail closed with `error_code: "input_blocked"`, `inputs_sent`, and `inputs_expected` instead of silently returning `ok: true`.
+- **Concurrent TCP listener + slowloris protection (`windows/win-ssh-gui.cs`):** accepted connections are dispatched via `ThreadPool.QueueUserWorkItem` with a `SemaphoreSlim(16)` concurrency cap (overflow returns `server_busy`) and a per-request `JavaScriptSerializer`; `ReadBoundedLine` enforces a 5,000 ms total wall-clock deadline (`read_timeout`); `_inputLock` serializes only mutating GUI actions (`click`, `click_uia`, `drag`, `scroll`, `type`, `key`, `focus`, `batch`, `clipboard`) so `ping`, `status`, and `shutdown` stay responsive during long batches.
+- **TOCTOU-free token ACL creation & fail-closed lock check (`windows/win-ssh-gui.cs`):** token files are created empty with an owner+SYSTEM `FileSecurity` descriptor (`File.Create(..., sec)`) and verified via `HardenTokenAcl` (throwing on error, never silently swallowed) before secret bytes are written and atomically moved into place. `IsLocked()` now fails closed (`true`) if `LogonUI` inspection throws.
+- **No silent fallbacks (`windows/win-ssh-gui.cs`, `cli/win-ssh-gui`):** out-of-range explicit `monitor` indices return `error_code: "invalid_monitor"` (`monitor`, `monitor_count`) instead of falling back to primary; `focus` enumerates all visible top-level windows via `EnumWindows` (plus `MainWindowHandle` fallback) and returns `focused_verified: true/false` (`GetForegroundWindow() == targetHwnd`); `start_remote_listener` checks `schtasks /Run` exit status and surfaces a clear error.
+- **Accurate `batch`, UIA, and hotkeys (`windows/win-ssh-gui.cs`, `cli/win-ssh-gui`):**
+  - `batch --shot` now forwards `want_shot`/`format`/`quality`/`max_width` and calls `AttachPostAction` when no final step screenshot was already attached.
+  - Parent `batch` guardrails (`require_active_console`, `expected_layout_hash`) can no longer be weakened by child steps; post-batch session state (`session_id`, `is_active_console`) is always refreshed; step failures report `failed_step_index` and `completed_steps`.
+  - `uia` returns `truncated: true/false` when node/child/name caps are hit; `click_uia` ranks matches by exact interactive non-`Text` > exact `Text` > substring non-`Text` > substring `Text`.
+  - `SendComboString` supports literal `+` combos such as `"Ctrl++"` (`VK_OEM_PLUS`).
+- **Coordinate scaling preservation & CLI/MCP hardening (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`):**
+  - `mcp/win_ssh_gui_mcp.py` (`response_to_content`) preserves `orig_width`, `orig_height`, `scale_x`, `scale_y`, `shot_rect`, `x`, and `y` alongside MCP `image` blocks; `cli/win-ssh-gui` (`save_embedded_image`) preserves `orig_width`, `orig_height`, `scale_x`, and `scale_y`.
+  - `cmd_init` registers an explicit Interactive/Limited `ScheduledTaskPrincipal` and deletes any stale token before starting the task so the wait loop verifies a freshly started `.exe`.
+  - `control_socket_path` verifies user ownership (`st_uid == os.getuid()`), non-symlink type, and `0o700` permissions (falling back to a private `mkdtemp` if unsafe).
+  - Forwarded optional MCP tool parameters: `max`/`depth` on `win_gui_click_uia`, `step_ms`/`right`/`wait_ms` on `win_gui_drag`, and `wait_ms` on `win_gui_type` and `win_gui_key`.
+
 ## 1.3.0 — 2026-12-22
 Thanks to community feedback on desktop session integrity and fail-closed automation safety!
 - **Session & Layout Integrity Telemetry (`windows/win-ssh-gui.cs`):** `ping`, `status`, and `shot` now report `session_id` (`ProcessIdToSessionId`), `is_active_console` (`WTSGetActiveConsoleSessionId`), and a deterministic 12-char SHA-256 `layout_hash` computed from virtual screen bounds, sorted monitor rects, primary flag, and per-monitor DPI (`GetDpiForMonitor`). `status` and `screen` also include best-effort `active_window_on_current_desktop` via COM `IVirtualDesktopManager` (gracefully `true` if COM is unavailable).
