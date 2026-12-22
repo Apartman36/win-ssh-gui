@@ -76,7 +76,7 @@ uvx --from git+https://github.com/Apartman36/win-ssh-gui win-ssh-gui init --loca
 ```
 *(Without `uv`: `git clone https://github.com/Apartman36/win-ssh-gui && python win-ssh-gui/cli/win-ssh-gui init --local`)*
 
-This compiles `win-ssh-gui.exe` (~48 KB) into `%LOCALAPPDATA%\win-ssh-gui\`, creates an owner-only NTFS ACL token, starts the background listener on `127.0.0.1:18799`, registers an optional `AtLogOn` task (pass `--no-task` to skip), and verifies `ping`.
+This compiles `win-ssh-gui.exe` (63.5 KB) into `%LOCALAPPDATA%\win-ssh-gui\`, creates an owner-only NTFS ACL token, starts the background listener on `127.0.0.1:18799`, registers an optional `AtLogOn` task (pass `--no-task` to skip), and verifies `ping`.
 
 Run a quick self-check or print ready-to-paste client configs:
 ```powershell
@@ -107,7 +107,7 @@ codex mcp add win-ssh-gui -- uvx --from git+https://github.com/Apartman36/win-ss
 ```
 *(Without `uvx`, use `"command": "python"` and `"args": ["C:/path/to/win-ssh-gui/mcp/win_ssh_gui_mcp.py", "--local"]`. Optional safety flags: `--read-only`, `--disable-tools win_gui_clipboard`, `--require-active-console`.)*
 
-> **Windows VM Tip:** Running your agent **inside the Windows VM** with `--local` gives ~5 ms latency, zero SSH setup, and clean VM isolation. If your agent runs on a **macOS/Linux host** controlling a Windows VM, use **SSH mode** below over a loopback port-forward (`127.0.0.1:2222 -> guest:22`) for encrypted transport and remote `init`.
+> **Windows VM Tip:** Running your agent **inside the Windows VM** with `--local` gives ~1.4 ms median ping, zero SSH setup, and clean VM isolation. If your agent runs on a **macOS/Linux host** controlling a Windows VM, use **SSH mode** below over a loopback port-forward (`127.0.0.1:2222 -> guest:22`) for encrypted transport and remote `init`.
 
 ---
 
@@ -185,9 +185,9 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 
 ---
 
-## Benchmarks (`v2.0.0` Live Windows 11 `--local`, `1920×1200 @ 125% DPI`)
+## Benchmarks (`v2.0.1` Live Windows 11 `--local`, `1920×1200 @ 125% DPI`)
 
-| Metric | `v1.5.0` (`--local`) | `v2.0.0` (`--local` keep-alive) | Speedup |
+| Metric | `v1.5.0` (`--local`) | `v2.0.1` (`--local` keep-alive) | Speedup |
 | :--- | :---: | :---: | :---: |
 | `ping` median (min) | 12.6 ms | **1.14 ms** (`0.75 ms` min) | **11×** |
 | `status` (single-pass `EnumWindows`) | ~40–120 ms | **3.80 ms** (`2.68 ms` min) | **10–30×** |
@@ -209,7 +209,7 @@ Full 10-target remote reverse-SSH benchmark report: see [`docs/BENCHMARKS.md`](d
 `win-ssh-gui` never ships unsigned precompiled binaries. `win-ssh-gui init` compiles a single auditable C# file (`windows/win-ssh-gui.cs`) directly on your own Windows host using Microsoft's built-in `csc.exe`, and binds strictly to `127.0.0.1` with a per-install token. (Note: on managed corporate laptops, strict EDR policies may flag invoking `csc.exe` programmatically; `win-ssh-gui` is intended for personal, owner-authorized machines and VMs.)
 
 **Why not a local Python/Node MCP server with 15+ dependencies?**
-Heavy Python/Node Windows MCP servers require 100–300 MB RAM, Python 3.14+ / fragile wheels (often failing on ARM64 or Store Python updates), can freeze Chrome/VS Code on unbounded UIA walks, and some ship outbound telemetry. `win-ssh-gui` stays **~48 KB**, **~8 MB idle RAM**, **0 dependencies**, **0 telemetry**, and works both locally (`--local`) and remotely over SSH.
+Heavy Python/Node Windows MCP servers require 100–300 MB RAM, Python 3.14+ / fragile wheels (often failing on ARM64 or Store Python updates), can freeze Chrome/VS Code on unbounded UIA walks, and some ship outbound telemetry. `win-ssh-gui` stays **63.5 KB**, **~7 MB idle RAM**, **0 dependencies**, **0 telemetry**, and works both locally (`--local`) and remotely over SSH.
 
 **Is `csc.exe` preinstalled on Windows 10 and Windows 11?**
 Yes — `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`) is built into Windows 10 and Windows 11 out of the box (verified on every push by our `windows-latest` GitHub Actions CI, including live `--local` E2E tests).
