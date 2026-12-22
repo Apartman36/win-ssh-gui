@@ -3,9 +3,9 @@
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui/badges/score.svg)](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui)
-![MCP: 13 tools](https://img.shields.io/badge/MCP-13_tools-blue)
+![MCP: 14 tools](https://img.shields.io/badge/MCP-14_tools-blue)
 
-**Control any Windows 10/11 desktop locally (`--local`, zero SSH) or remotely over SSH — ~48 KB C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~8 MB idle RAM, zero telemetry, no exposed ports.**
+**Control any Windows 10/11 desktop locally (`--local`, zero SSH) or remotely over SSH — 63.5 KB (`<64 KB`) C# `.exe` compiled with built-in `csc.exe /warn:4`, zero dependencies, ~8 MB idle RAM, zero telemetry, no exposed ports.**
 
 ![Demo: remote mouse drag slider + glowing virtual keyboard with live ticking clock](assets/demo-promo.gif)
 
@@ -15,16 +15,16 @@ Most Windows "Computer Use" MCP servers pull in heavy Python/Node stacks (15+ pa
 
 `win-ssh-gui` works **both** locally on Windows / Windows VMs (`--local`) **and** remotely from Linux/macOS/Windows over SSH / reverse-SSH:
 
-- **Zero dependencies on Windows & Python:** compiles a single auditable C# file (`windows/win-ssh-gui.cs`) into a **~48 KB** windowless `.exe` using Windows' built-in `.NET Framework 4.x csc.exe` (x64, x86, ARM64). No Node, no .NET SDK, no NuGet, no pip dependencies, no unsigned downloaded binaries, **zero telemetry**.
-- **Two seamless transports (`v1.5`):**
-  - **Local / Windows VM (`--local` / `WIN_SSH_GUI_LOCAL=1`):** direct loopback TCP to `127.0.0.1:18799` — zero OpenSSH setup, ~6–20 ms `ping` (median 12.6 ms), ~38–100 ms active-window screenshots, `CREATE_NO_WINDOW` (no flashing CMD popups), UTF-8 stdio.
-  - **Remote over SSH (default):** tunnels newline-delimited JSON directly over `ssh -W 127.0.0.1:18799` with OpenSSH `ControlMaster` multiplexing — bypasses Session 0 Isolation over reverse-SSH behind NAT.
-- **No exposed ports:** binds strictly to `127.0.0.1` with a per-install 192-bit random auth token (owner+SYSTEM NTFS ACL, symlink/reparse-point rejection, constant-time check).
-- **Hybrid Perception (`UIA + Vision`):** captures full desktop, specific monitor, **foreground window** (`--active-window`, DWM extended bounds), or **custom region** (`--region x,y,w,h`) with `--max-width 1280` downscaling and exact physical scaling metadata (`orig_width`/`scale_x`/`shot_rect`), plus foreground-scoped Windows UI Automation trees with a hard **wall-clock `timeout_ms` budget** (prevents Electron/Chrome UIA deadlocks).
-- **Layout-independent Unicode typing & fast paste (`v1.5`):** `SendInput` (`KEYEVENTF_UNICODE`) works on any keyboard layout (EN/RU/ZH/DE/emoji), plus optional `--clear`, `--paste` (instant Unicode clipboard paste with clipboard restore), and `--press-enter`.
-- **Window management (`v1.5`):** `focus` preserves maximized state by default and supports `--state focus|maximize|minimize|restore|close` and `--rect x,y,w,h`; `status` reports each window's `rect`.
-- **Fail-Closed Security & Policy Controls (`v1.4–v1.5`):** `expected_layout_hash`, `require_active_console`, checked `SendInput` (`input_blocked` on UIPI/UAC), fail-closed `LogonUI` lock check, lazy MCP startup when locked, and server-side MCP flags (`--read-only`, `--disable-tools`, `--require-active-console`).
-- **Lean 13-tool MCP server:** zero context-window "Tool Tax" — works out of the box with **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI**, **Cursor**, **OpenClaw**, and **Hermes Agent**.
+- **Zero dependencies on Windows & Python:** compiles a single auditable C# file (`windows/win-ssh-gui.cs`) into a **63.5 KB (`<64 KB`)** windowless `.exe` using Windows' built-in `.NET Framework 4.x csc.exe /warn:4` (0 warnings, x64/x86/ARM64). No Node, no .NET SDK, no NuGet, no pip dependencies, no unsigned downloaded binaries, **zero telemetry**.
+- **Two persistent keep-alive transports (`v2.0`):**
+  - **Local / Windows VM (`--local` / `WIN_SSH_GUI_LOCAL=1`):** persistent `TCP_NODELAY` loopback connection to `127.0.0.1:18799` with **v2 mutual HMAC-SHA256 authentication** — **1.14 ms median `ping`** (0.75 ms min), **3.8 ms `status`**, **39.8 ms active-window screenshots**, `CREATE_NO_WINDOW`, UTF-8 stdio.
+  - **Remote over SSH (default):** persistent keep-alive `ssh -W 127.0.0.1:18799` tunnel with OpenSSH `ControlMaster` multiplexing and 32 MB response cap — bypasses Session 0 Isolation over reverse-SSH behind NAT.
+- **No exposed ports & anti-port-squatting (`v2.0`):** binds strictly to `127.0.0.1` (`ExclusiveAddressUse`) with a 192-bit CSPRNG token (owner+SYSTEM NTFS ACL, ancestor symlink/junction rejection) and **mutual HMAC-SHA256 challenge-response** so tokens are never sent to untrusted local listeners.
+- **Hybrid Perception (`CacheRequest UIA + Set-of-Marks + frame_hash`):** captures full desktop, monitor, foreground window, or custom region with fast `Bilinear` downscaling, zero-copy Base64, 16×16 luma **`frame_hash`** (`--if-changed-from` skips unchanged frames), optional in-memory high-contrast **Set-of-Marks (`--annotate`)** with 0-ms **`--uia-index`** click/type resolution, and **`.NET CacheRequest`** UIA trees (**34 ms median**) with `RuntimeId` cycle guard and hard outer `timeout_ms`.
+- **Blazing batched Unicode typing & multi-format paste (`v2.0`):** batched `SendInput` (`KEYEVENTF_UNICODE`, 64-char chunks) types 200 Cyrillic+Latin chars in **27–61 ms** (**50–115× faster** than v1.5's 3.1 s), plus multi-format-safe `--paste` (preserves text/RTF/HTML/images/files with `GetClipboardSequenceNumber()` check), `--clear`, and `--press-enter`.
+- **Bounded Windows-side `wait_for` (`v2.0`):** polls `window_title`, `active_window`, `uia_text`, or `frame_change` directly inside C# without holding `_inputLock` (**7.5 ms** immediate match), cutting polling round-trips.
+- **Fail-Closed Security & Policy Controls:** `<0.02 ms` `OpenInputDesktop` lock & UAC secure-desktop detection, `MonitorFromPoint` dead-gap check (`point_off_screen`), `GW_ENABLEDPOPUP` modal dialog warnings, `expected_layout_hash`, `require_active_console` (including `clipboard`), checked `SendInput` (`input_blocked`), and MCP flags (`--read-only`, `--disable-tools`, `--require-active-console`).
+- **Lean 14-tool MCP server with fused `want_shot` & MCP `annotations`:** cuts agent turns in half via optional post-action screenshots on mutating tools — works out of the box with **Antigravity CLI (`agy`)**, **Claude Code**, **Codex CLI** (no `structuredContent` image bug), **Cursor**, **OpenClaw**, and **Hermes Agent**.
 
 ---
 
@@ -135,10 +135,17 @@ chmod +x cli/win-ssh-gui mcp/win_ssh_gui_mcp.py
 win-ssh-gui doctor --local
 win-ssh-gui status
 
-# Screenshots: primary monitor, active window (DWM bounds), or explicit region
+# Screenshots: primary monitor, Set-of-Marks annotated, active window, or skip-unchanged
 win-ssh-gui shot -o /tmp/screen.jpg --max-width 1280
-win-ssh-gui shot -o /tmp/win.jpg --active-window
-win-ssh-gui shot -o /tmp/crop.jpg --region 100,100,800,600
+win-ssh-gui shot -o /tmp/som.jpg --max-width 1280 --annotate
+win-ssh-gui shot -o /tmp/win.jpg --active-window --if-changed-from a376c709fb04735a
+
+# Click or type directly by annotated Set-of-Marks index [N]
+win-ssh-gui click --uia-index 5 --shot /tmp/after.jpg --max-width 1280
+win-ssh-gui type "Hello, world! Café 🚀" --uia-index 3 --clear --press-enter
+
+# Wait on Windows for window, UIA element, or frame change (bounded timeout)
+win-ssh-gui wait-for --window-title "Save As" --timeout-ms 5000 --shot /tmp/dialog.jpg
 
 # Bounded UIA inspection (hard wall-clock budget)
 win-ssh-gui uia --max 60 --timeout-ms 2500
@@ -161,16 +168,21 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 
 ---
 
-## Benchmarks (Real Reverse-SSH Tunnel, `1920×1200 @ 125% DPI`)
+## Benchmarks (`v2.0.0` Live Windows 11 `--local`, `1920×1200 @ 125% DPI`)
 
-| Metric | Ad-hoc PowerShell (`schtasks`) | `win-ssh-gui` (SSH mode) | `win-ssh-gui` (`--local`) |
+| Metric | `v1.5.0` (`--local`) | `v2.0.0` (`--local` keep-alive) | Speedup |
 | :--- | :---: | :---: | :---: |
-| `ping` / health check | ~4.1–11 s | **0.31–0.53 s** (`23 ms` on Win) | **6–20 ms** (`4 ms` on Win) |
-| `1920×1200` / window shot | ~5.5–12 s (720 KB PNG) | **1.05 s median** (JPEG) | **38–100 ms** (`--active-window`) |
-| 4-step `batch` + UIA + shot | ~20–45 s | **2.34 s** (Calculator, 40 UIA nodes) | **<0.5 s** (`250 ms` UIA) |
-| Binary size / Idle RAM | — | **~48 KB** (`48,640 B`) / **~8 MB idle** | **~48 KB** (`48,640 B`) / **~8 MB idle** |
+| `ping` median (min) | 12.6 ms | **1.14 ms** (`0.75 ms` min) | **11×** |
+| `status` (single-pass `EnumWindows`) | ~40–120 ms | **3.80 ms** (`2.68 ms` min) | **10–30×** |
+| `shot` `1280×800` JPEG / active window | ~60–100 ms | **54.0 ms** / **39.8 ms** | **1.5–2×** |
+| `shot --annotate` (Set-of-Marks warm) | — | **108.3 ms** (`12` badges) | new |
+| `shot --if-changed-from` (skip encode) | — | **33–44 ms** (`0` image bytes) | new |
+| `uia` (`CacheRequest` batching) | ~150–250 ms | **34.1 ms** | **5–7×** |
+| `type` 200 Unicode chars (batched) | ~3,125 ms | **27–61 ms** (`100%` exact) | **50–115×** |
+| `wait-for` (immediate match) | — | **7.5 ms** | new |
+| Binary size (`csc.exe /warn:4`) | `48,640 B` | **`65,024 B` (`63.5 KB`)** | `<64 KB` |
 
-Full 10-target benchmark report: see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Full 10-target remote reverse-SSH benchmark report: see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ---
 

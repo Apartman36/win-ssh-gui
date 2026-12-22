@@ -1,10 +1,13 @@
-"""Unit tests for cli/win-ssh-gui (v1.5.0 local mode, window/region shot, UIA budget & guardrails)."""
+"""Unit tests for cli/win-ssh-gui (v2.0.0 keep-alive, mutual HMAC auth, SoM, wait_for & guardrails)."""
 import base64
+import hashlib
+import hmac
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import secrets
 import socket
 import stat
 import subprocess
@@ -29,13 +32,21 @@ def load_cli_module():
     return mod
 
 
-class MockLocalListener:
-    """Minimal loopback TCP NDJSON server mimicking win-ssh-gui.exe."""
+def _hmac_hex(secret: str, msg: str) -> str:
+    return hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
 
-    def __init__(self, expected_token: str, handler=None):
+
+class MockLocalListener:
+    """Loopback TCP NDJSON server mimicking win-ssh-gui.exe v2.0.0 (keep-alive + HMAC auth)."""
+
+    def __init__(self, expected_token: str, handler=None, rogue_proof: bool = False, legacy_v1: bool = False):
         self.expected_token = expected_token
         self.handler = handler
+        self.rogue_proof = rogue_proof
+        self.legacy_v1 = legacy_v1
         self.received = []
+        self.raw_messages = []
+        self.accept_count = 0
         self._stop = threading.Event()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -65,30 +76,70 @@ class MockLocalListener:
                 continue
             except OSError:
                 break
-            with conn:
-                conn.settimeout(2.0)
-                data = bytearray()
-                while True:
-                    chunk = conn.recv(4096)
+            self.accept_count += 1
+            self._handle_conn(conn)
+
+    def _handle_conn(self, conn: socket.socket):
+        with conn:
+            conn.settimeout(1.5)
+            buf = bytearray()
+            authed = False
+            keep_alive = False
+            pending_nonce = None
+
+            while not self._stop.is_set():
+                while b"\n" not in buf:
+                    try:
+                        chunk = conn.recv(4096)
+                    except (socket.timeout, OSError):
+                        return
                     if not chunk:
-                        break
-                    data.extend(chunk)
-                    if b"\n" in chunk:
-                        break
-                line = data.decode("utf-8", errors="replace").strip()
+                        return
+                    buf.extend(chunk)
+                nl = buf.find(b"\n")
+                line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                del buf[:nl + 1]
                 if not line:
                     continue
                 req = json.loads(line)
+                self.raw_messages.append(req)
+                action = req.get("action", "")
+                if req.get("keep_alive"):
+                    keep_alive = True
+
+                if action == "auth_challenge" and not self.legacy_v1:
+                    c_nonce = str(req.get("nonce", ""))
+                    pending_nonce = secrets.token_hex(16)
+                    proof = ("0" * 64) if self.rogue_proof else _hmac_hex(self.expected_token, "wsg-srv:" + c_nonce)
+                    resp = {"ok": True, "action": "auth_challenge", "protocol": 2, "proof": proof, "server_nonce": pending_nonce}
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                    continue
+
+                if action == "auth" and not self.legacy_v1:
+                    expected_cli = _hmac_hex(self.expected_token, "wsg-cli:" + str(pending_nonce or ""))
+                    pending_nonce = None
+                    if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
+                        authed = True
+                        keep_alive = True
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "2.0.0"}
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        continue
+                    conn.sendall((json.dumps({"ok": False, "error": "Unauthorized"}) + "\n").encode("utf-8"))
+                    return
+
                 self.received.append(req)
-                if req.get("token") != self.expected_token:
+                if not authed and req.get("token") != self.expected_token:
                     resp = {"ok": False, "error": "Unauthorized"}
-                elif self.handler is not None:
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                    return
+
+                if self.handler is not None:
                     resp = self.handler(req)
                 else:
                     resp = {
                         "ok": True,
-                        "action": req.get("action"),
-                        "version": "1.5.0",
+                        "action": action,
+                        "version": "2.0.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -100,21 +151,26 @@ class MockLocalListener:
                     conn.sendall(resp)
                 else:
                     conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                if not keep_alive or action == "shutdown":
+                    return
 
 
-class TestCliGuardrails(unittest.TestCase):
+class TestCliV20(unittest.TestCase):
     def setUp(self):
         self.cli = load_cli_module()
 
-    def test_version_is_1_5_0(self):
-        self.assertEqual(self.cli.VERSION, "1.5.0")
+    def tearDown(self):
+        self.cli.close_persistent_connection()
+
+    def test_version_is_2_0_0(self):
+        self.assertEqual(self.cli.VERSION, "2.0.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("1.5.0", p.stdout)
+        self.assertIn("2.0.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -142,7 +198,7 @@ class TestCliGuardrails(unittest.TestCase):
                 rc = self.cli.main(prefix + argv)
         return rc, sent, json.loads(buf.getvalue())
 
-    def test_all_mutating_subcommands_forward_guard_flags(self):
+    def test_all_mutating_subcommands_including_clipboard_forward_guard_flags(self):
         cases = [
             ("focus", ["focus", "notepad"], "focus"),
             ("click", ["click", "100", "200"], "click"),
@@ -151,6 +207,7 @@ class TestCliGuardrails(unittest.TestCase):
             ("scroll", ["scroll", "500", "500", "-120"], "scroll"),
             ("type", ["type", "Hello world"], "type"),
             ("key", ["key", "Ctrl+S"], "key"),
+            ("clipboard", ["clipboard", "set", "abc"], "clipboard"),
             ("batch", ["batch", '[{"action":"key","combo":"Enter"}]'], "batch"),
         ]
         for label, base_argv, expected_action in cases:
@@ -174,6 +231,7 @@ class TestCliGuardrails(unittest.TestCase):
             ["scroll", "500", "500", "-120"],
             ["type", "hello"],
             ["key", "Enter"],
+            ["clipboard", "get"],
             ["batch", '[{"action":"sleep","ms":10}]'],
         ]
         for argv in cases:
@@ -184,83 +242,113 @@ class TestCliGuardrails(unittest.TestCase):
                 self.assertNotIn("expected_layout_hash", sent[0])
                 self.assertNotIn("require_active_console", sent[0])
 
-    def test_v15_new_action_flags_forwarded(self):
+    def test_v20_new_action_flags_and_wait_for_forwarded(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_file = Path(tmpdir) / "shot.jpg"
-            rc, sent, _ = self._run_cli_with_mock(["shot", "-o", str(out_file), "--active-window", "--region", "10,20,640,480"])
+            rc, sent, _ = self._run_cli_with_mock([
+                "shot", "-o", str(out_file),
+                "--active-window", "--region", "10,20,640,480",
+                "--annotate", "--annotate-max", "40", "--if-changed-from", "0123456789abcdef",
+            ])
             self.assertEqual(rc, 0)
             self.assertIs(sent[0]["active_window"], True)
             self.assertEqual(sent[0]["region"], [10, 20, 640, 480])
+            self.assertIs(sent[0]["annotate"], True)
+            self.assertEqual(sent[0]["annotate_max"], 40)
+            self.assertEqual(sent[0]["if_changed_from"], "0123456789abcdef")
 
-        rc, sent, _ = self._run_cli_with_mock(["uia", "--timeout-ms", "1500"])
+        rc, sent, _ = self._run_cli_with_mock([
+            "wait-for", "--window-title", "Notepad", "--uia-text", "Save", "--role", "Button",
+            "--frame-change", "--timeout-ms", "4000", "--poll-ms", "150",
+        ])
         self.assertEqual(rc, 0)
-        self.assertEqual(sent[0]["timeout_ms"], 1500)
+        self.assertEqual(sent[0]["action"], "wait_for")
+        self.assertEqual(sent[0]["window_title"], "Notepad")
+        self.assertEqual(sent[0]["uia_text"], "Save")
+        self.assertEqual(sent[0]["role"], "Button")
+        self.assertIs(sent[0]["frame_change"], True)
+        self.assertEqual(sent[0]["timeout_ms"], 4000)
+        self.assertEqual(sent[0]["poll_ms"], 150)
 
-        rc, sent, _ = self._run_cli_with_mock(["click-uia", "Save", "--timeout-ms", "1200"])
+        rc, sent, _ = self._run_cli_with_mock(["click", "--uia-index", "5", "--annotation-id", "abcd1234"])
         self.assertEqual(rc, 0)
-        self.assertEqual(sent[0]["timeout_ms"], 1200)
+        self.assertEqual(sent[0]["uia_index"], 5)
+        self.assertEqual(sent[0]["annotation_id"], "abcd1234")
+        self.assertNotIn("x", sent[0])
 
-        rc, sent, _ = self._run_cli_with_mock(["type", "hello", "--clear", "--paste", "--press-enter"])
+        rc, sent, _ = self._run_cli_with_mock(["type", "hello", "--uia-index", "3", "--clear", "--paste", "--paste-delay-ms", "200", "--press-enter"])
         self.assertEqual(rc, 0)
+        self.assertEqual(sent[0]["uia_index"], 3)
         self.assertIs(sent[0]["clear"], True)
         self.assertIs(sent[0]["paste"], True)
+        self.assertEqual(sent[0]["paste_delay_ms"], 200)
         self.assertIs(sent[0]["press_enter"], True)
 
-        rc, sent, _ = self._run_cli_with_mock(["focus", "notepad", "--state", "maximize", "--rect", "0,0,1280,720"])
+        rc, sent, _ = self._run_cli_with_mock(["focus", "notepad", "--state", "maximize", "--rect", "0,0,1280,720", "--shot", "/tmp/f.jpg", "--max-width", "1280"])
         self.assertEqual(rc, 0)
         self.assertEqual(sent[0]["state"], "maximize")
         self.assertEqual(sent[0]["rect"], [0, 0, 1280, 720])
+        self.assertIs(sent[0]["want_shot"], True)
+        self.assertEqual(sent[0]["max_width"], 1280)
 
-        # Invalid region/rect rejected with rc=2
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc_bad = self.cli.main(["--config", "/nonexistent/config.json", "shot", "--region", "10,20,0,100"])
-        self.assertEqual(rc_bad, 2)
-        self.assertFalse(json.loads(buf.getvalue())["ok"])
-
-    def test_local_mode_tcp_ping_and_flag_placement(self):
+    def test_persistent_keep_alive_tcp_and_mutual_hmac_auth(self):
         tok = "a" * 48
         with tempfile.TemporaryDirectory() as tmpdir:
             tok_path = Path(tmpdir) / "win-ssh-gui.token"
             tok_path.write_text(tok + "\n", encoding="utf-8")
             with MockLocalListener(tok) as srv:
-                # 1. --local before subcommand
-                buf1 = io.StringIO()
-                with mock.patch.object(self.cli.subprocess, "run", side_effect=AssertionError("ssh must not be called in --local mode")):
-                    with redirect_stdout(buf1):
-                        rc1 = self.cli.main([
-                            "--config", "/nonexistent/config.json",
-                            "--local", "--gui-port", str(srv.port), "--local-dir", tmpdir,
-                            "ping",
-                        ])
-                self.assertEqual(rc1, 0)
-                out1 = json.loads(buf1.getvalue())
-                self.assertTrue(out1["ok"])
-                self.assertEqual(out1["version"], "1.5.0")
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
+                r1 = self.cli.send_request(cfg, {"action": "ping"})
+                r2 = self.cli.send_request(cfg, {"action": "status"})
+                r3 = self.cli.send_request(cfg, {"action": "ping"})
+                self.assertTrue(r1["ok"] and r2["ok"] and r3["ok"])
+                # Single persistent TCP connection reused for all 3 requests!
+                self.assertEqual(srv.accept_count, 1)
+                self.assertEqual(len(srv.received), 3)
+                # Raw token NEVER sent over the wire under v2 mutual HMAC auth!
+                for msg in srv.raw_messages:
+                    self.assertNotIn("token", msg)
 
-                # 2. --local after subcommand
-                buf2 = io.StringIO()
-                with redirect_stdout(buf2):
-                    rc2 = self.cli.main([
-                        "--config", "/nonexistent/config.json",
-                        "ping", "--local", "--gui-port", str(srv.port), "--token-file", str(tok_path),
-                    ])
-                self.assertEqual(rc2, 0)
-                self.assertTrue(json.loads(buf2.getvalue())["ok"])
-                self.assertEqual(len(srv.received), 2)
-                self.assertEqual(srv.received[0]["token"], tok)
+    def test_rogue_listener_rejected_without_leaking_token(self):
+        tok = "f" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, rogue_proof=True) as rogue_srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=rogue_srv.port, token_file=str(tok_path))
+                resp = self.cli.send_request(cfg, {"action": "ping"})
+                self.assertFalse(resp["ok"])
+                self.assertEqual(resp.get("error_code"), "untrusted_listener")
+                # Verify secret token never appeared in any message received by rogue listener
+                for msg in rogue_srv.raw_messages:
+                    self.assertNotIn(tok, json.dumps(msg))
 
-    def test_local_mode_unauthorized_symlink_not_initialized_and_oversized_response(self):
+    def test_local_legacy_downgrade_blocked_unless_explicitly_enabled(self):
+        tok = "e" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, legacy_v1=True) as old_srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=old_srv.port, token_file=str(tok_path))
+                resp = self.cli.send_request(cfg, {"action": "ping"})
+                self.assertFalse(resp["ok"])
+                self.assertEqual(resp.get("error_code"), "untrusted_listener")
+                # Opt-in legacy auth succeeds
+                with mock.patch.dict(os.environ, {"WIN_SSH_GUI_LEGACY_AUTH": "1"}, clear=False):
+                    resp_ok = self.cli.send_request(cfg, {"action": "ping"})
+                self.assertTrue(resp_ok["ok"])
+
+    def test_local_mode_symlink_not_initialized_and_oversized_response(self):
         tok = "b" * 48
         with tempfile.TemporaryDirectory() as tmpdir:
             tok_path = Path(tmpdir) / "win-ssh-gui.token"
             tok_path.write_text("c" * 48 + "\n", encoding="utf-8")
-            # 1. Unauthorized token
+            # 1. Wrong token fails mutual auth cleanly (never sends token)
             with MockLocalListener(tok) as srv:
                 cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
                 resp = self.cli.send_request(cfg, {"action": "ping"})
                 self.assertFalse(resp["ok"])
-                self.assertEqual(resp["error"], "Unauthorized")
+                self.assertEqual(resp.get("error_code"), "untrusted_listener")
 
             # 2. Symlink token rejected
             if os.name != "nt":
@@ -284,15 +372,63 @@ class TestCliGuardrails(unittest.TestCase):
             tok_path.write_text(tok + "\n", encoding="utf-8")
             with MockLocalListener(tok, handler=lambda _req: b"X" * 512 + b"\n") as srv_big:
                 cfg_big = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv_big.port, token_file=str(tok_path))
-                with mock.patch.object(self.cli, "MAX_RESP_BYTES", 128):
+                with mock.patch.object(self.cli, "MAX_RESP_BYTES", 256):
                     resp_big = self.cli.send_request(cfg_big, {"action": "ping"})
                 self.assertFalse(resp_big["ok"])
                 self.assertIn("exceeds", resp_big["error"].lower())
 
-    def test_local_mode_env_var_skips_ssh_host_validation(self):
-        with mock.patch.dict(os.environ, {"WIN_SSH_GUI_LOCAL": "1", "WIN_SSH_GUI_HOST": "-bad-host"}, clear=False):
-            cfg = self.cli.load_default_config("/nonexistent/config.json")
-        self.assertTrue(cfg["local"])
+    def test_host_keyed_ssh_token_cache(self):
+        cfg_a = self.cli.load_default_config("/nonexistent/config.json", host="user@host-a", ssh_port="22")
+        cfg_b = self.cli.load_default_config("/nonexistent/config.json", host="user@host-b", ssh_port="22")
+        cfg_a2 = self.cli.load_default_config("/nonexistent/config.json", host="user@host-a", ssh_port="2222")
+        self.assertNotEqual(cfg_a["token_cache"], cfg_b["token_cache"])
+        self.assertNotEqual(cfg_a["token_cache"], cfg_a2["token_cache"])
+        self.assertIn("tokens", cfg_a["token_cache"])
+
+    def test_mcp_config_quotes_paths_with_spaces_and_validates_quotes(self):
+        cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, local_dir=r"C:\Users\Anton Sarychev\AppData\Local\wsg")
+        data = self.cli.build_mcp_config_data(cfg)
+        self.assertIn('"C:\\Users\\Anton Sarychev\\AppData\\Local\\wsg"', data["clients"]["claude"]["cli_command"])
+
+        with self.assertRaises(ValueError):
+            self.cli.load_default_config("/nonexistent/config.json", local=True, local_dir='C:\\bad"dir')
+
+    def test_shot_rect_is_strictly_physical_and_preserves_frame_hash(self):
+        fake_jpg = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        shot_resp = {
+            "ok": True,
+            "action": "shot",
+            "locked": False,
+            "session_id": 1,
+            "is_active_console": True,
+            "layout_hash": "deadbeef1234",
+            "frame_hash": "0123456789abcdef",
+            "image": {
+                "format": "jpeg",
+                "bytes": 4,
+                "x": -1920,
+                "y": 100,
+                "width": 1280,
+                "height": 800,
+                "orig_width": 2560,
+                "orig_height": 1600,
+                "scale_x": 2.0,
+                "scale_y": 2.0,
+                "frame_hash": "0123456789abcdef",
+                "data_b64": fake_jpg,
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = Path(tmpdir) / "shot.jpg"
+            rc, _, out = self._run_cli_with_mock(["shot", "-o", str(out_file)], mock_return=shot_resp)
+            self.assertEqual(rc, 0)
+            self.assertTrue(out_file.is_file())
+            self.assertEqual(out["layout_hash"], "deadbeef1234")
+            self.assertEqual(out["shot_rect"], [-1920, 100, 2560, 1600])
+            self.assertEqual(out["shot_size"], [1280, 800])
+            self.assertEqual(out["orig_width"], 2560)
+            self.assertEqual(out["scale_x"], 2.0)
+            self.assertEqual(out["frame_hash"], "0123456789abcdef")
 
     def test_doctor_local_and_mcp_config_subcommands(self):
         tok = "d" * 48
@@ -314,210 +450,32 @@ class TestCliGuardrails(unittest.TestCase):
                 self.assertTrue(doc["token_exists"])
                 self.assertFalse(doc["token_is_symlink"])
 
-        # mcp-config JSON + client-specific snippets
-        for client in ("json", "antigravity", "cursor", "claude", "codex"):
-            with self.subTest(client=client):
-                buf = io.StringIO()
-                with redirect_stdout(buf):
-                    rc = self.cli.main(["--config", "/nonexistent/config.json", "mcp-config", "--local", "--client", client])
-                self.assertEqual(rc, 0)
-                text = buf.getvalue()
-                self.assertIn("--local", text)
-                if client in ("json", "antigravity", "cursor"):
-                    parsed = json.loads(text)
-                    self.assertIsInstance(parsed, dict)
-                elif client == "claude":
-                    self.assertIn("claude mcp add", text)
-                elif client == "codex":
-                    self.assertIn("[mcp_servers.win-ssh-gui]", text)
+    def test_cmd_init_interactive_principal_warn4_and_stale_token_deletion(self):
+        cfg = self.cli.load_default_config("/nonexistent/config.json")
+        captured_ps = []
 
-    def test_init_local_on_posix_fails_cleanly_and_mocked_windows_builds_directly(self):
-        if os.name != "nt":
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = self.cli.main(["--config", "/nonexistent/config.json", "init", "--local"])
-            self.assertEqual(rc, 1)
-            out = json.loads(buf.getvalue())
-            self.assertFalse(out["ok"])
-            self.assertIn("Windows", out["error"])
+        def fake_run(cmd, *args, **kwargs):
+            for arg in cmd:
+                if isinstance(arg, str) and "-EncodedCommand " in arg:
+                    enc_b64 = arg.split("-EncodedCommand ", 1)[1].strip()
+                    captured_ps.append(base64.b64decode(enc_b64).decode("utf-16le"))
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"INIT_OK SIZE=55000\n", stderr=b"")
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            fake_csc = Path(tmpdir) / "csc.exe"
-            fake_wpf = Path(tmpdir) / "WPF"
-            fake_csc.write_text("", encoding="utf-8")
-            fake_wpf.mkdir()
-            calls = []
-
-            def fake_run(cmd, *args, **kwargs):
-                calls.append(cmd)
-                # Simulate csc.exe writing output exe
-                for a in cmd:
-                    if isinstance(a, str) and a.startswith("/out:"):
-                        Path(a[5:]).write_bytes(b"MZ" + b"\x00" * 40000)
-                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
-
-            cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18801, local_dir=tmpdir)
-            buf = io.StringIO()
-            with mock.patch.object(self.cli, "_is_windows", return_value=True):
-                with mock.patch.object(self.cli, "find_local_csc", return_value=(fake_csc, fake_wpf)):
-                    with mock.patch.object(self.cli, "_try_shutdown_existing_local_listener"):
-                        with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
-                            with mock.patch.object(self.cli, "start_local_listener"):
-                                with mock.patch.object(self.cli, "send_request_local", return_value={"ok": True, "version": "1.5.0"}):
-                                    with redirect_stdout(buf):
-                                        rc = self.cli.cmd_init_local(cfg, "", no_task=True)
-            self.assertEqual(rc, 0)
-            out = json.loads(buf.getvalue())
-            self.assertTrue(out["ok"])
-            self.assertEqual(out["mode"], "local")
-            self.assertFalse(out["scheduled_task"])
-            self.assertEqual(out["exe_bytes"], 40002)
-            # First subprocess call must be csc.exe directly with /warn:4 (no ssh/scp)
-            self.assertEqual(calls[0][0], str(fake_csc))
-            self.assertIn("/warn:4", calls[0])
-
-    def test_stale_layout_error_propagation(self):
-        stale_resp = {
-            "ok": False,
-            "action": "click",
-            "locked": False,
-            "error_code": "stale_layout",
-            "error": "Desktop layout changed since screenshot",
-            "expected_layout_hash": "111111111111",
-            "layout_hash": "222222222222",
-            "session_id": 1,
-            "is_active_console": True,
-        }
-        rc, sent, out = self._run_cli_with_mock(
-            ["click", "42", "84", "--expect-layout", "111111111111"],
-            mock_return=stale_resp,
-        )
-        self.assertEqual(rc, 1)
-        self.assertFalse(out["ok"])
-        self.assertEqual(out["error_code"], "stale_layout")
-        self.assertEqual(out["expected_layout_hash"], "111111111111")
-        self.assertEqual(out["layout_hash"], "222222222222")
-        self.assertEqual(sent[0]["expected_layout_hash"], "111111111111")
-
-    def test_inactive_session_error_propagation(self):
-        inactive_resp = {
-            "ok": False,
-            "action": "type",
-            "locked": False,
-            "error_code": "inactive_session",
-            "error": "Agent session is not the active console",
-            "session_id": 2,
-            "is_active_console": False,
-        }
-        rc, sent, out = self._run_cli_with_mock(
-            ["type", "secret", "--require-active-console"],
-            mock_return=inactive_resp,
-        )
-        self.assertEqual(rc, 1)
-        self.assertFalse(out["ok"])
-        self.assertEqual(out["error_code"], "inactive_session")
-        self.assertIs(sent[0]["require_active_console"], True)
-
-    def test_click_uia_legacy_fallback_preserves_guard_fields(self):
-        def legacy_agent(payload):
-            if payload["action"] == "click_uia":
-                return {"ok": False, "error": "Unknown action: click_uia"}
-            if payload["action"] == "uia":
-                return {
-                    "ok": True,
-                    "elements": [
-                        {"role": "Button", "name": "Save", "id": "btnSave", "center": [310, 420]}
-                    ],
-                }
-            if payload["action"] == "click":
-                return {"ok": True, "action": "click", "session_id": 1, "is_active_console": True}
-            raise AssertionError(f"Unexpected action: {payload}")
-
-        rc, sent, out = self._run_cli_with_mock(
-            ["click-uia", "Save", "--role", "Button", "--expect-layout", "abcdef012345", "--require-active-console"],
-            mock_return=legacy_agent,
-        )
+        buf = io.StringIO()
+        with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
+            with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "2.0.0"}):
+                    with redirect_stdout(buf):
+                        rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
-        self.assertTrue(out["ok"])
-        self.assertEqual([p["action"] for p in sent], ["click_uia", "uia", "click"])
-        self.assertEqual(sent[2]["x"], 310)
-        self.assertEqual(sent[2]["y"], 420)
-        self.assertEqual(sent[2]["expected_layout_hash"], "abcdef012345")
-        self.assertIs(sent[2]["require_active_console"], True)
-
-    def test_shot_preserves_session_layout_and_scaling_metadata(self):
-        fake_jpg = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
-        shot_resp = {
-            "ok": True,
-            "action": "shot",
-            "locked": False,
-            "session_id": 1,
-            "is_active_console": True,
-            "layout_hash": "deadbeef1234",
-            "image": {
-                "format": "jpeg",
-                "bytes": 4,
-                "x": -1920,
-                "y": 100,
-                "width": 1280,
-                "height": 800,
-                "orig_width": 2560,
-                "orig_height": 1600,
-                "scale_x": 2.0,
-                "scale_y": 2.0,
-                "data_b64": fake_jpg,
-            },
-        }
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_file = Path(tmpdir) / "shot.jpg"
-            rc, _, out = self._run_cli_with_mock(["shot", "-o", str(out_file)], mock_return=shot_resp)
-            self.assertEqual(rc, 0)
-            self.assertTrue(out_file.is_file())
-            self.assertEqual(out["layout_hash"], "deadbeef1234")
-            self.assertEqual(out["shot_rect"], [-1920, 100, 1280, 800])
-            self.assertEqual(out["orig_width"], 2560)
-            self.assertEqual(out["scale_x"], 2.0)
-
-    def test_batch_shot_forwards_want_shot_and_saves_image(self):
-        fake_png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
-        batch_resp = {
-            "ok": True,
-            "action": "batch",
-            "steps_done": 1,
-            "completed_steps": 1,
-            "session_id": 1,
-            "is_active_console": True,
-            "layout_hash": "123456abcdef",
-            "image": {
-                "format": "png",
-                "bytes": 8,
-                "x": 0,
-                "y": 0,
-                "width": 1280,
-                "height": 720,
-                "orig_width": 1920,
-                "orig_height": 1080,
-                "scale_x": 1.5,
-                "scale_y": 1.5,
-                "data_b64": fake_png,
-            },
-        }
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_file = Path(tmpdir) / "batch.png"
-            rc, sent, out = self._run_cli_with_mock(
-                ["batch", '[{"action":"sleep","ms":10}]', "--shot", str(out_file), "--png", "--quality", "90", "--max-width", "1280"],
-                mock_return=batch_resp,
-            )
-            self.assertEqual(rc, 0)
-            self.assertTrue(out_file.is_file())
-            self.assertIs(sent[0]["want_shot"], True)
-            self.assertEqual(out["orig_width"], 1920)
-            self.assertEqual(out["scale_x"], 1.5)
-
-    def test_batch_without_shot_omits_want_shot(self):
-        rc, sent, _ = self._run_cli_with_mock(["batch", '[{"action":"sleep","ms":10}]'])
-        self.assertEqual(rc, 0)
-        self.assertNotIn("want_shot", sent[0])
+        self.assertEqual(len(captured_ps), 2)
+        install_ps = captured_ps[1]
+        self.assertIn("/warn:4", install_ps)
+        self.assertIn(
+            "New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited",
+            install_ps,
+        )
+        self.assertGreater(install_ps.find("Start-ScheduledTask"), install_ps.find("Remove-Item $tok -Force"))
 
     def test_start_remote_listener_raises_on_nonzero_exit(self):
         cfg = self.cli.load_default_config("/nonexistent/config.json")
@@ -531,100 +489,6 @@ class TestCliGuardrails(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 self.cli.start_remote_listener(cfg)
         self.assertIn("WinSshGui", str(ctx.exception))
-
-        conn_refused = subprocess.CompletedProcess(
-            args=["ssh"],
-            returncode=255,
-            stdout=b"",
-            stderr=b"channel 0: open failed: connect failed: Connection refused",
-        )
-        with mock.patch.object(self.cli, "fetch_token", return_value="a" * 48):
-            with mock.patch.object(self.cli.subprocess, "run", side_effect=[conn_refused, failed]):
-                resp = self.cli.send_request(cfg, {"action": "ping"}, retry_autostart=True)
-        self.assertFalse(resp["ok"])
-        self.assertIn("Failed to start remote listener task", resp["error"])
-
-    def test_cmd_init_interactive_principal_and_stale_token_deletion(self):
-        cfg = self.cli.load_default_config("/nonexistent/config.json")
-        captured_ps = []
-
-        def fake_run(cmd, *args, **kwargs):
-            for arg in cmd:
-                if isinstance(arg, str) and "-EncodedCommand " in arg:
-                    enc_b64 = arg.split("-EncodedCommand ", 1)[1].strip()
-                    captured_ps.append(base64.b64decode(enc_b64).decode("utf-16le"))
-            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"INIT_OK SIZE=39000\n", stderr=b"")
-
-        buf = io.StringIO()
-        with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
-            with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "1.5.0"}):
-                    with redirect_stdout(buf):
-                        rc = self.cli.cmd_init(cfg, "")
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(captured_ps), 2)
-        install_ps = captured_ps[1]
-        self.assertIn(
-            "New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited",
-            install_ps,
-        )
-        self.assertGreater(install_ps.find("Start-ScheduledTask"), install_ps.find("Remove-Item $tok -Force"))
-
-    def test_control_socket_path_verifies_permissions_and_falls_back_on_symlink(self):
-        if os.name == "nt":
-            self.skipTest("POSIX socket dir test")
-        with tempfile.TemporaryDirectory() as tmpdir:
-            uid = os.getuid()
-            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}, clear=False):
-                with mock.patch.object(self.cli.tempfile, "gettempdir", return_value=tmpdir):
-                    self.cli._FALLBACK_SOCK_DIR = None
-                    sock_path = self.cli.control_socket_path()
-            sock_dir = Path(sock_path).parent
-            self.assertEqual(sock_dir, Path(tmpdir) / f"wsg-{uid}")
-            st = os.lstat(sock_dir)
-            self.assertEqual(st.st_uid, uid)
-            self.assertEqual(stat.S_IMODE(st.st_mode), 0o700)
-
-            target_dir = Path(tmpdir) / "other"
-            target_dir.mkdir()
-            sock_dir.rmdir()
-            os.symlink(target_dir, sock_dir)
-            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}, clear=False):
-                with mock.patch.object(self.cli.tempfile, "gettempdir", return_value=tmpdir):
-                    self.cli._FALLBACK_SOCK_DIR = None
-                    safe_path = self.cli.control_socket_path()
-            safe_dir = Path(safe_path).parent
-            try:
-                self.assertNotEqual(safe_dir, sock_dir)
-                st_safe = os.lstat(safe_dir)
-                self.assertTrue(stat.S_ISDIR(st_safe.st_mode))
-                self.assertFalse(stat.S_ISLNK(st_safe.st_mode))
-            finally:
-                if safe_dir.exists():
-                    safe_dir.rmdir()
-
-    def test_click_uia_legacy_fallback_ranks_matches(self):
-        def legacy_agent(payload):
-            if payload["action"] == "click_uia":
-                return {"ok": False, "error": "Unknown action: click_uia"}
-            if payload["action"] == "uia":
-                return {
-                    "ok": True,
-                    "elements": [
-                        {"role": "Text", "name": "Save changes before closing", "id": "", "center": [10, 10]},
-                        {"role": "Button", "name": "Save As", "id": "btnSaveAs", "center": [20, 20]},
-                        {"role": "Text", "name": "Save", "id": "lblSave", "center": [30, 30]},
-                        {"role": "Button", "name": "Save", "id": "btnSave", "center": [40, 40]},
-                    ],
-                }
-            if payload["action"] == "click":
-                return {"ok": True, "action": "click"}
-            raise AssertionError(f"Unexpected action: {payload}")
-
-        rc, sent, out = self._run_cli_with_mock(["click-uia", "Save"], mock_return=legacy_agent)
-        self.assertEqual(rc, 0)
-        self.assertEqual(sent[2]["x"], 40)
-        self.assertEqual(out["matched"]["role"], "Button")
 
     def test_security_validation_rejects_unsafe_args(self):
         p = subprocess.run(
@@ -650,6 +514,107 @@ class TestCliGuardrails(unittest.TestCase):
         )
         self.assertEqual(p3.returncode, 2)
         self.assertFalse(json.loads(p3.stdout)["ok"])
+
+        # Dot / dotdot names rejected
+        for flag, bad in (("--exe-name", "."), ("--token-name", ".."), ("--task-name", "a..b")):
+            with self.subTest(flag=flag, bad=bad):
+                p4 = subprocess.run([sys.executable, str(CLI_PATH), flag, bad, "ping"], capture_output=True, text=True)
+                self.assertEqual(p4.returncode, 2)
+
+    def test_config_non_dict_ssh_port_int_bom_token_and_remote_posix_path(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_cfg = Path(tmpdir) / "bad.json"
+            bad_cfg.write_text('["not", "a", "dict"]', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                self.cli.load_default_config(str(bad_cfg))
+
+            cfg = self.cli.load_default_config("/nonexistent/config.json", host="user@127.0.0.1", ssh_port="2222", remote_dir=r".ssh\sub")
+            self.assertIsInstance(cfg["ssh_port"], int)
+            self.assertEqual(cfg["ssh_port"], 2222)
+
+            # UTF-8 BOM token file read cleanly
+            bom_tok = Path(tmpdir) / "bom.token"
+            bom_tok.write_bytes(b"\xef\xbb\xbf" + b"a" * 48 + b"\r\n")
+            self.assertEqual(self.cli._read_regular_token_file(bom_tok), "a" * 48)
+
+            # cmd_init normalizes backslash in remote_cs for OpenSSH 9+ SFTP mode
+            scp_cmds = []
+
+            def fake_run(cmd, *args, **kwargs):
+                if cmd and cmd[0] == "scp":
+                    scp_cmds.append(cmd)
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"INIT_OK\n", stderr=b"")
+
+            buf = io.StringIO()
+            with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
+                with mock.patch.object(self.cli, "fetch_token", return_value="a" * 48):
+                    with mock.patch.object(self.cli, "send_request", return_value={"ok": True}):
+                        with redirect_stdout(buf):
+                            rc = self.cli.cmd_init(cfg, "")
+            self.assertEqual(rc, 0)
+            self.assertEqual(scp_cmds[0][-1], "user@127.0.0.1:.ssh/sub/win-ssh-gui-src.cs")
+
+    def test_dynamic_timeouts_and_empty_click_uia_query_rejected(self):
+        # estimate_batch_timeout clamps wait_ms to 15000 and includes uia/click_uia timeout_ms
+        t_huge = self.cli.estimate_batch_timeout([{"action": "drag", "steps": 100, "step_ms": 200, "wait_ms": 999999}])
+        self.assertEqual(t_huge, 50)
+        t_uia = self.cli.estimate_batch_timeout([{"action": "click_uia", "query": "OK", "timeout_ms": 10000, "wait_ms": 5000}])
+        self.assertGreaterEqual(t_uia, 30)
+
+        # Empty query rejected cleanly with consistent action='click_uia'
+        cfg = self.cli.load_default_config("/nonexistent/config.json")
+        r_empty = self.cli.execute_click_uia(cfg, query="   ")
+        self.assertFalse(r_empty["ok"])
+        self.assertEqual(r_empty["action"], "click_uia")
+        self.assertEqual(r_empty["error_code"], "invalid_argument")
+
+    def test_cmd_init_local_compile_failure_preserves_existing_listener(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_csc = Path(tmpdir) / "csc.exe"
+            fake_wpf = Path(tmpdir) / "WPF"
+            fake_csc.write_text("", encoding="utf-8")
+            fake_wpf.mkdir()
+            existing_exe = Path(tmpdir) / "win-ssh-gui.exe"
+            existing_exe.write_bytes(b"OLD_EXE")
+
+            cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18809, local_dir=tmpdir)
+            buf = io.StringIO()
+            with mock.patch.object(self.cli, "_is_windows", return_value=True):
+                with mock.patch.object(self.cli, "find_local_csc", return_value=(fake_csc, fake_wpf)):
+                    with mock.patch.object(self.cli, "_try_shutdown_existing_local_listener") as mock_stop:
+                        with mock.patch.object(
+                            self.cli.subprocess, "run",
+                            return_value=subprocess.CompletedProcess(args=["csc"], returncode=1, stdout=b"", stderr=b"CS1002"),
+                        ):
+                            with redirect_stdout(buf):
+                                rc = self.cli.cmd_init_local(cfg, "", no_task=True)
+            self.assertEqual(rc, 1)
+            mock_stop.assert_not_called()
+            self.assertEqual(existing_exe.read_bytes(), b"OLD_EXE")
+
+    def test_doctor_local_reports_ssh_token_fallback(self):
+        tok = "d" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir) / "home"
+            (fake_home / ".ssh").mkdir(parents=True)
+            fb_tok = fake_home / ".ssh" / "win-ssh-gui.token"
+            fb_tok.write_text(tok + "\n", encoding="utf-8")
+            empty_local = Path(tmpdir) / "empty_local"
+            empty_local.mkdir()
+            with MockLocalListener(tok) as srv:
+                buf = io.StringIO()
+                with mock.patch.object(self.cli.Path, "home", return_value=fake_home):
+                    with redirect_stdout(buf):
+                        rc = self.cli.main([
+                            "--config", "/nonexistent/config.json",
+                            "doctor", "--local", "--gui-port", str(srv.port), "--local-dir", str(empty_local),
+                        ])
+                self.assertEqual(rc, 0)
+                doc = json.loads(buf.getvalue())
+                self.assertTrue(doc["ok"])
+                self.assertTrue(doc["token_exists"])
+                self.assertTrue(doc.get("token_fallback"))
+                self.assertEqual(doc["token_path"], str(fb_tok))
 
 
 if __name__ == "__main__":

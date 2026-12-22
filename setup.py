@@ -16,8 +16,9 @@ class build_py(_build_py):
             root / "mcp" / "win_ssh_gui_mcp.py",
             root / "windows" / "win-ssh-gui.cs",
         ):
-            if src.is_file():
-                shutil.copy2(src, dest / src.name)
+            if not src.is_file():
+                raise FileNotFoundError(f"Required package data source missing: {src}")
+            shutil.copy2(src, dest / src.name)
 
 
 setup(cmdclass={"build_py": build_py})

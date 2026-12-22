@@ -14,20 +14,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Compile win-ssh-gui.cs with built-in csc.exe (zero SDK/NuGet)
+      - name: Compile win-ssh-gui.cs with built-in csc.exe (zero SDK/NuGet, /warn:4)
         shell: pwsh
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $wpf = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\WPF'
-          & $csc /nologo /warn:4 /optimize /target:winexe /out:win-ssh-gui.exe `
+          $out = & $csc /nologo /warn:4 /optimize /target:winexe /out:win-ssh-gui.exe `
             /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
             "/r:$wpf\UIAutomationClient.dll" "/r:$wpf\UIAutomationTypes.dll" "/r:$wpf\WindowsBase.dll" `
-            windows\win-ssh-gui.cs
+            windows\win-ssh-gui.cs 2>&1
+          if ($out) { Write-Host ($out | Out-String) }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sz = (Get-Item win-ssh-gui.exe).Length
           Write-Host "Compiled win-ssh-gui.exe successfully ($sz bytes)"
-          if ($sz -gt 65536) { throw "Unexpected binary size: $sz bytes" }
-      - name: Run live Windows --local E2E smoke test
+          if ($sz -gt 65536) { throw "Unexpected binary size: $sz bytes (limit 65536)" }
+      - name: Run live Windows --local E2E smoke test (v2.0.0)
         shell: pwsh
         run: |
           $tmpDir = Join-Path $env:RUNNER_TEMP 'win-ssh-gui-ci-local'
@@ -46,11 +47,28 @@ jobs:
 
             $pingJson = python cli/win-ssh-gui ping --local --gui-port $port --local-dir $tmpDir | Out-String
             $ping = $pingJson | ConvertFrom-Json
-            if (-not $ping.ok -or $ping.version -ne '1.5.0') { throw "ping failed: $pingJson" }
+            if (-not $ping.ok -or $ping.version -ne '2.0.0') { throw "ping failed: $pingJson" }
 
             $statusJson = python cli/win-ssh-gui status --local --gui-port $port --local-dir $tmpDir | Out-String
             $status = $statusJson | ConvertFrom-Json
             if (-not $status.ok -or -not $status.layout_hash) { throw "status failed: $statusJson" }
+
+            if (-not $status.locked) {
+              $shotPath = Join-Path $tmpDir 'shot.jpg'
+              $shotJson = python cli/win-ssh-gui shot --local --gui-port $port --local-dir $tmpDir -o $shotPath --max-width 1280 --annotate | Out-String
+              $shot = $shotJson | ConvertFrom-Json
+              if (-not $shot.ok -or -not $shot.frame_hash) { throw "annotated shot failed: $shotJson" }
+
+              $skipJson = python cli/win-ssh-gui shot --local --gui-port $port --local-dir $tmpDir -o $shotPath --if-changed-from $shot.frame_hash | Out-String
+              $skip = $skipJson | ConvertFrom-Json
+              if (-not $skip.ok) { throw "if_changed_from shot failed: $skipJson" }
+
+              $waitJson = python cli/win-ssh-gui wait-for --local --gui-port $port --local-dir $tmpDir --frame-change --timeout-ms 500 --poll-ms 100 | Out-String
+              $global:LASTEXITCODE = 0
+              # Either matched or clean wait_timeout is valid on static CI desktop
+              $waitObj = $waitJson | ConvertFrom-Json
+              if (-not $waitObj.ok -and $waitObj.error_code -ne 'wait_timeout') { throw "wait-for unexpected error: $waitJson" }
+            }
 
             # Verify Unauthorized rejection against live listener
             python -c "import json, socket; s=socket.create_connection(('127.0.0.1', 18805), timeout=5); s.sendall(b'{\"token\":\"wrongtoken0000000000\",\"action\":\"ping\"}\n'); data=s.recv(4096).decode(); s.close(); r=json.loads(data); assert not r['ok'] and r['error']=='Unauthorized', r; print('Unauthorized check passed')"
@@ -77,19 +95,31 @@ jobs:
           python3 cli/win-ssh-gui --help >/dev/null
           python3 cli/win-ssh-gui init --help >/dev/null
           python3 cli/win-ssh-gui doctor --help >/dev/null
+          python3 cli/win-ssh-gui wait-for --help >/dev/null
           python3 cli/win-ssh-gui mcp-config --local --client antigravity >/dev/null
           python3 cli/win-ssh-gui click-uia --help >/dev/null
+      - name: Packaging sdist -> wheel smoke check
+        run: |
+          python3 -m pip install --quiet build
+          python3 -m build --sdist --outdir dist-sdist
+          python3 -m build --wheel dist-sdist/*.tar.gz --outdir dist-wheel
+          python3 - <<'EOF'
+          import glob, zipfile
+          whl = glob.glob("dist-wheel/*.whl")[0]
+          with zipfile.ZipFile(whl) as zf:
+              names = set(zf.namelist())
+          for req in ("win_ssh_gui/data/win-ssh-gui", "win_ssh_gui/data/win_ssh_gui_mcp.py", "win_ssh_gui/data/win-ssh-gui.cs"):
+              assert req in names, f"Missing {req} in built wheel: {sorted(names)}"
+          print("sdist -> wheel packaging check passed:", whl)
+          EOF
       - name: CLI security validation checks
         run: |
           python3 - <<'EOF'
           import json, subprocess, sys
-          # Reject host starting with '-'
           p = subprocess.run([sys.executable, "cli/win-ssh-gui", "--host=-oProxyCommand=id", "ping"], capture_output=True, text=True)
           assert p.returncode == 2 and not json.loads(p.stdout)["ok"], (p.returncode, p.stdout, p.stderr)
-          # Reject unsafe task_name
           p2 = subprocess.run([sys.executable, "cli/win-ssh-gui", "--task-name", "bad;calc", "ping"], capture_output=True, text=True)
           assert p2.returncode == 2 and not json.loads(p2.stdout)["ok"], p2.stdout
-          # Reject path traversal in --local-dir
           p3 = subprocess.run([sys.executable, "cli/win-ssh-gui", "--local", "--local-dir", "/tmp/../etc", "ping"], capture_output=True, text=True)
           assert p3.returncode == 2 and not json.loads(p3.stdout)["ok"], p3.stdout
           print("CLI validation checks passed")
@@ -99,7 +129,7 @@ jobs:
           python3 - <<'EOF'
           import json, subprocess, sys
           reqs = "\n".join([
-              json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+              json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
               json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
               json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
               json.dumps({"jsonrpc": "2.0", "id": 4, "method": "unknown/method"}),
@@ -109,17 +139,17 @@ jobs:
           lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
           assert len(lines) == 5, lines
           assert lines[0]["result"]["serverInfo"]["name"] == "win-ssh-gui"
-          assert lines[0]["result"]["serverInfo"]["version"] == "1.5.0"
+          assert lines[0]["result"]["serverInfo"]["version"] == "2.0.0"
+          assert lines[0]["result"]["protocolVersion"] == "2025-03-26"
           assert lines[1]["result"] == {}
-          assert len(lines[2]["result"]["tools"]) == 13
-          assert any(t["name"] == "win_gui_click_uia" for t in lines[2]["result"]["tools"])
+          assert len(lines[2]["result"]["tools"]) == 14
+          assert any(t["name"] == "win_gui_wait_for" for t in lines[2]["result"]["tools"])
           assert lines[3]["error"]["code"] == -32601
           assert lines[4]["error"]["code"] == -32700
-          # Also check --local --read-only lazy startup
           p_ro = subprocess.run([sys.executable, "mcp/win_ssh_gui_mcp.py", "--local", "--read-only"], input=reqs, capture_output=True, text=True, check=True)
           ro_lines = [json.loads(l) for l in p_ro.stdout.strip().splitlines()]
-          assert len(ro_lines[2]["result"]["tools"]) == 4
-          print("MCP JSON-RPC checks passed (13 tools + 4 read-only)")
+          assert len(ro_lines[2]["result"]["tools"]) == 5
+          print("MCP JSON-RPC checks passed (14 tools + 5 read-only)")
           EOF
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests -v

@@ -1,0 +1,5 @@
+include LICENSE
+include README.md
+include cli/win-ssh-gui
+include mcp/win_ssh_gui_mcp.py
+include windows/win-ssh-gui.cs

@@ -1,32 +1,47 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v1.5.0 — Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v2.0.0 — Lightweight native Windows GUI automation (local or over SSH).
 
-Zero-dependency Python 3 client that speaks newline-delimited JSON to a ~48 KB
+Zero-dependency Python 3 client that speaks newline-delimited JSON to a <64 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
 interactive session — either directly over loopback TCP (`--local`, zero SSH)
-or tunneled over `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.
+or tunneled over persistent `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.
 """
 import argparse
+import atexit
 import base64
+import hashlib
+import hmac
 import json
 import os
 import platform
+import queue
 import re
+import secrets
+import shlex
 import shutil
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
-VERSION = "1.5.0"
+VERSION = "2.0.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
 _FALLBACK_SOCK_DIR = None
+
+
+class UntrustedListenerError(RuntimeError):
+    """Raised when the listener fails v2 mutual HMAC authentication."""
+
+
+class UnauthorizedError(RuntimeError):
+    """Raised when authentication with the listener fails."""
 
 
 def _is_windows() -> bool:
@@ -69,11 +84,72 @@ def _parse_bool(val, default: bool = False) -> bool:
     return str(val).strip().lower() in ("1", "true", "yes", "on")
 
 
+def _hmac_hex(secret: str, message: str) -> str:
+    return hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+    except OSError:
+        pass
+    isjunction = getattr(os.path, "isjunction", None)
+    if callable(isjunction):
+        try:
+            if isjunction(path):
+                return True
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        if getattr(st, "st_file_attributes", 0) & reparse_flag:
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _ensure_path_no_reparse_points(path: Path) -> None:
+    """Refuse symlinks/junctions on target path and owned parent directories."""
+    if _is_reparse_or_symlink(path):
+        raise RuntimeError(f"Refusing symlink/junction path: {path}")
+    stop_roots = set()
+    for base in (Path.home(), Path(tempfile.gettempdir())):
+        try:
+            stop_roots.add(os.path.normcase(str(base)))
+        except Exception:
+            pass
+    lad = os.environ.get("LOCALAPPDATA", "")
+    if lad:
+        stop_roots.add(os.path.normcase(lad))
+
+    cur = path.parent
+    checked = 0
+    while cur and cur != cur.parent and checked < 16:
+        norm = os.path.normcase(str(cur))
+        if norm in stop_roots:
+            break
+        if _is_reparse_or_symlink(cur):
+            raise RuntimeError(f"Refusing symlink/junction parent directory: {cur}")
+        cur = cur.parent
+        checked += 1
+
+
 def default_local_dir() -> str:
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     if local_app_data:
         return str(Path(local_app_data) / "win-ssh-gui")
     return str(Path.home() / ".win-ssh-gui")
+
+
+def default_token_cache_path(host: str, ssh_port: str, gui_port: int, remote_dir: str, token_name: str) -> str:
+    key_raw = f"{host}|{ssh_port}|{gui_port}|{remote_dir}|{token_name}".encode("utf-8")
+    digest = hashlib.sha256(key_raw).hexdigest()[:16]
+    return str(Path.home() / ".config" / "win-ssh-gui" / "tokens" / f"{digest}.token")
 
 
 def parse_rect_arg(raw: str, name: str = "region") -> list:
@@ -102,19 +178,17 @@ def validate_config(cfg: dict) -> dict:
         raise ValueError(f"Port out of range for gui_port: {gui_port}")
     cfg["gui_port"] = gui_port
 
-    if not SAFE_NAME_RE.match(cfg["task_name"]):
-        raise ValueError(f"Unsafe task_name: {cfg['task_name']!r}")
-    if not SAFE_NAME_RE.match(cfg["exe_name"]):
-        raise ValueError(f"Unsafe exe_name: {cfg['exe_name']!r}")
-    if not SAFE_NAME_RE.match(cfg["token_name"]):
-        raise ValueError(f"Unsafe token_name: {cfg['token_name']!r}")
+    for field in ("task_name", "exe_name", "token_name"):
+        val = cfg[field]
+        if not SAFE_NAME_RE.match(val) or val in (".", "..") or ".." in val:
+            raise ValueError(f"Unsafe {field}: {val!r}")
 
     if is_local:
         ldir = str(cfg.get("local_dir", "")).strip()
-        if not ldir or any(ch in ldir for ch in ("\x00", "\r", "\n")) or ".." in Path(ldir).parts:
+        if not ldir or any(ch in ldir for ch in ("\x00", "\r", "\n", '"')) or ".." in Path(ldir).parts:
             raise ValueError(f"Unsafe local_dir: {ldir!r}")
         tfile = str(cfg.get("token_file", "")).strip()
-        if tfile and (any(ch in tfile for ch in ("\x00", "\r", "\n")) or ".." in Path(tfile).parts):
+        if tfile and (any(ch in tfile for ch in ("\x00", "\r", "\n", '"')) or ".." in Path(tfile).parts):
             raise ValueError(f"Unsafe token_file: {tfile!r}")
     else:
         if not cfg["host"] or cfg["host"].startswith("-"):
@@ -122,6 +196,7 @@ def validate_config(cfg: dict) -> dict:
         ssh_port = int(cfg["ssh_port"])
         if not (1 <= ssh_port <= 65535):
             raise ValueError(f"Port out of range for ssh_port: {ssh_port}")
+        cfg["ssh_port"] = ssh_port
         if not SAFE_RELDIR_RE.match(cfg["remote_dir"]) or ".." in cfg["remote_dir"] or cfg["remote_dir"].startswith(("/", "\\")):
             raise ValueError(f"Unsafe remote_dir: {cfg['remote_dir']!r}")
     return cfg
@@ -132,9 +207,13 @@ def load_config(args) -> dict:
     file_cfg = {}
     if cfg_path.exists():
         try:
-            file_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            parsed_cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
         except Exception as exc:
             sys.stderr.write(f"warning: failed to parse {cfg_path}: {exc}\n")
+            parsed_cfg = {}
+        if not isinstance(parsed_cfg, dict):
+            raise ValueError(f"Config file {cfg_path} must contain a JSON object")
+        file_cfg = parsed_cfg
 
     def pick(cli_val, env_key, cfg_key, default):
         if cli_val is not None and cli_val != "":
@@ -161,27 +240,31 @@ def load_config(args) -> dict:
     else:
         auto_init = _parse_bool(file_cfg.get("auto_init"), False)
 
+    host = pick(getattr(args, "host", ""), "WIN_SSH_GUI_HOST", "host", "user@127.0.0.1")
+    ssh_port = str(pick(getattr(args, "ssh_port", ""), "WIN_SSH_GUI_SSH_PORT", "ssh_port", "22"))
+    gui_port = int(pick(getattr(args, "gui_port", None), "WIN_SSH_GUI_PORT", "gui_port", 18799))
+    remote_dir = pick(getattr(args, "remote_dir", ""), "WIN_SSH_GUI_REMOTE_DIR", "remote_dir", ".ssh")
+    token_name = pick(getattr(args, "token_name", ""), "WIN_SSH_GUI_TOKEN_NAME", "token_name", "win-ssh-gui.token")
+
+    explicit_token_cache = pick(getattr(args, "token_cache", ""), "WIN_SSH_GUI_TOKEN_CACHE", "token_cache", "")
+    token_cache = str(explicit_token_cache) if explicit_token_cache else default_token_cache_path(
+        host, ssh_port, gui_port, remote_dir, token_name
+    )
+
     return validate_config({
         "local": is_local,
         "auto_init": auto_init,
         "local_dir": str(pick(getattr(args, "local_dir", ""), "WIN_SSH_GUI_LOCAL_DIR", "local_dir", default_local_dir())),
         "token_file": str(pick(getattr(args, "token_file", ""), "WIN_SSH_GUI_TOKEN_FILE", "token_file", "")),
-        "host": pick(getattr(args, "host", ""), "WIN_SSH_GUI_HOST", "host", "user@127.0.0.1"),
-        "ssh_port": str(pick(getattr(args, "ssh_port", ""), "WIN_SSH_GUI_SSH_PORT", "ssh_port", "22")),
+        "host": host,
+        "ssh_port": ssh_port,
         "key": pick(getattr(args, "key", ""), "WIN_SSH_GUI_KEY", "key", ""),
-        "gui_port": int(pick(getattr(args, "gui_port", None), "WIN_SSH_GUI_PORT", "gui_port", 18799)),
+        "gui_port": gui_port,
         "task_name": pick(getattr(args, "task_name", ""), "WIN_SSH_GUI_TASK", "task_name", "WinSshGui"),
-        "remote_dir": pick(getattr(args, "remote_dir", ""), "WIN_SSH_GUI_REMOTE_DIR", "remote_dir", ".ssh"),
+        "remote_dir": remote_dir,
         "exe_name": pick(getattr(args, "exe_name", ""), "WIN_SSH_GUI_EXE_NAME", "exe_name", "win-ssh-gui.exe"),
-        "token_name": pick(getattr(args, "token_name", ""), "WIN_SSH_GUI_TOKEN_NAME", "token_name", "win-ssh-gui.token"),
-        "token_cache": str(
-            pick(
-                getattr(args, "token_cache", ""),
-                "WIN_SSH_GUI_TOKEN_CACHE",
-                "token_cache",
-                str(Path.home() / ".config" / "win-ssh-gui" / "token"),
-            )
-        ),
+        "token_name": token_name,
+        "token_cache": token_cache,
         "control_persist": str(pick(None, "WIN_SSH_GUI_CONTROL_PERSIST", "control_persist", "120")),
     })
 
@@ -269,11 +352,12 @@ def ssh_opts(cfg: dict, for_scp: bool = False) -> list:
         ]
     if cfg["key"]:
         opts += ["-i", os.path.expanduser(cfg["key"])]
-    opts += ["-P" if for_scp else "-p", cfg["ssh_port"]]
+    opts += ["-P" if for_scp else "-p", str(cfg["ssh_port"])]
     return opts
 
 
 def write_private_file(path: Path, data: bytes, chmod_parent: bool = False) -> None:
+    _ensure_path_no_reparse_points(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if chmod_parent:
         try:
@@ -288,6 +372,7 @@ def write_private_file(path: Path, data: bytes, chmod_parent: bool = False) -> N
             pass
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+        _ensure_path_no_reparse_points(path)
         os.replace(tmp_name, str(path))
     except Exception:
         try:
@@ -298,11 +383,10 @@ def write_private_file(path: Path, data: bytes, chmod_parent: bool = False) -> N
 
 
 def _read_regular_token_file(path: Path) -> str:
-    if path.is_symlink():
-        raise RuntimeError(f"Refusing symlink token file: {path}")
+    _ensure_path_no_reparse_points(path)
     if not path.is_file():
         raise FileNotFoundError(f"Local token file not found: {path}")
-    tok = path.read_text(encoding="utf-8").strip()
+    tok = path.read_text(encoding="utf-8-sig").strip()
     if len(tok) < 16:
         raise RuntimeError(f"Token file is empty or too short: {path}")
     return tok
@@ -310,11 +394,11 @@ def _read_regular_token_file(path: Path) -> str:
 
 def fetch_local_token(cfg: dict) -> str:
     primary = local_token_path(cfg)
-    if primary.exists() or primary.is_symlink():
+    if primary.exists() or _is_reparse_or_symlink(primary):
         return _read_regular_token_file(primary)
     if not cfg.get("token_file"):
         ssh_fallback = Path.home() / ".ssh" / cfg["token_name"]
-        if ssh_fallback.exists() or ssh_fallback.is_symlink():
+        if ssh_fallback.exists() or _is_reparse_or_symlink(ssh_fallback):
             return _read_regular_token_file(ssh_fallback)
     raise FileNotFoundError(f"Local token file not found: {primary}")
 
@@ -324,8 +408,10 @@ def fetch_token(cfg: dict, refresh: bool = False) -> str:
         return fetch_local_token(cfg)
 
     cache_path = Path(os.path.expanduser(cfg["token_cache"]))
+    if _is_reparse_or_symlink(cache_path):
+        raise RuntimeError(f"Refusing symlink/junction token cache: {cache_path}")
     if not refresh and cache_path.exists():
-        tok = cache_path.read_text(encoding="utf-8").strip()
+        tok = _read_regular_token_file(cache_path)
         if len(tok) >= 16:
             return tok
 
@@ -379,6 +465,7 @@ def start_local_listener(cfg: dict, wait_seconds: float = 3.5) -> None:
     if not exe.is_file():
         raise FileNotFoundError(f"Local listener executable not found: {exe}")
     tok = local_token_path(cfg)
+    _ensure_path_no_reparse_points(tok)
     subprocess.Popen(
         [str(exe), "--port", str(cfg["gui_port"]), "--token-file", str(tok)],
         stdin=subprocess.DEVNULL,
@@ -389,7 +476,7 @@ def start_local_listener(cfg: dict, wait_seconds: float = 3.5) -> None:
     )
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
-        if tok.is_file() and not tok.is_symlink():
+        if tok.is_file() and not _is_reparse_or_symlink(tok):
             try:
                 if tok.stat().st_size >= 16 and _tcp_port_open(cfg["gui_port"], timeout=0.2):
                     return
@@ -406,6 +493,14 @@ def _safe_int(val, default: int) -> int:
         return default
 
 
+def _clamp_wait_ms(val, default: int) -> int:
+    return min(15000, max(0, _safe_int(val, default)))
+
+
+def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0) -> int:
+    return max(20, int((_clamp_wait_ms(wait_ms, 0) + max(0, int(extra_ms))) / 1000.0) + 15)
+
+
 def estimate_batch_timeout(steps: list) -> int:
     total_ms = 0
     for st in steps:
@@ -413,22 +508,444 @@ def estimate_batch_timeout(steps: list) -> int:
             continue
         act = st.get("action", "")
         if act == "sleep":
-            total_ms += min(15000, max(0, _safe_int(st.get("ms", 300), 300)))
+            total_ms += _clamp_wait_ms(st.get("ms", 300), 300)
+        elif act == "wait_for":
+            total_ms += min(30000, max(200, _safe_int(st.get("timeout_ms", 5000), 5000))) + 500
+        elif act == "uia":
+            total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + 500
+        elif act == "click_uia":
+            total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + _clamp_wait_ms(st.get("wait_ms", 350), 350) + 500
         elif act == "drag":
-            total_ms += min(100, max(1, _safe_int(st.get("steps", 12), 12))) * min(200, max(0, _safe_int(st.get("step_ms", 15), 15))) + max(0, _safe_int(st.get("wait_ms", 250), 250)) + 150
+            steps_n = min(100, max(2, _safe_int(st.get("steps", 12), 12)))
+            step_ms = min(200, max(5, _safe_int(st.get("step_ms", 15), 15)))
+            total_ms += steps_n * step_ms + _clamp_wait_ms(st.get("wait_ms", 250), 250) + 250
         elif act == "type":
             if st.get("paste"):
-                total_ms += 250 + max(0, _safe_int(st.get("wait_ms", 150), 150))
+                paste_delay = min(1000, max(50, _safe_int(st.get("paste_delay_ms", 150), 150)))
+                total_ms += paste_delay + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 200
             else:
-                total_ms += len(str(st.get("text", ""))) * 18 + max(0, _safe_int(st.get("wait_ms", 150), 150)) + 100
+                total_ms += len(str(st.get("text", ""))) * 3 + _clamp_wait_ms(st.get("wait_ms", 150), 150) + 150
         else:
-            total_ms += min(15000, max(0, _safe_int(st.get("wait_ms", 350), 350))) + 200
+            total_ms += _clamp_wait_ms(st.get("wait_ms", 350), 350) + 200
     return max(20, int(total_ms / 1000.0) + 15)
+
+
+class _PipeStreamReader:
+    """Cross-platform non-blocking bounded line reader for subprocess stdout pipes."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._q = queue.Queue(maxsize=64)
+        self._buf = bytearray()
+        self._eof = False
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+
+    def _pump(self) -> None:
+        fd = self._stream.fileno()
+        try:
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                self._q.put(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                self._q.put(None)
+            except Exception:
+                pass
+
+    def readline(self, timeout: float, max_bytes: int) -> bytes:
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl >= 0:
+                line = bytes(self._buf[:nl + 1])
+                del self._buf[:nl + 1]
+                return line
+            if self._eof:
+                rest = bytes(self._buf)
+                self._buf.clear()
+                return rest
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+            try:
+                chunk = self._q.get(timeout=remaining)
+            except queue.Empty:
+                raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+            if chunk is None:
+                self._eof = True
+                rest = bytes(self._buf)
+                self._buf.clear()
+                return rest
+            self._buf.extend(chunk)
+            if len(self._buf) > max_bytes:
+                raise ValueError(f"Response exceeds {max_bytes // (1024 * 1024)} MB limit")
+
+
+class PersistentClient:
+    """Thread-safe keep-alive NDJSON client for local TCP and persistent SSH -W."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._endpoint_key = None
+        self._mode = None
+        self._sock = None
+        self._sock_buf = bytearray()
+        self._proc = None
+        self._proc_reader = None
+        self._proc_stderr = bytearray()
+        self._authed = False
+        self._legacy_v1 = False
+
+    @staticmethod
+    def _make_endpoint_key(cfg: dict) -> tuple:
+        if cfg.get("local"):
+            return ("local", int(cfg["gui_port"]), str(local_token_path(cfg)))
+        return (
+            "ssh",
+            cfg["host"],
+            str(cfg["ssh_port"]),
+            cfg.get("key", ""),
+            int(cfg["gui_port"]),
+            cfg["remote_dir"],
+            cfg["token_name"],
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_unlocked()
+
+    def _close_unlocked(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+        self._sock_buf.clear()
+
+        if self._proc is not None:
+            proc = self._proc
+            self._proc = None
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            for strm in (proc.stdout, proc.stderr):
+                if strm is not None:
+                    try:
+                        strm.close()
+                    except OSError:
+                        pass
+        self._proc_reader = None
+        self._proc_stderr.clear()
+        self._authed = False
+        self._legacy_v1 = False
+        self._endpoint_key = None
+        self._mode = None
+
+    def _write_raw(self, raw: bytes) -> None:
+        if self._mode == "local":
+            assert self._sock is not None
+            self._sock.sendall(raw)
+        else:
+            assert self._proc is not None and self._proc.stdin is not None
+            self._proc.stdin.write(raw)
+            self._proc.stdin.flush()
+
+    def _read_line(self, timeout: float) -> bytes:
+        max_bytes = MAX_RESP_BYTES
+        if self._mode == "local":
+            assert self._sock is not None
+            deadline = time.monotonic() + float(timeout)
+            while True:
+                nl = self._sock_buf.find(b"\n")
+                if nl >= 0:
+                    line = bytes(self._sock_buf[:nl + 1])
+                    del self._sock_buf[:nl + 1]
+                    return line
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+                self._sock.settimeout(remaining)
+                try:
+                    chunk = self._sock.recv(65536)
+                except (socket.timeout, TimeoutError):
+                    raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+                if not chunk:
+                    rest = bytes(self._sock_buf)
+                    self._sock_buf.clear()
+                    return rest
+                self._sock_buf.extend(chunk)
+                if len(self._sock_buf) > max_bytes:
+                    raise ValueError(f"Response exceeds {max_bytes // (1024 * 1024)} MB limit")
+        else:
+            assert self._proc_reader is not None
+            return self._proc_reader.readline(timeout=float(timeout), max_bytes=max_bytes)
+
+    def _collect_ssh_stderr(self) -> str:
+        proc = self._proc
+        if proc is None or proc.stderr is None:
+            return ""
+        try:
+            proc.wait(timeout=0.3)
+        except Exception:
+            pass
+        try:
+            data = proc.stderr.read()
+            if data:
+                return data.decode("utf-8", errors="replace").strip()
+        except Exception:
+            pass
+        return ""
+
+    def _open_transport(self, cfg: dict, timeout: float) -> None:
+        self._close_unlocked()
+        if cfg.get("local"):
+            conn_timeout = min(5.0, float(timeout))
+            sock = socket.create_connection(("127.0.0.1", int(cfg["gui_port"])), timeout=conn_timeout)
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            self._sock = sock
+            self._mode = "local"
+        else:
+            cmd = ["ssh", "-T"] + ssh_opts(cfg) + ["-W", f"127.0.0.1:{cfg['gui_port']}", "--", cfg["host"]]
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=_win_creationflags(),
+            )
+            self._proc = proc
+            self._proc_reader = _PipeStreamReader(proc.stdout)
+            self._mode = "ssh"
+        self._endpoint_key = self._make_endpoint_key(cfg)
+
+    def _authenticate(self, cfg: dict, token: str, timeout: float) -> None:
+        nonce = secrets.token_hex(16)
+        chal = (json.dumps({"action": "auth_challenge", "nonce": nonce, "keep_alive": True}) + "\n").encode("utf-8")
+        try:
+            self._write_raw(chal)
+            raw_chal = self._read_line(timeout=min(10.0, float(timeout)))
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            err_detail = self._collect_ssh_stderr() if self._mode == "ssh" else str(exc)
+            self._close_unlocked()
+            raise ConnectionRefusedError(err_detail or str(exc))
+        if not raw_chal:
+            err_detail = self._collect_ssh_stderr() if self._mode == "ssh" else ""
+            self._close_unlocked()
+            if err_detail:
+                raise ConnectionRefusedError(err_detail)
+            raise EOFError("Empty response during auth_challenge")
+
+        line = raw_chal.decode("utf-8", errors="replace").strip().splitlines()[0]
+        chal_resp = json.loads(line)
+
+        if chal_resp.get("ok") and chal_resp.get("proof") and chal_resp.get("server_nonce"):
+            expected_srv = _hmac_hex(token, "wsg-srv:" + nonce)
+            if not hmac.compare_digest(str(chal_resp["proof"]).lower(), expected_srv):
+                self._close_unlocked()
+                raise UntrustedListenerError(
+                    "Listener failed mutual authentication challenge (possible port conflict or wrong token)"
+                )
+            cli_proof = _hmac_hex(token, "wsg-cli:" + str(chal_resp["server_nonce"]))
+            auth_req = (json.dumps({"action": "auth", "proof": cli_proof, "keep_alive": True}) + "\n").encode("utf-8")
+            self._write_raw(auth_req)
+            raw_auth = self._read_line(timeout=min(10.0, float(timeout)))
+            if not raw_auth:
+                raise EOFError("Empty response during auth")
+            auth_resp = json.loads(raw_auth.decode("utf-8", errors="replace").strip().splitlines()[0])
+            if not auth_resp.get("ok"):
+                self._close_unlocked()
+                raise UnauthorizedError(auth_resp.get("error") or "Unauthorized")
+            self._authed = True
+            self._legacy_v1 = False
+            return
+
+        # Listener rejected auth_challenge (e.g. legacy v1.x listener)
+        err_msg = str(chal_resp.get("error") or "")
+        if err_msg == "Unauthorized":
+            allow_legacy = _parse_bool(os.environ.get("WIN_SSH_GUI_LEGACY_AUTH"))
+            if cfg.get("local") and not allow_legacy:
+                self._close_unlocked()
+                raise UntrustedListenerError(
+                    "Local listener rejected v2 mutual auth (upgrade via 'win-ssh-gui init --local' "
+                    "or set WIN_SSH_GUI_LEGACY_AUTH=1)"
+                )
+            # SSH transport is already host/user authenticated -> allow v1 fallback
+            self._close_unlocked()
+            self._legacy_v1 = True
+            return
+
+        self._close_unlocked()
+        raise RuntimeError(err_msg or "Mutual auth handshake failed")
+
+    def send_local_oneshot_v1(self, port: int, req_obj: dict, timeout: float) -> dict:
+        raw_req = (json.dumps(req_obj, ensure_ascii=False) + "\n").encode("utf-8")
+        raw_resp = _send_local_tcp_raw(port, raw_req, timeout=float(timeout))
+        out = raw_resp.decode("utf-8", errors="replace").strip()
+        if not out:
+            return {"ok": False, "error": f"Empty response from local listener on 127.0.0.1:{port}"}
+        line = out.splitlines()[0]
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError:
+            return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+
+    def send_ssh_oneshot_v1(self, cfg: dict, req_obj: dict, timeout: float) -> tuple:
+        raw_req = (json.dumps(req_obj, ensure_ascii=False) + "\n").encode("utf-8")
+        cmd = ["ssh", "-T"] + ssh_opts(cfg) + ["-W", f"127.0.0.1:{cfg['gui_port']}", "--", cfg["host"]]
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=_win_creationflags(),
+        )
+        reader = _PipeStreamReader(proc.stdout)
+        try:
+            assert proc.stdin is not None
+            proc.stdin.write(raw_req)
+            proc.stdin.flush()
+            proc.stdin.close()
+            raw_line = reader.readline(timeout=float(timeout), max_bytes=MAX_RESP_BYTES)
+        finally:
+            try:
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        err = ""
+        if proc.stderr is not None:
+            try:
+                err = proc.stderr.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            try:
+                proc.stderr.close()
+            except OSError:
+                pass
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        return raw_line, err, proc.returncode
+
+    def send(self, cfg: dict, payload: dict, token: str, timeout: float) -> dict:
+        key = self._make_endpoint_key(cfg)
+        with self._lock:
+            if self._endpoint_key != key:
+                self._close_unlocked()
+
+            if self._legacy_v1:
+                req_v1 = dict(payload)
+                req_v1["token"] = token
+                if cfg.get("local"):
+                    return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
+                raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
+                if not raw_line:
+                    raise ConnectionRefusedError(err or f"No response (rc={rc})")
+                return json.loads(raw_line.decode("utf-8", errors="replace").strip().splitlines()[0])
+
+            reused = False
+            if self._authed and (self._sock is not None or (self._proc is not None and self._proc.poll() is None)):
+                reused = True
+            else:
+                self._open_transport(cfg, timeout)
+                self._authenticate(cfg, token, timeout)
+                if self._legacy_v1:
+                    req_v1 = dict(payload)
+                    req_v1["token"] = token
+                    if cfg.get("local"):
+                        return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
+                    raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
+                    if not raw_line:
+                        raise ConnectionRefusedError(err or f"No response (rc={rc})")
+                    return json.loads(raw_line.decode("utf-8", errors="replace").strip().splitlines()[0])
+
+            req = dict(payload)
+            req["keep_alive"] = True
+            raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
+
+            try:
+                self._write_raw(raw_req)
+                raw_resp = self._read_line(timeout=float(timeout))
+                if not raw_resp:
+                    raise EOFError("Connection closed by listener")
+            except (BrokenPipeError, ConnectionResetError, EOFError, OSError):
+                if not reused:
+                    self._close_unlocked()
+                    raise
+                # Connection was idle-closed by listener -> reconnect cleanly once
+                self._open_transport(cfg, timeout)
+                self._authenticate(cfg, token, timeout)
+                if self._legacy_v1:
+                    req_v1 = dict(payload)
+                    req_v1["token"] = token
+                    if cfg.get("local"):
+                        return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
+                    raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
+                    if not raw_line:
+                        raise ConnectionRefusedError(err or f"No response (rc={rc})")
+                    return json.loads(raw_line.decode("utf-8", errors="replace").strip().splitlines()[0])
+                self._write_raw(raw_req)
+                raw_resp = self._read_line(timeout=float(timeout))
+                if not raw_resp:
+                    self._close_unlocked()
+                    raise EOFError("Empty response after reconnect")
+            except Exception:
+                self._close_unlocked()
+                raise
+
+            line = raw_resp.decode("utf-8", errors="replace").strip().splitlines()[0]
+            try:
+                resp = json.loads(line)
+            except json.JSONDecodeError:
+                self._close_unlocked()
+                return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+
+            if payload.get("action") == "shutdown":
+                self._close_unlocked()
+            return resp
+
+
+_PERSISTENT_CLIENT = PersistentClient()
+atexit.register(_PERSISTENT_CLIENT.close)
+
+
+def close_persistent_connection() -> None:
+    _PERSISTENT_CLIENT.close()
 
 
 def _send_local_tcp_raw(port: int, raw_req: bytes, timeout: float) -> bytes:
     conn_timeout = min(5.0, float(timeout))
     with socket.create_connection(("127.0.0.1", int(port)), timeout=conn_timeout) as sock:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         sock.settimeout(float(timeout))
         sock.sendall(raw_req)
         try:
@@ -478,12 +995,22 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
-    req = dict(payload)
-    req["token"] = token
-    raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
-
     try:
-        raw_resp = _send_local_tcp_raw(cfg["gui_port"], raw_req, timeout=float(timeout))
+        resp = _PERSISTENT_CLIENT.send(cfg, payload, token=token, timeout=float(timeout))
+    except UntrustedListenerError as exc:
+        if retry_autostart:
+            # Re-read token in case listener just rotated its token file
+            try:
+                fresh_tok = fetch_local_token(cfg)
+            except Exception:
+                fresh_tok = token
+            if fresh_tok != token:
+                return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+        return {"ok": False, "error_code": "untrusted_listener", "error": str(exc)}
+    except UnauthorizedError:
+        if retry_autostart:
+            return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+        return {"ok": False, "error": "Unauthorized"}
     except (socket.timeout, TimeoutError):
         return {"ok": False, "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
@@ -508,18 +1035,10 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                 return {"ok": False, "error": str(start_exc)}
             return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
         return {"ok": False, "error": f"Local listener not reachable on 127.0.0.1:{cfg['gui_port']}: {exc}"}
-    except OSError as exc:
+    except (EOFError, OSError) as exc:
         return {"ok": False, "error": f"Local TCP error on 127.0.0.1:{cfg['gui_port']}: {exc}"}
-
-    out = raw_resp.decode("utf-8", errors="replace").strip()
-    if not out:
-        return {"ok": False, "error": f"Empty response from local listener on 127.0.0.1:{cfg['gui_port']}"}
-
-    line = out.splitlines()[0]
-    try:
-        resp = json.loads(line)
-    except json.JSONDecodeError:
-        return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
     if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
         return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
@@ -535,37 +1054,39 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
-    req = dict(payload)
-    req["token"] = token
-    raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
-
     try:
-        proc = subprocess.run(
-            ["ssh", "-T"] + ssh_opts(cfg) + ["-W", f"127.0.0.1:{cfg['gui_port']}", "--", cfg["host"]],
-            input=raw_req,
-            capture_output=True,
-            timeout=timeout,
-            creationflags=_win_creationflags(),
-        )
-    except subprocess.TimeoutExpired:
+        resp = _PERSISTENT_CLIENT.send(cfg, payload, token=token, timeout=float(timeout))
+    except UntrustedListenerError as exc:
+        if retry_autostart:
+            try:
+                fetch_token(cfg, refresh=True)
+            except Exception as fexc:
+                return {"ok": False, "error": str(fexc)}
+            return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+        return {"ok": False, "error_code": "untrusted_listener", "error": str(exc)}
+    except UnauthorizedError:
+        if retry_autostart:
+            try:
+                fetch_token(cfg, refresh=True)
+            except Exception as fexc:
+                return {"ok": False, "error": str(fexc)}
+            return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+        return {"ok": False, "error": "Unauthorized"}
+    except (socket.timeout, TimeoutError, subprocess.TimeoutExpired):
         return {"ok": False, "error": f"Request timed out after {timeout}s"}
-
-    out = proc.stdout.decode("utf-8", errors="replace").strip()
-    if not out:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    except (ConnectionRefusedError, EOFError, OSError) as exc:
+        err = str(exc)
         if retry_autostart and ("Connection refused" in err or "connect failed" in err or "open failed" in err):
             try:
                 start_remote_listener(cfg)
-            except Exception as exc:
-                return {"ok": False, "error": str(exc)}
+            except Exception as start_exc:
+                return {"ok": False, "error": str(start_exc)}
             return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
-        return {"ok": False, "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']} (rc={proc.returncode}): {err}"}
-
-    line = out.splitlines()[0]
-    try:
-        resp = json.loads(line)
-    except json.JSONDecodeError:
-        return {"ok": False, "error": f"Invalid JSON: {line[:200]}"}
+        return {"ok": False, "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']}: {err}"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
     if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
         try:
@@ -582,11 +1103,18 @@ def save_embedded_image(resp: dict, dest_path: str) -> None:
         return
     out_p = Path(dest_path)
     write_private_file(out_p, base64.b64decode(img["data_b64"]))
+    img_x = img.get("x", 0)
+    img_y = img.get("y", 0)
+    img_w = img.get("width", 0)
+    img_h = img.get("height", 0)
+    orig_w = img.get("orig_width", img_w)
+    orig_h = img.get("orig_height", img_h)
     resp["local_shot"] = str(out_p)
     resp["shot_format"] = img.get("format")
     resp["shot_bytes"] = img.get("bytes")
-    resp["shot_rect"] = [img.get("x", 0), img.get("y", 0), img.get("width", 0), img.get("height", 0)]
-    for key in ("orig_width", "orig_height", "scale_x", "scale_y"):
+    resp["shot_size"] = [img_w, img_h]
+    resp["shot_rect"] = [img_x, img_y, orig_w, orig_h]
+    for key in ("orig_width", "orig_height", "scale_x", "scale_y", "frame_hash"):
         if img.get(key) is not None:
             resp[key] = img[key]
 
@@ -615,6 +1143,7 @@ def find_local_csc() -> tuple:
 
 
 def _try_shutdown_existing_local_listener(cfg: dict) -> None:
+    _PERSISTENT_CLIENT.close()
     port = int(cfg["gui_port"])
     if not _tcp_port_open(port, timeout=0.2):
         return
@@ -638,7 +1167,7 @@ def _try_shutdown_existing_local_listener(cfg: dict) -> None:
 
 def _register_local_task(cfg: dict, exe_path: Path, tok_path: Path) -> tuple:
     exe_ps = str(exe_path).replace("'", "''")
-    tok_ps = str(tok_path).replace("'", "''")
+    tok_ps = str(tok_path).replace('"', "").replace("'", "''")
     task_ps = cfg["task_name"].replace("'", "''")
     port = int(cfg["gui_port"])
     ps = f"""
@@ -688,23 +1217,52 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         return 1
 
     local_dir = Path(os.path.expanduser(cfg["local_dir"]))
-    if local_dir.is_symlink():
+    if _is_reparse_or_symlink(local_dir):
         if not quiet:
-            print(json.dumps({"ok": False, "error": f"Refusing symlink local_dir: {local_dir}"}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": f"Refusing symlink/junction local_dir: {local_dir}"}, ensure_ascii=False))
         return 1
     local_dir.mkdir(parents=True, exist_ok=True)
 
     exe_path = local_exe_path(cfg)
     tok_path = local_token_path(cfg)
-    if tok_path.is_symlink():
+    if _is_reparse_or_symlink(tok_path):
         if not quiet:
-            print(json.dumps({"ok": False, "error": f"Refusing symlink token_file: {tok_path}"}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": f"Refusing symlink/junction token_file: {tok_path}"}, ensure_ascii=False))
         return 1
     tok_path.parent.mkdir(parents=True, exist_ok=True)
 
+    # Compile to temporary output FIRST so a compile error never kills an existing running listener
+    tmp_exe = exe_path.with_name(exe_path.name + ".new")
+    cmd = [
+        str(csc),
+        "/nologo",
+        "/warn:4",
+        "/optimize",
+        "/target:winexe",
+        f"/out:{tmp_exe}",
+        "/r:System.Windows.Forms.dll",
+        "/r:System.Drawing.dll",
+        "/r:System.Web.Extensions.dll",
+        f"/r:{wpf / 'UIAutomationClient.dll'}",
+        f"/r:{wpf / 'UIAutomationTypes.dll'}",
+        f"/r:{wpf / 'WindowsBase.dll'}",
+        str(src),
+    ]
+    res = subprocess.run(cmd, capture_output=True, timeout=35, creationflags=_win_creationflags())
+    if res.returncode != 0:
+        try:
+            if tmp_exe.exists():
+                tmp_exe.unlink()
+        except OSError:
+            pass
+        err = res.stderr.decode("utf-8", errors="replace").strip()
+        out = res.stdout.decode("utf-8", errors="replace").strip()
+        if not quiet:
+            print(json.dumps({"ok": False, "error": f"csc.exe failed (rc={res.returncode}): {err or out}"}, ensure_ascii=False))
+        return 1
+
     _try_shutdown_existing_local_listener(cfg)
     if exe_path.exists():
-        # Best-effort stop if previous binary at exact same path is still locking the file
         exe_ps = str(exe_path).replace("'", "''")
         ps_stop = f"Get-Process | Where-Object {{ $_.Path -eq '{exe_ps}' }} | Stop-Process -Force -ErrorAction SilentlyContinue"
         enc_stop = base64.b64encode(ps_stop.encode("utf-16le")).decode("ascii")
@@ -718,32 +1276,10 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
             time.sleep(0.2)
         except Exception:
             pass
-
-    cmd = [
-        str(csc),
-        "/nologo",
-        "/warn:4",
-        "/optimize",
-        "/target:winexe",
-        f"/out:{exe_path}",
-        "/r:System.Windows.Forms.dll",
-        "/r:System.Drawing.dll",
-        "/r:System.Web.Extensions.dll",
-        f"/r:{wpf / 'UIAutomationClient.dll'}",
-        f"/r:{wpf / 'UIAutomationTypes.dll'}",
-        f"/r:{wpf / 'WindowsBase.dll'}",
-        str(src),
-    ]
-    res = subprocess.run(cmd, capture_output=True, timeout=35, creationflags=_win_creationflags())
-    if res.returncode != 0:
-        err = res.stderr.decode("utf-8", errors="replace").strip()
-        out = res.stdout.decode("utf-8", errors="replace").strip()
-        if not quiet:
-            print(json.dumps({"ok": False, "error": f"csc.exe failed (rc={res.returncode}): {err or out}"}, ensure_ascii=False))
-        return 1
+    os.replace(str(tmp_exe), str(exe_path))
 
     try:
-        if tok_path.exists() and not tok_path.is_symlink():
+        if tok_path.exists() and not _is_reparse_or_symlink(tok_path):
             tok_path.unlink()
     except OSError:
         pass
@@ -776,6 +1312,7 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
     if cfg.get("local"):
         return cmd_init_local(cfg, cs_source, no_task=no_task)
 
+    _PERSISTENT_CLIENT.close()
     try:
         src = _resolve_cs_source(cs_source)
     except FileNotFoundError as exc:
@@ -788,7 +1325,6 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
     port = cfg["gui_port"]
     task = cfg["task_name"]
 
-    # 1. Ensure remote directory exists BEFORE scp
     ps_mkdir = f"New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '{rdir}') | Out-Null"
     enc_mk = base64.b64encode(ps_mkdir.encode("utf-16le")).decode("ascii")
     subprocess.run(
@@ -798,7 +1334,8 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         creationflags=_win_creationflags(),
     )
 
-    remote_cs = f"{cfg['remote_dir']}/win-ssh-gui-src.cs"
+    remote_posix_dir = cfg["remote_dir"].replace("\\", "/").strip("/")
+    remote_cs = f"{remote_posix_dir}/win-ssh-gui-src.cs"
     subprocess.run(
         ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--", str(src), f"{cfg['host']}:{remote_cs}"],
         check=True,
@@ -818,7 +1355,7 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
 $wpf = Join-Path (Split-Path $csc) 'WPF'
-& $csc /nologo /optimize /target:winexe "/out:$exe" `
+& $csc /nologo /warn:4 /optimize /target:winexe "/out:$exe" `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
   "/r:$wpf\\UIAutomationClient.dll" "/r:$wpf\\UIAutomationTypes.dll" "/r:$wpf\\WindowsBase.dll" `
   $cs
@@ -872,6 +1409,12 @@ def cmd_doctor(cfg: dict) -> int:
     if mode == "local":
         exe = local_exe_path(cfg)
         tok = local_token_path(cfg)
+        token_fallback = False
+        if not tok.is_file() and not _is_reparse_or_symlink(tok) and not cfg.get("token_file"):
+            ssh_fb = Path.home() / ".ssh" / cfg["token_name"]
+            if ssh_fb.is_file() or _is_reparse_or_symlink(ssh_fb):
+                tok = ssh_fb
+                token_fallback = True
         csc, wpf = find_local_csc() if _is_windows() else (None, None)
         report["csc_found"] = csc is not None
         if csc is not None:
@@ -883,7 +1426,9 @@ def cmd_doctor(cfg: dict) -> int:
         report["exe_bytes"] = exe.stat().st_size if exe.is_file() else 0
         report["token_path"] = str(tok)
         report["token_exists"] = tok.is_file()
-        report["token_is_symlink"] = tok.is_symlink()
+        report["token_is_symlink"] = _is_reparse_or_symlink(tok)
+        if token_fallback:
+            report["token_fallback"] = True
     else:
         report["host"] = cfg["host"]
         report["ssh_port"] = cfg["ssh_port"]
@@ -902,6 +1447,14 @@ def cmd_doctor(cfg: dict) -> int:
     report["ok"] = report["ping_ok"]
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["ok"] else 1
+
+
+def _quote_cli_arg(arg: str, is_local: bool) -> str:
+    if is_local:
+        if any(c in arg for c in (' ', '\t', '"', '&', '|', ';', '$', '`', '(', ')')):
+            return '"' + arg.replace('"', '\\"') + '"'
+        return arg
+    return shlex.quote(arg)
 
 
 def build_mcp_config_data(cfg: dict) -> dict:
@@ -929,8 +1482,9 @@ def build_mcp_config_data(cfg: dict) -> dict:
         'command = "uvx"',
         "args = [" + ", ".join(_toml_str(a) for a in uvx_args) + "]",
     ])
-    claude_cmd = "claude mcp add win-ssh-gui -- uvx " + " ".join(uvx_args)
-    codex_cmd = "codex mcp add win-ssh-gui -- uvx " + " ".join(uvx_args)
+    quoted_args = " ".join(_quote_cli_arg(a, is_local) for a in uvx_args)
+    claude_cmd = "claude mcp add win-ssh-gui -- uvx " + quoted_args
+    codex_cmd = "codex mcp add win-ssh-gui -- uvx " + quoted_args
 
     return {
         "ok": True,
@@ -985,6 +1539,26 @@ def add_guard_args(subparser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_post_shot_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("--shot", default="", help="Save post-action screenshot to this path")
+    subparser.add_argument("--png", action="store_true", help="Use PNG for post-action screenshot")
+    subparser.add_argument("--quality", type=int, default=82, help="JPEG quality for post-action screenshot")
+    subparser.add_argument("--max-width", type=int, default=0, help="Downscale post-action screenshot to max width in px")
+    subparser.add_argument("--shot-annotate", action="store_true", help="Overlay Set-of-Marks UIA badges on post-action screenshot")
+
+
+def apply_post_shot_fields(payload: dict, args, fmt: str) -> None:
+    if getattr(args, "shot", ""):
+        payload["want_shot"] = True
+        payload["format"] = fmt
+        if getattr(args, "quality", 82) != 82:
+            payload["quality"] = int(args.quality)
+        if getattr(args, "max_width", 0):
+            payload["max_width"] = int(args.max_width)
+        if getattr(args, "shot_annotate", False):
+            payload["annotate"] = True
+
+
 def apply_guard_fields(payload: dict, expected_layout_hash: str = "", require_active_console: bool = False) -> dict:
     expected = str(expected_layout_hash or "").strip()
     if expected:
@@ -1006,13 +1580,27 @@ def execute_click_uia(
     timeout_ms: int = 2500,
     want_shot: bool = False,
     fmt: str = "jpeg",
+    quality: int = 82,
+    max_width: int = 0,
+    shot_active_window: bool = False,
+    shot_annotate: bool = False,
     expected_layout_hash: str = "",
     require_active_console: bool = False,
-    timeout: int = 20,
+    timeout: int = None,
 ) -> dict:
+    clean_query = str(query or "").strip()
+    if not clean_query:
+        return {
+            "ok": False,
+            "action": "click_uia",
+            "error_code": "invalid_argument",
+            "error": "click_uia query must not be empty",
+        }
+    if timeout is None:
+        timeout = calc_action_timeout(wait_ms, extra_ms=min(10000, max(200, int(timeout_ms))) + 500)
     payload = {
         "action": "click_uia",
-        "query": query,
+        "query": clean_query,
         "role": role,
         "right": bool(right),
         "double": bool(double),
@@ -1023,14 +1611,22 @@ def execute_click_uia(
         "want_shot": bool(want_shot),
         "format": fmt,
     }
+    if want_shot:
+        if quality != 82:
+            payload["quality"] = int(quality)
+        if max_width:
+            payload["max_width"] = int(max_width)
+        if shot_active_window:
+            payload["active_window"] = True
+        if shot_annotate:
+            payload["annotate"] = True
     apply_guard_fields(payload, expected_layout_hash, require_active_console)
     resp = send_request(cfg, payload, timeout=timeout)
     if not resp.get("ok") and resp.get("error") == "Unknown action: click_uia":
-        # Fallback for pre-v1.3.0 remote Windows agents
         uia_resp = send_request(cfg, {"action": "uia", "max": int(max_items), "depth": int(depth)}, timeout=timeout)
         if not uia_resp.get("ok"):
             return uia_resp
-        q = str(query).lower()
+        q = clean_query.lower()
         role_f = str(role).lower().strip()
         matched = None
         best_score = 99
@@ -1061,8 +1657,8 @@ def execute_click_uia(
         if not matched or not matched.get("center") or len(matched["center"]) < 2:
             return {
                 "ok": False,
-                "action": "click-uia",
-                "error": f"UIA element not found: {query!r}",
+                "action": "click_uia",
+                "error": f"UIA element not found: {clean_query!r}",
                 "scanned": len(uia_resp.get("elements") or []),
             }
         cx, cy = int(matched["center"][0]), int(matched["center"][1])
@@ -1078,7 +1674,7 @@ def execute_click_uia(
         }
         apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
         click_resp = send_request(cfg, click_payload, timeout=timeout)
-        click_resp["action"] = "click-uia"
+        click_resp["action"] = "click_uia"
         click_resp["matched"] = matched
         return click_resp
     return resp
@@ -1136,26 +1732,46 @@ def build_parser() -> argparse.ArgumentParser:
     p_shot.add_argument("--active-window", action="store_true", help="Capture only the foreground window bounds")
     p_shot.add_argument("--region", default="", help="Capture explicit physical rect 'x,y,width,height'")
     p_shot.add_argument("--max-width", type=int, default=0, help="Downscale screenshot to max width in px (e.g. 1280 for faster LLM vision; 0 = native)")
+    p_shot.add_argument("--annotate", action="store_true", help="Overlay high-contrast Set-of-Marks UIA badges [1..N] and return clickable element indices")
+    p_shot.add_argument("--annotate-max", type=int, default=60, help="Max UIA elements to annotate (default 60)")
+    p_shot.add_argument("--if-changed-from", default="", help="Skip encoding if frame_hash matches this previous 16-hex hash")
 
     p_uia = sub.add_parser("uia", parents=[shared], help="Dump Windows UI Automation tree of foreground window")
     p_uia.add_argument("--max", type=int, default=60)
     p_uia.add_argument("--depth", type=int, default=8)
     p_uia.add_argument("--timeout-ms", type=int, default=2500, help="Wall-clock UIA walk budget in ms (200..10000)")
 
+    p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window, active window, UIA text, or frame change within bounded timeout")
+    p_wait.add_argument("--window-title", default="", help="Wait until any visible window title/process matches substring")
+    p_wait.add_argument("--active-window", default="", help="Wait until foreground window title/process matches substring")
+    p_wait.add_argument("--uia-text", default="", help="Wait until foreground UIA tree contains matching element")
+    p_wait.add_argument("--role", default="", help="Optional UIA role filter when using --uia-text")
+    p_wait.add_argument("--frame-change", action="store_true", help="Wait until screen luma frame_hash changes")
+    p_wait.add_argument("--from-frame-hash", default="", help="Optional baseline frame_hash for --frame-change")
+    p_wait.add_argument("--monitor", type=int, default=-1)
+    p_wait.add_argument("--virtual-screen", action="store_true")
+    p_wait.add_argument("--capture-active-window", action="store_true")
+    p_wait.add_argument("--region", default="", help="Optional capture rect 'x,y,width,height' for --frame-change")
+    p_wait.add_argument("--timeout-ms", type=int, default=5000, help="Wait timeout in ms (200..30000)")
+    p_wait.add_argument("--poll-ms", type=int, default=200, help="Poll interval in ms (50..2000)")
+    add_post_shot_args(p_wait)
+
     p_focus = sub.add_parser("focus", parents=[shared], help="Focus or manage a window by process name or title substring")
     p_focus.add_argument("query")
     p_focus.add_argument("--state", choices=["focus", "maximize", "minimize", "restore", "close"], default="focus")
     p_focus.add_argument("--rect", default="", help="Optional move/resize physical rect 'x,y,width,height'")
+    add_post_shot_args(p_focus)
     add_guard_args(p_focus)
 
-    p_click = sub.add_parser("click", parents=[shared], help="Click at physical (x, y) via SendInput")
-    p_click.add_argument("x", type=int)
-    p_click.add_argument("y", type=int)
+    p_click = sub.add_parser("click", parents=[shared], help="Click at physical (x, y) or annotated --uia-index via SendInput")
+    p_click.add_argument("x", nargs="?", type=int, default=None)
+    p_click.add_argument("y", nargs="?", type=int, default=None)
+    p_click.add_argument("--uia-index", type=int, default=0, help="Click annotated element [N] from shot --annotate")
+    p_click.add_argument("--annotation-id", default="", help="Optional annotation_id guard from shot --annotate")
     p_click.add_argument("--right", action="store_true")
     p_click.add_argument("--double", action="store_true")
     p_click.add_argument("--wait-ms", type=int, default=350)
-    p_click.add_argument("--shot", default="")
-    p_click.add_argument("--png", action="store_true")
+    add_post_shot_args(p_click)
     add_guard_args(p_click)
 
     p_cuia = sub.add_parser("click-uia", parents=[shared], help="Find element by name/id in foreground UIA tree and click its center")
@@ -1167,8 +1783,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cuia.add_argument("--max", type=int, default=80)
     p_cuia.add_argument("--depth", type=int, default=8)
     p_cuia.add_argument("--timeout-ms", type=int, default=2500, help="Wall-clock UIA walk budget in ms (200..10000)")
-    p_cuia.add_argument("--shot", default="")
-    p_cuia.add_argument("--png", action="store_true")
+    add_post_shot_args(p_cuia)
     add_guard_args(p_cuia)
 
     p_drag = sub.add_parser("drag", parents=[shared], help="Drag mouse smoothly from (x1, y1) to (x2, y2)")
@@ -1180,8 +1795,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_drag.add_argument("--step-ms", type=int, default=15)
     p_drag.add_argument("--right", action="store_true")
     p_drag.add_argument("--wait-ms", type=int, default=250)
-    p_drag.add_argument("--shot", default="")
-    p_drag.add_argument("--png", action="store_true")
+    add_post_shot_args(p_drag)
     add_guard_args(p_drag)
 
     p_scroll = sub.add_parser("scroll", parents=[shared], help="Scroll mouse wheel at (x, y)")
@@ -1189,37 +1803,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_scroll.add_argument("y", type=int)
     p_scroll.add_argument("delta", type=int)
     p_scroll.add_argument("--wait-ms", type=int, default=300)
-    p_scroll.add_argument("--shot", default="")
-    p_scroll.add_argument("--png", action="store_true")
+    add_post_shot_args(p_scroll)
     add_guard_args(p_scroll)
 
-    p_type = sub.add_parser("type", parents=[shared], help="Type Unicode text via SendInput (layout-independent) or fast clipboard paste")
+    p_type = sub.add_parser("type", parents=[shared], help="Type Unicode text via batched SendInput (layout-independent) or fast clipboard paste")
     p_type.add_argument("text")
+    p_type.add_argument("--uia-index", type=int, default=0, help="Click annotated element [N] first before typing")
+    p_type.add_argument("--annotation-id", default="", help="Optional annotation_id guard from shot --annotate")
     p_type.add_argument("--clear", action="store_true", help="Select all (Ctrl+A) and delete before typing")
-    p_type.add_argument("--paste", action="store_true", help="Use Unicode clipboard + Ctrl+V (restores previous text clipboard)")
+    p_type.add_argument("--paste", action="store_true", help="Use Unicode clipboard + Ctrl+V (preserves previous multi-format clipboard)")
+    p_type.add_argument("--paste-delay-ms", type=int, default=150, help="Wait before restoring clipboard after Ctrl+V (50..1000 ms)")
     p_type.add_argument("--press-enter", action="store_true", help="Press Enter after typing")
     p_type.add_argument("--wait-ms", type=int, default=150)
-    p_type.add_argument("--shot", default="")
-    p_type.add_argument("--png", action="store_true")
+    add_post_shot_args(p_type)
     add_guard_args(p_type)
 
     p_key = sub.add_parser("key", parents=[shared], help="Press key or hotkey combo (e.g. Esc, Enter, Ctrl+K)")
     p_key.add_argument("combo")
     p_key.add_argument("--wait-ms", type=int, default=200)
-    p_key.add_argument("--shot", default="")
-    p_key.add_argument("--png", action="store_true")
+    add_post_shot_args(p_key)
     add_guard_args(p_key)
 
     p_clip = sub.add_parser("clipboard", parents=[shared], help="Read or write Windows clipboard (Unicode)")
     p_clip.add_argument("mode", choices=["get", "set"])
     p_clip.add_argument("text", nargs="?", default="")
+    add_guard_args(p_clip)
 
     p_batch = sub.add_parser("batch", parents=[shared], help="Run JSON array of steps in a single round-trip with auto-timeout")
     p_batch.add_argument("steps_json")
-    p_batch.add_argument("--shot", default="")
-    p_batch.add_argument("--png", action="store_true")
-    p_batch.add_argument("--quality", type=int, default=82)
-    p_batch.add_argument("--max-width", type=int, default=0)
+    add_post_shot_args(p_batch)
     add_guard_args(p_batch)
 
     sub.add_parser("shutdown", parents=[shared], help="Stop background listener on Windows")
@@ -1268,6 +1880,11 @@ def main(argv=None) -> int:
         }
         if args.active_window:
             payload["active_window"] = True
+        if args.annotate:
+            payload["annotate"] = True
+            payload["annotate_max"] = args.annotate_max
+        if args.if_changed_from:
+            payload["if_changed_from"] = args.if_changed_from
         if args.region:
             try:
                 payload["region"] = parse_rect_arg(args.region, "region")
@@ -1277,6 +1894,39 @@ def main(argv=None) -> int:
         shot_dest = args.output
     elif args.cmd == "uia":
         payload = {"action": "uia", "max": args.max, "depth": args.depth, "timeout_ms": args.timeout_ms}
+        timeout = calc_action_timeout(0, extra_ms=min(10000, max(200, int(args.timeout_ms))) + 500)
+    elif args.cmd == "wait-for":
+        payload = {
+            "action": "wait_for",
+            "timeout_ms": args.timeout_ms,
+            "poll_ms": args.poll_ms,
+        }
+        if args.window_title:
+            payload["window_title"] = args.window_title
+        if args.active_window:
+            payload["active_window"] = args.active_window
+        if args.uia_text:
+            payload["uia_text"] = args.uia_text
+            if args.role:
+                payload["role"] = args.role
+        if args.frame_change:
+            payload["frame_change"] = True
+            payload["monitor"] = args.monitor
+            if args.from_frame_hash:
+                payload["from_frame_hash"] = args.from_frame_hash
+            if args.virtual_screen:
+                payload["virtual_screen"] = True
+            if args.capture_active_window:
+                payload["capture_active_window"] = True
+            if args.region:
+                try:
+                    payload["region"] = parse_rect_arg(args.region, "region")
+                except ValueError as exc:
+                    print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+                    return 2
+        apply_post_shot_fields(payload, args, fmt)
+        timeout = max(20, int(max(200, min(30000, args.timeout_ms)) / 1000.0) + 15)
+        shot_dest = args.shot
     elif args.cmd == "focus":
         payload = {"action": "focus", "query": args.query}
         if args.state != "focus":
@@ -1287,10 +1937,39 @@ def main(argv=None) -> int:
             except ValueError as exc:
                 print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
                 return 2
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        shot_dest = args.shot
     elif args.cmd == "click":
-        payload = {"action": "click", "x": args.x, "y": args.y, "right": args.right, "double": args.double, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        if args.uia_index > 0:
+            payload = {
+                "action": "click",
+                "uia_index": args.uia_index,
+                "right": args.right,
+                "double": args.double,
+                "wait_ms": args.wait_ms,
+                "want_shot": bool(args.shot),
+                "format": fmt,
+            }
+            if args.annotation_id:
+                payload["annotation_id"] = args.annotation_id
+        else:
+            if args.x is None or args.y is None:
+                print(json.dumps({"ok": False, "error": "click requires x y coordinates or --uia-index"}, ensure_ascii=False))
+                return 2
+            payload = {
+                "action": "click",
+                "x": args.x,
+                "y": args.y,
+                "right": args.right,
+                "double": args.double,
+                "wait_ms": args.wait_ms,
+                "want_shot": bool(args.shot),
+                "format": fmt,
+            }
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "click-uia":
         click_resp = execute_click_uia(
@@ -1305,9 +1984,11 @@ def main(argv=None) -> int:
             timeout_ms=args.timeout_ms,
             want_shot=bool(args.shot),
             fmt=fmt,
+            quality=args.quality,
+            max_width=args.max_width,
+            shot_annotate=args.shot_annotate,
             expected_layout_hash=args.expect_layout,
             require_active_console=args.require_active_console,
-            timeout=20,
         )
         if click_resp.get("ok") and args.shot:
             save_embedded_image(click_resp, args.shot)
@@ -1315,39 +1996,54 @@ def main(argv=None) -> int:
             img = click_resp.pop("image", None)
             if isinstance(img, dict):
                 click_resp["shot_bytes"] = img.get("bytes")
-                for key in ("orig_width", "orig_height", "scale_x", "scale_y"):
+                for key in ("orig_width", "orig_height", "scale_x", "scale_y", "frame_hash"):
                     if img.get(key) is not None:
                         click_resp[key] = img[key]
         print(json.dumps(click_resp, ensure_ascii=False, indent=2))
         return 0 if click_resp.get("ok") else 1
     elif args.cmd == "drag":
         payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        drag_ms = min(100, max(2, int(args.steps))) * min(200, max(5, int(args.step_ms))) + 250
+        timeout = calc_action_timeout(args.wait_ms, extra_ms=drag_ms)
         shot_dest = args.shot
     elif args.cmd == "scroll":
         payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": args.delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "type":
         payload = {"action": "type", "text": args.text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        if args.uia_index > 0:
+            payload["uia_index"] = args.uia_index
+            if args.annotation_id:
+                payload["annotation_id"] = args.annotation_id
         if args.clear:
             payload["clear"] = True
         if args.paste:
             payload["paste"] = True
+            if args.paste_delay_ms != 150:
+                payload["paste_delay_ms"] = args.paste_delay_ms
         if args.press_enter:
             payload["press_enter"] = True
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         if args.paste:
-            timeout = max(20, int(max(0, args.wait_ms) / 1000.0) + 15)
+            timeout = calc_action_timeout(args.wait_ms, extra_ms=min(1000, max(50, int(args.paste_delay_ms))) + 200)
         else:
-            timeout = max(20, int(len(args.text) * 0.02 + max(0, args.wait_ms) / 1000.0) + 15)
+            timeout = calc_action_timeout(args.wait_ms, extra_ms=len(args.text) * 5 + 200)
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
+        timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "clipboard":
         payload = {"action": "clipboard", "mode": args.mode, "text": args.text}
+        apply_guard_fields(payload, args.expect_layout, args.require_active_console)
     elif args.cmd == "batch":
         try:
             steps = json.loads(args.steps_json)
@@ -1357,11 +2053,7 @@ def main(argv=None) -> int:
             print(json.dumps({"ok": False, "error": f"Invalid batch JSON: {exc}"}, ensure_ascii=False))
             return 2
         payload = {"action": "batch", "steps": steps}
-        if args.shot:
-            payload["want_shot"] = True
-            payload["format"] = fmt
-            payload["quality"] = args.quality
-            payload["max_width"] = args.max_width
+        apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = estimate_batch_timeout(steps)
         shot_dest = args.shot
@@ -1377,7 +2069,7 @@ def main(argv=None) -> int:
         img = resp.pop("image", None)
         if isinstance(img, dict):
             resp["shot_bytes"] = img.get("bytes")
-            for key in ("orig_width", "orig_height", "scale_x", "scale_y"):
+            for key in ("orig_width", "orig_height", "scale_x", "scale_y", "frame_hash"):
                 if img.get(key) is not None:
                     resp[key] = img[key]
 
