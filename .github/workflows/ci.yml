@@ -72,3 +72,5 @@ jobs:
           assert lines[4]["error"]["code"] == -32700
           print("MCP JSON-RPC checks passed (13 tools)")
           EOF
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v

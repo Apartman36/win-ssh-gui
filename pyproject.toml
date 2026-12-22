@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "win-ssh-gui"
-version = "1.2.0"
+version = "1.3.0"
 description = "Control any Windows 10/11 desktop from Linux, macOS, or Windows over SSH — 27 KB C# .exe (csc.exe), zero dependencies, ~8 MB RAM, CLI + 13-tool MCP server"
 readme = "README.md"
 license = {text = "MIT"}

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui v1.2.0.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v1.3.0.
 
 Compatible with Claude Code, Cursor, Antigravity, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without requiring external MCP SDK packages.
 In v1.2.0+, loads the CLI module in-process (zero Python subprocess spawn per call)
 and streams screenshots directly from RAM as native MCP image content blocks.
+In v1.3.0+, supports fail-closed session & layout guardrails (expected_layout_hash
+and require_active_console) on all mutating tools.
 """
 import importlib.machinery
 import importlib.util
@@ -13,23 +15,42 @@ import os
 import sys
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
+
+GUARD_SCHEMA_PROPERTIES = {
+    "expected_layout_hash": {
+        "type": "string",
+        "description": "Optional 12-char layout_hash from win_gui_shot/status; fails closed with error_code='stale_layout' if monitor/DPI layout changed.",
+    },
+    "require_active_console": {
+        "type": "boolean",
+        "default": False,
+        "description": "If true, fails closed with error_code='inactive_session' when the agent session is not the active Windows console.",
+    },
+}
+
+
+def _with_guard_props(props: dict) -> dict:
+    merged = dict(props)
+    merged.update(GUARD_SCHEMA_PROPERTIES)
+    return merged
+
 
 TOOLS = [
     {
         "name": "win_gui_ping",
-        "description": "Check remote Windows listener health, version, PID, and RAM usage.",
+        "description": "Check remote Windows listener health, version, PID, RAM usage, session_id, is_active_console, and layout_hash.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "win_gui_status",
-        "description": "Get Windows lock status, active window, monitors, and top-level windows.",
+        "description": "Get Windows lock status, session_id, is_active_console, layout_hash, active window (including virtual desktop visibility), monitors, and top-level windows.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "win_gui_shot",
-        "description": "Capture a DPI-aware screenshot of the remote Windows desktop (returns native MCP image content + metadata; defaults to max_width=1280 for fast LLM vision, pass 0 for native 1:1).",
+        "description": "Capture a DPI-aware screenshot of the remote Windows desktop (returns native MCP image content + metadata including layout_hash, session_id, and is_active_console; defaults to max_width=1280 for fast LLM vision, pass 0 for native 1:1).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -66,13 +87,13 @@ TOOLS = [
         "description": "Click at physical screen coordinates (x, y) via Win32 SendInput.",
         "inputSchema": {
             "type": "object",
-            "properties": {
+            "properties": _with_guard_props({
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
                 "right": {"type": "boolean", "default": False},
                 "double": {"type": "boolean", "default": False},
                 "wait_ms": {"type": "integer", "default": 350},
-            },
+            }),
             "required": ["x", "y"],
         },
     },
@@ -81,13 +102,13 @@ TOOLS = [
         "description": "Find a UI element by name or AutomationId in the foreground Windows UIA tree and click its center.",
         "inputSchema": {
             "type": "object",
-            "properties": {
+            "properties": _with_guard_props({
                 "query": {"type": "string"},
                 "role": {"type": "string", "default": ""},
                 "right": {"type": "boolean", "default": False},
                 "double": {"type": "boolean", "default": False},
                 "wait_ms": {"type": "integer", "default": 350},
-            },
+            }),
             "required": ["query"],
         },
     },
@@ -96,13 +117,13 @@ TOOLS = [
         "description": "Drag mouse smoothly from (x1, y1) to (x2, y2).",
         "inputSchema": {
             "type": "object",
-            "properties": {
+            "properties": _with_guard_props({
                 "x1": {"type": "integer"},
                 "y1": {"type": "integer"},
                 "x2": {"type": "integer"},
                 "y2": {"type": "integer"},
                 "steps": {"type": "integer", "default": 12},
-            },
+            }),
             "required": ["x1", "y1", "x2", "y2"],
         },
     },
@@ -111,11 +132,11 @@ TOOLS = [
         "description": "Scroll mouse wheel at (x, y). Positive delta scrolls up; negative scrolls down.",
         "inputSchema": {
             "type": "object",
-            "properties": {
+            "properties": _with_guard_props({
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
                 "delta": {"type": "integer", "default": -600},
-            },
+            }),
             "required": ["x", "y"],
         },
     },
@@ -124,7 +145,7 @@ TOOLS = [
         "description": "Type Unicode text (layout-independent) via SendInput KEYEVENTF_UNICODE.",
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string"}},
+            "properties": _with_guard_props({"text": {"type": "string"}}),
             "required": ["text"],
         },
     },
@@ -133,7 +154,7 @@ TOOLS = [
         "description": "Send a key or hotkey combo (e.g. Enter, Esc, Ctrl+K).",
         "inputSchema": {
             "type": "object",
-            "properties": {"combo": {"type": "string"}},
+            "properties": _with_guard_props({"combo": {"type": "string"}}),
             "required": ["combo"],
         },
     },
@@ -154,9 +175,9 @@ TOOLS = [
         "description": "Run a sequence of GUI actions in one SSH round-trip.",
         "inputSchema": {
             "type": "object",
-            "properties": {
+            "properties": _with_guard_props({
                 "steps": {"type": "array", "items": {"type": "object"}},
-            },
+            }),
             "required": ["steps"],
         },
     },
@@ -178,22 +199,47 @@ def _get_cli_module():
     return _CLI_MOD
 
 
+def _extract_guard_args(a: dict) -> tuple:
+    expected = a.get("expected_layout_hash")
+    if expected is None:
+        expected_str = ""
+    elif isinstance(expected, str):
+        expected_str = expected.strip()
+    else:
+        raise TypeError("expected_layout_hash must be a string")
+
+    req_active = a.get("require_active_console", False)
+    if not isinstance(req_active, bool):
+        raise TypeError("require_active_console must be a boolean")
+    return expected_str, req_active
+
+
+def _apply_guard_args(payload: dict, a: dict) -> dict:
+    expected_str, req_active = _extract_guard_args(a)
+    if expected_str:
+        payload["expected_layout_hash"] = expected_str
+    if req_active:
+        payload["require_active_console"] = True
+    return payload
+
+
 def response_to_content(resp: dict) -> tuple:
     ok = bool(resp.get("ok"))
-    img = resp.pop("image", None)
+    meta = dict(resp)
+    img = meta.pop("image", None)
     blocks = []
     if isinstance(img, dict) and img.get("data_b64"):
         fmt = str(img.get("format", "jpeg")).lower()
         mime = "image/png" if fmt == "png" else "image/jpeg"
-        resp["shot_format"] = fmt
-        resp["shot_bytes"] = img.get("bytes")
-        resp["shot_size"] = [img.get("width", 0), img.get("height", 0)]
+        meta["shot_format"] = fmt
+        meta["shot_bytes"] = img.get("bytes")
+        meta["shot_size"] = [img.get("width", 0), img.get("height", 0)]
         if img.get("orig_width"):
-            resp["shot_orig_size"] = [img.get("orig_width"), img.get("orig_height")]
-        blocks.append({"type": "text", "text": json.dumps(resp, ensure_ascii=False)})
+            meta["shot_orig_size"] = [img.get("orig_width"), img.get("orig_height")]
+        blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False)})
         blocks.append({"type": "image", "data": img["data_b64"], "mimeType": mime})
     else:
-        blocks.append({"type": "text", "text": json.dumps(resp, ensure_ascii=False)})
+        blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False)})
     return ok, blocks
 
 
@@ -221,79 +267,68 @@ def dispatch_tool(name: str, a: dict) -> tuple:
         elif name == "win_gui_focus":
             payload = {"action": "focus", "query": str(a["query"])}
         elif name == "win_gui_click":
-            payload = {
-                "action": "click",
-                "x": int(a["x"]),
-                "y": int(a["y"]),
-                "right": bool(a.get("right", False)),
-                "double": bool(a.get("double", False)),
-                "wait_ms": int(a.get("wait_ms", 350)),
-            }
-        elif name == "win_gui_click_uia":
-            uia_resp = cli.send_request(cfg, {"action": "uia", "max": 80, "depth": 8}, timeout=20)
-            if not uia_resp.get("ok"):
-                return response_to_content(uia_resp)
-            q = str(a["query"]).lower()
-            role_f = str(a.get("role", "")).lower().strip()
-            matched = None
-            for el in uia_resp.get("elements") or []:
-                if role_f and str(el.get("role", "")).lower() != role_f:
-                    continue
-                if q in str(el.get("name", "")).lower() or q in str(el.get("id", "")).lower():
-                    matched = el
-                    break
-            if not matched or not matched.get("center") or len(matched["center"]) < 2:
-                return response_to_content({
-                    "ok": False,
-                    "action": "click-uia",
-                    "error": f"UIA element not found: {a['query']!r}",
-                    "scanned": len(uia_resp.get("elements") or []),
-                })
-            cx, cy = int(matched["center"][0]), int(matched["center"][1])
-            click_resp = cli.send_request(
-                cfg,
+            payload = _apply_guard_args(
                 {
                     "action": "click",
-                    "x": cx,
-                    "y": cy,
+                    "x": int(a["x"]),
+                    "y": int(a["y"]),
                     "right": bool(a.get("right", False)),
                     "double": bool(a.get("double", False)),
                     "wait_ms": int(a.get("wait_ms", 350)),
                 },
+                a,
+            )
+        elif name == "win_gui_click_uia":
+            expected_str, req_active = _extract_guard_args(a)
+            click_resp = cli.execute_click_uia(
+                cfg,
+                query=str(a["query"]),
+                role=str(a.get("role", "")),
+                right=bool(a.get("right", False)),
+                double=bool(a.get("double", False)),
+                wait_ms=int(a.get("wait_ms", 350)),
+                max_items=80,
+                depth=8,
+                expected_layout_hash=expected_str,
+                require_active_console=req_active,
                 timeout=20,
             )
-            click_resp["action"] = "click-uia"
-            click_resp["matched"] = matched
             return response_to_content(click_resp)
         elif name == "win_gui_drag":
-            payload = {
-                "action": "drag",
-                "x1": int(a["x1"]),
-                "y1": int(a["y1"]),
-                "x2": int(a["x2"]),
-                "y2": int(a["y2"]),
-                "steps": int(a.get("steps", 12)),
-            }
+            payload = _apply_guard_args(
+                {
+                    "action": "drag",
+                    "x1": int(a["x1"]),
+                    "y1": int(a["y1"]),
+                    "x2": int(a["x2"]),
+                    "y2": int(a["y2"]),
+                    "steps": int(a.get("steps", 12)),
+                },
+                a,
+            )
         elif name == "win_gui_scroll":
-            payload = {
-                "action": "scroll",
-                "x": int(a["x"]),
-                "y": int(a["y"]),
-                "delta": int(a.get("delta", -600)),
-            }
+            payload = _apply_guard_args(
+                {
+                    "action": "scroll",
+                    "x": int(a["x"]),
+                    "y": int(a["y"]),
+                    "delta": int(a.get("delta", -600)),
+                },
+                a,
+            )
         elif name == "win_gui_type":
             txt = str(a["text"])
-            payload = {"action": "type", "text": txt}
+            payload = _apply_guard_args({"action": "type", "text": txt}, a)
             timeout = max(20, int(len(txt) * 0.02) + 15)
         elif name == "win_gui_key":
-            payload = {"action": "key", "combo": str(a["combo"])}
+            payload = _apply_guard_args({"action": "key", "combo": str(a["combo"])}, a)
         elif name == "win_gui_clipboard":
             payload = {"action": "clipboard", "mode": str(a["mode"]), "text": str(a.get("text", ""))}
         elif name == "win_gui_batch":
             steps = a["steps"]
             if not isinstance(steps, list):
                 raise ValueError("steps must be a list")
-            payload = {"action": "batch", "steps": steps}
+            payload = _apply_guard_args({"action": "batch", "steps": steps}, a)
             timeout = cli.estimate_batch_timeout(steps)
         else:
             return False, [{"type": "text", "text": json.dumps({"ok": False, "error": f"Unknown tool: {name}"})}]

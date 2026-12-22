@@ -1,4 +1,4 @@
-# Protocol & CLI Specification (`win-ssh-gui` v1.0.0)
+# Protocol & CLI Specification (`win-ssh-gui` v1.3.0)
 
 ## 1. Transport Architecture
 
@@ -23,20 +23,20 @@ OpenSSH Server on Windows (Session 0) ──► TCP 127.0.0.1:<gui_port>
 ## 2. Request Actions
 
 ### `ping`
-Health check returning version, PID, port, current WorkingSet RAM (`ram_mb`), and `exec_ms`.
+Health check returning `version`, `pid`, `port`, current WorkingSet RAM (`ram_mb`), Windows Terminal Services session (`session_id`, `is_active_console`), deterministic 12-char monitor/DPI `layout_hash`, and `exec_ms`.
 ```json
 {"token":"...","action":"ping"}
 ```
 
 ### `status`
-Returns lock-screen state (`locked`), active window info (`screen`), all connected displays (`monitors`), and up to 30 visible top-level windows (`windows`).
+Returns lock-screen state (`locked`), session integrity (`session_id`, `is_active_console`), `layout_hash`, virtual desktop visibility (`active_window_on_current_desktop`), active window info (`screen`), all connected displays (`monitors` including per-monitor `dpi_x`/`dpi_y`), and up to 30 visible top-level windows (`windows`).
 
 ### `shot`
 Captures the primary monitor (`monitor: -1`), a specific monitor (`monitor: 0, 1, ...`), or the full multi-monitor desktop (`virtual_screen: true`). Set `max_width` (e.g. `1280`) to downscale on Windows before encoding (`0` = native 1:1).
 ```json
 {"token":"...","action":"shot","format":"jpeg","quality":82,"monitor":-1,"virtual_screen":false,"max_width":1280}
 ```
-Response includes `image`: `{format, bytes, x, y, width, height, orig_width, orig_height, scale_x, scale_y, data_b64}`.
+Response includes `session_id`, `is_active_console`, `layout_hash`, `screen`, and `image`: `{format, bytes, x, y, width, height, orig_width, orig_height, scale_x, scale_y, data_b64}`.
 
 ### `uia`
 Walks the foreground window's Windows UI Automation (`ControlViewWalker`) tree and returns interactive elements (`Button`, `Edit`, `CheckBox`, `RadioButton`, `MenuItem`, `TabItem`, `Hyperlink`, `ListItem`, `ComboBox`, `TreeItem`, `Document`, `Text`).
@@ -54,7 +54,13 @@ Focuses the first visible window whose process name or title matches `query` (ca
 ### `click`
 Moves cursor to physical `(x, y)` and injects mouse down/up via Win32 `SendInput`.
 ```json
-{"token":"...","action":"click","x":800,"y":290,"right":false,"double":false,"wait_ms":350,"want_shot":false}
+{"token":"...","action":"click","x":800,"y":290,"right":false,"double":false,"wait_ms":350,"want_shot":false,"expected_layout_hash":"a1b2c3d4e5f6","require_active_console":false}
+```
+
+### `click_uia`
+Queries the foreground Windows UI Automation tree by case-insensitive `query` (matching element `name` or `AutomationId`, with optional `role` filter) and clicks the matched element's physical center in a single round-trip.
+```json
+{"token":"...","action":"click_uia","query":"Save","role":"Button","right":false,"double":false,"wait_ms":350,"max":80,"depth":8,"expected_layout_hash":"a1b2c3d4e5f6","require_active_console":false}
 ```
 
 ### `drag`
@@ -114,8 +120,49 @@ Gracefully stops the background listener.
 
 ---
 
-## 3. Error Codes & Guarantees
+## 3. Fail-Closed Session & Layout Guardrails (`v1.3.0`)
+
+Every mutating action (`click`, `click_uia`, `drag`, `scroll`, `type`, `key`, `batch`) accepts two optional guardrail fields (CLI flags `--expect-layout <hash>` and `--require-active-console`, or matching MCP tool arguments):
+
+- `expected_layout_hash` *(string, optional)*: 12-char lowercase hex SHA-256 of virtual screen bounds + sorted monitor rects, primary flag, and per-monitor DPI (`dpi_x`, `dpi_y`) returned by `shot`, `status`, or `ping`. If the current desktop layout no longer matches, the agent refuses to inject input and returns `error_code: "stale_layout"`.
+- `require_active_console` *(boolean, default `false`)*: verifies `WTSGetActiveConsoleSessionId() != 0xFFFFFFFF && activeConsole == sessionId` (resolved via `ProcessIdToSessionId`). If the agent's session is disconnected or switched away from the active console, the agent refuses to inject input and returns `error_code: "inactive_session"`.
+
+For `batch` requests, both guardrails are validated before executing step 0 and inherited by child mutating steps (unless overridden per step).
+
+```json
+{
+  "ok": false,
+  "action": "click",
+  "locked": false,
+  "error_code": "stale_layout",
+  "error": "Desktop layout changed since screenshot",
+  "expected_layout_hash": "a1b2c3d4e5f6",
+  "layout_hash": "998877665544",
+  "session_id": 1,
+  "is_active_console": true,
+  "exec_ms": 1
+}
+```
+
+```json
+{
+  "ok": false,
+  "action": "click",
+  "locked": false,
+  "error_code": "inactive_session",
+  "error": "Agent session is not the active console",
+  "session_id": 1,
+  "is_active_console": false,
+  "exec_ms": 0
+}
+```
+
+---
+
+## 4. Error Codes & Guarantees
 
 - `Unauthorized`: missing or mismatched token (CLI auto-refreshes token once from remote host).
 - `Screen is locked (LogonUI active)`: mutating/capture actions are refused when `LogonUI.exe` is active so agents never click blindly.
+- `stale_layout`: `expected_layout_hash` did not match the current monitor/DPI `layout_hash` — no input injected.
+- `inactive_session`: `require_active_console` was `true` while the agent session was not the active Windows console — no input injected.
 - `Window not found: <query>`: no visible top-level window matched `focus`.
