@@ -373,6 +373,26 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertIs(payload["want_shot"], True)
         self.assertGreaterEqual(timeout, 45)
 
+    def test_wait_for_shot_active_window_does_not_clobber_active_window_query(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True, "matched": True})[1]):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_wait_for", {
+                "active_window": "Chrome",
+                "want_shot": True,
+                "shot_active_window": True,
+            })
+            ok2, _ = self.mcp.dispatch_tool("win_gui_wait_for", {
+                "window_title": "Save As",
+                "want_shot": True,
+                "shot_active_window": True,
+            })
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(sent[0]["active_window"], "Chrome")
+        self.assertIs(sent[0]["shot_active_window"], True)
+        self.assertNotIn("active_window", sent[1])
+        self.assertIs(sent[1]["shot_active_window"], True)
+
     def test_wait_for_timeout_error_returns_is_error_true(self):
         cli = self.mcp._get_cli_module()
         with mock.patch.object(cli, "send_request", return_value={"ok": False, "error_code": "wait_timeout", "matched": False, "elapsed_ms": 500}):

@@ -571,7 +571,7 @@ def _apply_post_shot_args(payload: dict, a: dict) -> dict:
     payload["quality"] = _as_int(a, "shot_quality", default=82)
     payload["max_width"] = _as_int(a, "shot_max_width", default=1280)
     if _as_bool(a, "shot_active_window", default=False):
-        payload["active_window"] = True
+        payload["shot_active_window"] = True
     if _as_bool(a, "shot_annotate", default=False):
         payload["annotate"] = True
     return payload

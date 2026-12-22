@@ -699,6 +699,11 @@ class PersistentClient:
             assert self._proc_reader is not None
             return self._proc_reader.readline(timeout=float(timeout), max_bytes=max_bytes)
 
+    @staticmethod
+    def _first_line(raw: bytes) -> str:
+        lines = raw.decode("utf-8", errors="replace").strip().splitlines()
+        return lines[0] if lines else ""
+
     def _collect_ssh_stderr(self) -> str:
         proc = self._proc
         if proc is None or proc.stderr is None:
@@ -706,7 +711,17 @@ class PersistentClient:
         try:
             proc.wait(timeout=0.3)
         except Exception:
-            pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+        if proc.poll() is None:
+            return ""
         try:
             data = proc.stderr.read()
             if data:
@@ -757,8 +772,15 @@ class PersistentClient:
                 raise ConnectionRefusedError(err_detail)
             raise EOFError("Empty response during auth_challenge")
 
-        line = raw_chal.decode("utf-8", errors="replace").strip().splitlines()[0]
-        chal_resp = json.loads(line)
+        line = self._first_line(raw_chal)
+        if not line:
+            self._close_unlocked()
+            raise EOFError("Empty response during auth_challenge")
+        try:
+            chal_resp = json.loads(line)
+        except Exception:
+            self._close_unlocked()
+            raise
 
         if chal_resp.get("ok") and chal_resp.get("proof") and chal_resp.get("server_nonce"):
             expected_srv = _hmac_hex(token, "wsg-srv:" + nonce)
@@ -769,11 +791,21 @@ class PersistentClient:
                 )
             cli_proof = _hmac_hex(token, "wsg-cli:" + str(chal_resp["server_nonce"]))
             auth_req = (json.dumps({"action": "auth", "proof": cli_proof, "keep_alive": True}) + "\n").encode("utf-8")
-            self._write_raw(auth_req)
-            raw_auth = self._read_line(timeout=min(10.0, float(timeout)))
-            if not raw_auth:
+            try:
+                self._write_raw(auth_req)
+                raw_auth = self._read_line(timeout=min(10.0, float(timeout)))
+            except Exception:
+                self._close_unlocked()
+                raise
+            auth_line = self._first_line(raw_auth) if raw_auth else ""
+            if not auth_line:
+                self._close_unlocked()
                 raise EOFError("Empty response during auth")
-            auth_resp = json.loads(raw_auth.decode("utf-8", errors="replace").strip().splitlines()[0])
+            try:
+                auth_resp = json.loads(auth_line)
+            except Exception:
+                self._close_unlocked()
+                raise
             if not auth_resp.get("ok"):
                 self._close_unlocked()
                 raise UnauthorizedError(auth_resp.get("error") or "Unauthorized")
@@ -865,9 +897,10 @@ class PersistentClient:
                 if cfg.get("local"):
                     return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
                 raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
-                if not raw_line:
+                line_v1 = self._first_line(raw_line) if raw_line else ""
+                if not line_v1:
                     raise ConnectionRefusedError(err or f"No response (rc={rc})")
-                return json.loads(raw_line.decode("utf-8", errors="replace").strip().splitlines()[0])
+                return json.loads(line_v1)
 
             reused = False
             if self._authed and (self._sock is not None or (self._proc is not None and self._proc.poll() is None)):
@@ -881,9 +914,10 @@ class PersistentClient:
                     if cfg.get("local"):
                         return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
                     raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
-                    if not raw_line:
+                    line_v1 = self._first_line(raw_line) if raw_line else ""
+                    if not line_v1:
                         raise ConnectionRefusedError(err or f"No response (rc={rc})")
-                    return json.loads(raw_line.decode("utf-8", errors="replace").strip().splitlines()[0])
+                    return json.loads(line_v1)
 
             req = dict(payload)
             req["keep_alive"] = True
@@ -899,27 +933,34 @@ class PersistentClient:
                     self._close_unlocked()
                     raise
                 # Connection was idle-closed by listener -> reconnect cleanly once
-                self._open_transport(cfg, timeout)
-                self._authenticate(cfg, token, timeout)
-                if self._legacy_v1:
-                    req_v1 = dict(payload)
-                    req_v1["token"] = token
-                    if cfg.get("local"):
-                        return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
-                    raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
-                    if not raw_line:
-                        raise ConnectionRefusedError(err or f"No response (rc={rc})")
-                    return json.loads(raw_line.decode("utf-8", errors="replace").strip().splitlines()[0])
-                self._write_raw(raw_req)
-                raw_resp = self._read_line(timeout=float(timeout))
-                if not raw_resp:
+                try:
+                    self._open_transport(cfg, timeout)
+                    self._authenticate(cfg, token, timeout)
+                    if self._legacy_v1:
+                        req_v1 = dict(payload)
+                        req_v1["token"] = token
+                        if cfg.get("local"):
+                            return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
+                        raw_line, err, rc = self.send_ssh_oneshot_v1(cfg, req_v1, timeout)
+                        line_v1 = self._first_line(raw_line) if raw_line else ""
+                        if not line_v1:
+                            raise ConnectionRefusedError(err or f"No response (rc={rc})")
+                        return json.loads(line_v1)
+                    self._write_raw(raw_req)
+                    raw_resp = self._read_line(timeout=float(timeout))
+                    if not raw_resp:
+                        raise EOFError("Empty response after reconnect")
+                except Exception:
                     self._close_unlocked()
-                    raise EOFError("Empty response after reconnect")
+                    raise
             except Exception:
                 self._close_unlocked()
                 raise
 
-            line = raw_resp.decode("utf-8", errors="replace").strip().splitlines()[0]
+            line = self._first_line(raw_resp)
+            if not line:
+                self._close_unlocked()
+                raise EOFError("Empty response from listener")
             try:
                 resp = json.loads(line)
             except json.JSONDecodeError:
@@ -1617,7 +1658,7 @@ def execute_click_uia(
         if max_width:
             payload["max_width"] = int(max_width)
         if shot_active_window:
-            payload["active_window"] = True
+            payload["shot_active_window"] = True
         if shot_annotate:
             payload["annotate"] = True
     apply_guard_fields(payload, expected_layout_hash, require_active_console)

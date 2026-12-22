@@ -1180,11 +1180,12 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         # =====================================================================
         dt_s1, ok_s1, s1_meta, s1_img, _ = mcp.call_tool("win_gui_shot", {"max_width": 1280, "quality": 82})
         s1_raw = base64.b64decode(s1_img["data"]) if s1_img else b""
+        s1_orig_w = (s1_meta.get("shot_rect") or [0, 0, 0, 0])[2]
         s1_ok = (
             ok_s1 and s1_img is not None and s1_img.get("mimeType") == "image/jpeg"
             and s1_raw.startswith(b"\xff\xd8\xff")
             and len(s1_meta.get("shot_rect") or []) == 4
-            and (s1_meta.get("shot_size") or [0])[0] == 1280
+            and s1_orig_w > 0 and (s1_meta.get("shot_size") or [0])[0] == min(s1_orig_w, 1280)
             and len(str(s1_meta.get("frame_hash", ""))) == 16
         )
         results["latencies"]["win_gui_shot_full_1280"] = {"wall_ms": dt_s1, "win_exec_ms": s1_meta.get("exec_ms"), "bytes": len(s1_raw)}
@@ -1976,9 +1977,12 @@ def run_ssh_suite(repo_root: Path, config_path: str = "") -> dict:
 
 def _load_ssh_cfg(config_path: str) -> dict:
     p = Path(config_path) if config_path else (Path.home() / ".config" / "win-ssh-gui" / "config.json")
-    if p.is_file():
-        return json.loads(p.read_text(encoding="utf-8-sig"))
-    return {"host": "user@127.0.0.1", "ssh_port": "22", "key": ""}
+    cfg = json.loads(p.read_text(encoding="utf-8-sig")) if p.is_file() else {}
+    return {
+        "host": os.environ.get("WIN_SSH_GUI_HOST") or cfg.get("host") or "user@127.0.0.1",
+        "ssh_port": str(os.environ.get("WIN_SSH_GUI_SSH_PORT") or cfg.get("ssh_port") or "22"),
+        "key": os.environ.get("WIN_SSH_GUI_KEY") or cfg.get("key") or "",
+    }
 
 
 def _ssh_base_args(cfg: dict, for_scp: bool = False, ctrl_path: str = "") -> list:

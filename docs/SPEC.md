@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (63.5 KB C# .exe via csc.exe /warn:4, ~8 MB idle RAM)
+                (63.5 KB C# .exe via csc.exe /warn:4, ~7 MB idle RAM)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Legacy v1.x clients get 1 request -> close; v2.0+ clients opt into `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a strict **32 MB** response cap.

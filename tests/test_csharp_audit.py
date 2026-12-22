@@ -296,6 +296,10 @@ class TestCSharpV20Audit(unittest.TestCase):
         for forbidden in ("/home/anton", "sarychev", "hoh-laptop", "id_ed25519_laptop"):
             self.assertNotIn(forbidden, txt.lower(), f"Personal string {forbidden!r} found in scripts/bench_e2e.py")
 
+    def test_wait_for_active_window_not_confused_with_shot_and_unauthed_error_closes(self):
+        self.assertIn('GetStr(req, "action", "") != "wait_for" && GetBool(req, "active_window")', self.src)
+        self.assertIn("if (!keepAlive || !sessionAuthed) closeAfter = true;", self.src)
+
 
 if __name__ == "__main__":
     unittest.main()

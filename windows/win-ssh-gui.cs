@@ -1305,7 +1305,7 @@ namespace WinSshGui
                     catch (Exception ex)
                     {
                         resp = new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } };
-                        if (!keepAlive) closeAfter = true;
+                        if (!keepAlive || !sessionAuthed) closeAfter = true;
                     }
 
                     WriteJsonResponse(ns, json, resp);
@@ -1655,7 +1655,7 @@ namespace WinSshGui
             bool virtualScreen = GetBool(req, "virtual_screen");
             int maxWidth = GetInt(req, "max_width", 0);
             if (maxWidth == 0) maxWidth = GetInt(req, "shot_max_width", 0);
-            bool activeWindow = GetBool(req, "active_window") || GetBool(req, "shot_active_window");
+            bool activeWindow = GetBool(req, "shot_active_window") || (GetStr(req, "action", "") != "wait_for" && GetBool(req, "active_window"));
             string ifChangedFrom = GetStr(req, "if_changed_from", "").Trim();
             bool annotate = GetBool(req, "annotate") || GetBool(req, "shot_annotate");
 

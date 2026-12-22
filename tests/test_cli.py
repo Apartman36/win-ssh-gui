@@ -389,9 +389,9 @@ class TestCliV20(unittest.TestCase):
         self.assertIn("tokens", cfg_a["token_cache"])
 
     def test_mcp_config_quotes_paths_with_spaces_and_validates_quotes(self):
-        cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, local_dir=r"C:\Users\Anton Sarychev\AppData\Local\wsg")
+        cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, local_dir=r"C:\Users\Jane Doe\AppData\Local\wsg")
         data = self.cli.build_mcp_config_data(cfg)
-        self.assertIn('"C:\\Users\\Anton Sarychev\\AppData\\Local\\wsg"', data["clients"]["claude"]["cli_command"])
+        self.assertIn('"C:\\Users\\Jane Doe\\AppData\\Local\\wsg"', data["clients"]["claude"]["cli_command"])
 
         with self.assertRaises(ValueError):
             self.cli.load_default_config("/nonexistent/config.json", local=True, local_dir='C:\\bad"dir')
@@ -828,6 +828,55 @@ class TestCliV20(unittest.TestCase):
         self.assertEqual(resp["matched"]["role"], "Button")
         self.assertEqual(calls[-1]["x"], 200)
         self.assertEqual(calls[-1]["y"], 300)
+
+    def test_persistent_client_closes_socket_on_reconnect_timeout_and_blank_line(self):
+        tok = "a" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+
+            # Blank-line response must fail cleanly without IndexError and close socket
+            with MockLocalListener(tok, handler=lambda _req: b"   \n") as srv_blank:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv_blank.port, token_file=str(tok_path))
+                resp = self.cli.send_request(cfg, {"action": "ping"})
+                self.assertFalse(resp["ok"])
+                self.assertIsNone(self.cli._PERSISTENT_CLIENT._sock)
+
+            # Reconnect failure must also close socket so next request does not desync
+            call_num = [0]
+
+            def flaky_handler(req):
+                call_num[0] += 1
+                if call_num[0] == 2:
+                    return b"   \n"
+                return {"ok": True, "action": req["action"], "seq": call_num[0]}
+
+            with MockLocalListener(tok, handler=flaky_handler, max_reqs_per_conn=1) as srv_reconn:
+                cfg2 = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv_reconn.port, token_file=str(tok_path))
+                r1 = self.cli.send_request(cfg2, {"action": "ping"})
+                self.assertTrue(r1["ok"])
+                r2 = self.cli.send_request(cfg2, {"action": "status"})
+                self.assertFalse(r2["ok"])
+                self.assertIsNone(self.cli._PERSISTENT_CLIENT._sock)
+                r3 = self.cli.send_request(cfg2, {"action": "ping"})
+                self.assertTrue(r3["ok"])
+                self.assertEqual(r3["seq"], 3)
+
+    def test_collect_ssh_stderr_terminates_live_proc_without_hanging(self):
+        client = self.cli.PersistentClient()
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys, time; sys.stderr.write('ssh-err\\n'); sys.stderr.flush(); time.sleep(30)"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            client._proc = proc
+            err = client._collect_ssh_stderr()
+            self.assertIn("ssh-err", err)
+            self.assertIsNotNone(proc.poll())
+        finally:
+            client.close()
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@
 
 | Project | Footprint | Idle RAM | Transport | Telemetry | Verified E2E |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`win-ssh-gui v2.0.1`** | **63.5 KB** C# `.exe` (0 deps) | **~7 MB** | Local TCP (`1.4 ms`) + SSH | **None (0 outbound)** | **41/41** state-oracle + 79 unit |
+| **`win-ssh-gui v2.0.1`** | **63.5 KB** C# `.exe` (0 deps) | **~7 MB** | Local TCP (`1.1–1.4 ms`) + SSH | **None (0 outbound)** | **41/41** state-oracle + 83 unit |
 | `Windows-MCP` | 33K LOC Python + 91 packages | ~200–400 MB | Local stdio/HTTP | PostHog on by default | Unit tests |
 | `DeskDive` | 14.9 MB Rust binary | Low | Local daemon | None | Local benchmarks |
 
@@ -170,7 +170,7 @@ win-ssh-gui click 800 290 --expect-layout a1b2c3d4e5f6 --require-active-console
 win-ssh-gui click-uia "Save" --role Button --timeout-ms 2000
 win-ssh-gui drag 200 300 600 300 --steps 12
 
-# Unicode typing or instant clipboard paste (restores previous text clipboard)
+# Unicode typing or instant clipboard paste (preserves previous multi-format clipboard)
 win-ssh-gui type "Hello, world! Café 🚀" --clear --press-enter
 win-ssh-gui type "Long prompt or Cyrillic/CJK text..." --paste
 win-ssh-gui clipboard get
@@ -197,7 +197,7 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 | `wait-for` (immediate match) | — | **7.5 ms** | new |
 | Binary size (`csc.exe /warn:4`) | `48,640 B` | **`65,024 B` (`63.5 KB`)** | `<64 KB` |
 
-Full 10-target remote reverse-SSH benchmark report: see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Full v2.0.1 state-oracle benchmarks (`--local` vs persistent SSH, 41/41 + 4/4 PASS, GDI +0 leak check, and historical 10-target baseline): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ---
 
@@ -217,7 +217,7 @@ Yes — `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc
 ## Documentation
 - [`docs/SPEC.md`](docs/SPEC.md) — full JSON protocol, CLI & MCP specification
 - [`docs/SECURITY.md`](docs/SECURITY.md) — threat model (Local, VM & SSH), NTFS ACLs, `LogonUI`, and Windows `UIPI` / `UAC` boundaries
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — full 10-target benchmark report
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — v2.0.1 state-oracle (`--local` vs SSH), leak stability & 10-target benchmark report
 
 ## License
 [MIT](LICENSE)
