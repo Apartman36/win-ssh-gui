@@ -377,6 +377,94 @@ class TestRecipesV310(unittest.TestCase):
         self.assertEqual(len(t_names), 15)
         self.assertIn("win_gui_recipe", t_names)
 
+    def test_exact_placeholder_preserves_native_types_and_hardening_guards(self):
+        # 1. Exact whole-string placeholder preserves int/bool/float; embedded placeholder stays str
+        ok_s, _ = self._call({
+            "mode": "save",
+            "name": "typed_click",
+            "steps": [
+                {"action": "click", "x": "{x}", "y": "{y}", "double": "{dbl}"},
+                {"action": "type", "text": "val={x}:{dbl}", "uia_index": "{idx}"},
+                {"action": "type", "text": "{x}\n"},
+            ],
+            "params": {"x": 100, "y": None, "dbl": False, "idx": 0},
+        })
+        self.assertTrue(ok_s)
+        ok_d, m_d = self._call({
+            "mode": "run",
+            "name": "typed_click",
+            "params": {"x": 420, "y": 310, "dbl": True, "idx": 3},
+            "dry_run": True,
+        })
+        self.assertTrue(ok_d, m_d)
+        s0, s1, s2 = m_d["batch"]["steps"]
+        self.assertIs(type(s0["x"]), int)
+        self.assertEqual(s0["x"], 420)
+        self.assertIs(type(s0["y"]), int)
+        self.assertEqual(s0["y"], 310)
+        self.assertIs(s0["double"], True)
+        self.assertEqual(s1["text"], "val=420:true")
+        self.assertIs(type(s1["uia_index"]), int)
+        self.assertEqual(s1["uia_index"], 3)
+        # Trailing newline must NOT match exact placeholder (no silent newline stripping)
+        self.assertEqual(s2["text"], "420\n")
+
+        # 2. --disable-tools win_gui_click blocks recipe type with parameterized uia_index
+        self.mcp.configure_runtime(recipes=True, recipes_dir=str(self.recipes_dir), disable_tools="win_gui_click", read_only=False)
+        ok_blk, m_blk = self._call({
+            "mode": "run",
+            "name": "typed_click",
+            "params": {"x": 10, "y": 20, "idx": 2},
+            "dry_run": True,
+        })
+        self.assertFalse(ok_blk)
+        self.assertEqual(m_blk["error_code"], "tool_disabled")
+
+        # --disable-tools win_gui_shot blocks recipe run with want_shot=True
+        self.mcp.configure_runtime(recipes=True, recipes_dir=str(self.recipes_dir), disable_tools="win_gui_shot", read_only=False)
+        self._call({"mode": "save", "name": "ro_only", "steps": [{"action": "status"}]})
+        ok_ws, m_ws = self._call({"mode": "run", "name": "ro_only", "want_shot": True, "dry_run": True})
+        self.assertFalse(ok_ws)
+        self.assertEqual(m_ws["error_code"], "tool_disabled")
+
+        self.mcp.configure_runtime(recipes=True, recipes_dir=str(self.recipes_dir), disable_tools=set(), read_only=False)
+
+        # 3. Windows reserved device names rejected
+        for reserved in ("CON", "nul", "PRN", "AUX", "COM1", "lpt9", "CON.backup"):
+            with self.subTest(reserved=reserved):
+                ok_r, m_r = self._call({"mode": "save", "name": reserved, "steps": [{"action": "ping"}]})
+                self.assertFalse(ok_r)
+                self.assertEqual(m_r["error_code"], "invalid_recipe_name")
+
+        # 4. Non-finite float params rejected (NaN / Inf)
+        for bad_num in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad_num=bad_num):
+                ok_f, m_f = self._call({
+                    "mode": "save",
+                    "name": "nan_test",
+                    "steps": [{"action": "ping"}],
+                    "params": {"v": bad_num},
+                })
+                self.assertFalse(ok_f)
+                self.assertEqual(m_f["error_code"], "invalid_argument")
+
+        # 5. Memory amplification DoS capped by MAX_COMPILED_RECIPE_BYTES
+        ok_amp_s, _ = self._call({
+            "mode": "save",
+            "name": "amp_test",
+            "steps": [{"action": "type", "text": "{p}" * 40} for _ in range(30)],
+            "params": {"p": None},
+        })
+        self.assertTrue(ok_amp_s)
+        ok_amp_r, m_amp_r = self._call({
+            "mode": "run",
+            "name": "amp_test",
+            "params": {"p": "A" * 2000},
+            "dry_run": True,
+        })
+        self.assertFalse(ok_amp_r)
+        self.assertEqual(m_amp_r["error_code"], "recipe_too_large")
+
 
 if __name__ == "__main__":
     unittest.main()
