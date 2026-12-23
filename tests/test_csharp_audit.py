@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v2.6.0 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v3.0.0 features, packaging & C# 5 compatibility."""
 import py_compile
 import re
 import unittest
@@ -29,18 +29,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "2.6.0"', pyproject)
-        self.assertIn('__version__ = "2.6.0"', pkg_init)
-        self.assertIn('VERSION = "2.6.0"', cli_src)
-        self.assertIn('VERSION = "2.6.0"', mcp_src)
-        self.assertIn('private const string VERSION = "2.6.0";', self.src)
+        self.assertIn('version = "3.0.0"', pyproject)
+        self.assertIn('__version__ = "3.0.0"', pkg_init)
+        self.assertIn('VERSION = "3.0.0"', cli_src)
+        self.assertIn('VERSION = "3.0.0"', mcp_src)
+        self.assertIn('private const string VERSION = "3.0.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "2.6.0";',
+            'private const string VERSION = "3.0.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -57,8 +57,6 @@ class TestCSharpV20Audit(unittest.TestCase):
             "DWMWA_CLOAKED",
             "QueryFullProcessImageName",
             "EnumerateTopLevelWindows",
-            "CacheRequest",
-            "TreeScope.Element | TreeScope.Children",
             "IUIAutomation2",
             "ClsidCUIAutomation8",
             "put_ConnectionTimeout",
@@ -80,9 +78,6 @@ class TestCSharpV20Audit(unittest.TestCase):
             "SetThreadExecutionState",
             "0x01000u",
             "0x0020u",
-            "RuntimeIdProperty",
-            "IsPasswordProperty",
-            "ValuePattern.ValueProperty",
             "MapVirtualKey",
             "GetClipboardSequenceNumber",
             "ClipboardSnapshot",
@@ -119,6 +114,9 @@ class TestCSharpV20Audit(unittest.TestCase):
             "SetWindowPos failed",
             "shutdown is not allowed inside batch",
             "client.NoDelay = true",
+            "GetCursorPos",
+            "CheckCursorNotInterrupted",
+            '"user_interrupted"',
         ]
         for tok in required_tokens:
             with self.subTest(token=tok):
@@ -295,13 +293,8 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("if (!released)", body)
 
     def test_uia_walk_redacts_password_and_guards_cycles(self):
-        m_managed = re.search(r'private static void RunUiaWalkManaged\([^)]+\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
-        self.assertIsNotNone(m_managed)
-        body_m = m_managed.group(1)
-        self.assertIn("if (!cur.IsPassword)", body_m)
-        self.assertIn("seenIds.Add(ridKey)", body_m)
-        self.assertIn("job.CancelFlag", body_m)
-        self.assertIn("LeafTypes.Contains(ct)", body_m)
+        self.assertNotIn("RunUiaWalkManaged", self.src, "Legacy WPF UIA fallback must be removed in v3.0.0")
+        self.assertNotIn("System.Windows.Automation", self.src, "WPF UIAutomationClient dependency must be removed in v3.0.0")
 
         m_com = re.search(r'private static bool TryRunUiaWalkCom\([^)]+\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
         self.assertIsNotNone(m_com)
@@ -387,7 +380,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn('args[i] == "--allow-v1"', self.src)
         self.assertIn('args[i] == "--require-v2"', self.src)
         self.assertIn("else if (!sessionAuthed && !_allowV1)", self.src)
-        self.assertIn('Fail(resp, "unauthorized",', self.src)
+        self.assertIn('MakeFail("unauthorized",', self.src)
 
     def test_v250_expect_process_ambiguous_close_and_clipboard_private(self):
         for tok in (
@@ -452,7 +445,8 @@ class TestCSharpV20Audit(unittest.TestCase):
             "MAX_BATCH_WAIT_TOTAL_MS = 60000",
             'action != "batch"',
             "Monitor.Exit(_inputLock); batchLockHeld = false;",
-            "finally { if (batchLockHeld) Monitor.Exit(_inputLock); }",
+            "Win32.HasExpCur = false;",
+            "if (batchLockHeld) Monitor.Exit(_inputLock);",
             "AttachPostAction(req, resp, batchDepth);",
         ):
             with self.subTest(token=tok):
@@ -481,12 +475,37 @@ class TestCSharpV20Audit(unittest.TestCase):
             "30006, 30007",
             '"accelerator_key"',
             '"access_key"',
-            "AutomationElement.AcceleratorKeyProperty",
-            "AutomationElement.AccessKeyProperty",
             "Thread.Sleep(5);",
         ):
             with self.subTest(token=tok):
                 self.assertIn(tok, self.src)
+
+    def test_v300_zero_wpf_refs_user_kill_switch_and_security_workflows(self):
+        for rel in ("cli/win-ssh-gui", ".github/workflows/ci.yml", "scripts/bench_e2e.py"):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            for wpf_dll in ("UIAutomationClient.dll", "UIAutomationTypes.dll", "WindowsBase.dll"):
+                self.assertNotIn(wpf_dll, txt, f"{wpf_dll} must be removed from {rel}")
+
+        for tok in (
+            "USER_INTERRUPT_PX = 40",
+            "GetCursorPos",
+            "RecordExpectedCursor",
+            "CheckCursorNotInterrupted",
+            "HasExpCur",
+            '"user_interrupted"',
+            '"delta_px"',
+            '"threshold_px"',
+        ):
+            with self.subTest(kill_switch=tok):
+                self.assertIn(tok, self.src)
+
+        self.assertTrue((REPO_ROOT / "SKILL.md").is_file(), "Root SKILL.md must exist")
+        codeql = (REPO_ROOT / ".github" / "workflows" / "codeql.yml").read_text(encoding="utf-8")
+        self.assertIn("security-events: write", codeql)
+        self.assertIn("github/codeql-action", codeql)
+        scorecard = (REPO_ROOT / ".github" / "workflows" / "scorecard.yml").read_text(encoding="utf-8")
+        self.assertIn("ossf/scorecard-action", scorecard)
+        self.assertIn("security-events: write", scorecard)
 
 
 if __name__ == "__main__":

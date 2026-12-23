@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v2.6.0 — Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v3.0.0 — Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -29,12 +29,14 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "2.6.0"
+VERSION = "3.0.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 SAFE_RELDIR_RE = re.compile(r"^[A-Za-z0-9._/\\-]+$")
 _FALLBACK_SOCK_DIR = None
+_AUTO_INIT_LOCK = threading.Lock()
+_AUTO_INIT_DONE = set()
 
 
 class UntrustedListenerError(RuntimeError):
@@ -235,8 +237,11 @@ def load_config(args) -> dict:
     else:
         is_local = False
 
+    cli_auto_init = getattr(args, "auto_init", None)
     auto_init_env = os.environ.get("WIN_SSH_GUI_AUTO_INIT", "")
-    if auto_init_env != "":
+    if cli_auto_init is not None:
+        auto_init = bool(cli_auto_init)
+    elif auto_init_env != "":
         auto_init = _parse_bool(auto_init_env)
     else:
         auto_init = _parse_bool(file_cfg.get("auto_init"), False)
@@ -287,6 +292,7 @@ def load_default_config(config_path: str = "", **overrides) -> dict:
     ns = argparse.Namespace(
         config=config_path,
         local=overrides.get("local", None),
+        auto_init=overrides.get("auto_init", None),
         allow_v1_fallback=overrides.get("allow_v1_fallback", None),
         local_dir=overrides.get("local_dir", ""),
         token_file=overrides.get("token_file", ""),
@@ -1148,6 +1154,15 @@ def _send_local_tcp_raw(port: int, raw_req: bytes, timeout: float) -> bytes:
         return bytes(buf)
 
 
+def _try_auto_init_local_once(cfg: dict) -> int:
+    key = (str(cfg.get("local_dir", "")), int(cfg["gui_port"]), str(cfg.get("token_file", "")))
+    with _AUTO_INIT_LOCK:
+        if key in _AUTO_INIT_DONE:
+            return 1
+        _AUTO_INIT_DONE.add(key)
+        return cmd_init_local(cfg, "", no_task=True, quiet=True)
+
+
 def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20) -> dict:
     if "req_id" not in payload:
         payload = dict(payload)
@@ -1164,7 +1179,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                     return {"ok": False, "error": str(exc)}
                 return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
             if cfg.get("auto_init"):
-                rc = cmd_init_local(cfg, "", no_task=True, quiet=True)
+                rc = _try_auto_init_local_once(cfg)
                 if rc != 0:
                     return {"ok": False, "error": "Auto-init failed for local listener"}
                 return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
@@ -1206,7 +1221,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
             exe = local_exe_path(cfg)
             if not exe.is_file():
                 if cfg.get("auto_init"):
-                    rc = cmd_init_local(cfg, "", no_task=True, quiet=True)
+                    rc = _try_auto_init_local_once(cfg)
                     if rc != 0:
                         return {"ok": False, "error": "Auto-init failed for local listener"}
                     return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
@@ -1323,13 +1338,13 @@ def _resolve_cs_source(cs_source: str) -> Path:
     return found
 
 
-def find_local_csc() -> tuple:
+def find_local_csc():
     windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
     for arch in ("Framework64", "Framework"):
         csc = windir / "Microsoft.NET" / arch / "v4.0.30319" / "csc.exe"
         if csc.is_file():
-            return csc, csc.parent / "WPF"
-    return None, None
+            return csc
+    return None
 
 
 def _send_local_v2_shutdown(port: int, token: str, timeout: float = 2.0) -> bool:
@@ -1438,7 +1453,7 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
 
-    csc, wpf = find_local_csc()
+    csc = find_local_csc()
     if csc is None:
         if not quiet:
             print(json.dumps({"ok": False, "error": "csc.exe (.NET Framework 4.x) not found under %WINDIR%\\Microsoft.NET"}, ensure_ascii=False))
@@ -1471,9 +1486,6 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         "/r:System.Windows.Forms.dll",
         "/r:System.Drawing.dll",
         "/r:System.Web.Extensions.dll",
-        f"/r:{wpf / 'UIAutomationClient.dll'}",
-        f"/r:{wpf / 'UIAutomationTypes.dll'}",
-        f"/r:{wpf / 'WindowsBase.dll'}",
         str(src),
     ]
     res = subprocess.run(cmd, capture_output=True, timeout=35, creationflags=_win_creationflags())
@@ -1588,10 +1600,8 @@ $tok = Join-Path $base '{tok_name}'
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
-$wpf = Join-Path (Split-Path $csc) 'WPF'
 & $csc /nologo /warn:4 /optimize /target:winexe "/out:$exeNew" `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
-  "/r:$wpf\\UIAutomationClient.dll" "/r:$wpf\\UIAutomationTypes.dll" "/r:$wpf\\WindowsBase.dll" `
   $cs
 if ($LASTEXITCODE -ne 0) {{ Remove-Item $exeNew -Force -ErrorAction SilentlyContinue; Remove-Item $cs -Force -ErrorAction SilentlyContinue; throw "csc.exe failed with exit code $LASTEXITCODE" }}
 Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -1655,11 +1665,10 @@ def cmd_doctor(cfg: dict) -> int:
             if ssh_fb.is_file() or _is_reparse_or_symlink(ssh_fb):
                 tok = ssh_fb
                 token_fallback = True
-        csc, wpf = find_local_csc() if _is_windows() else (None, None)
+        csc = find_local_csc() if _is_windows() else None
         report["csc_found"] = csc is not None
         if csc is not None:
             report["csc_path"] = str(csc)
-            report["wpf_found"] = bool(wpf and (wpf / "UIAutomationClient.dll").is_file())
         report["local_dir"] = cfg["local_dir"]
         report["exe_path"] = str(exe)
         report["exe_exists"] = exe.is_file()
@@ -1699,10 +1708,10 @@ def _quote_cli_arg(arg: str, is_local: bool) -> str:
 
 def build_mcp_config_data(cfg: dict) -> dict:
     is_local = bool(cfg.get("local"))
-    uvx_args = ["--from", "git+https://github.com/Apartman36/win-ssh-gui", "win-ssh-gui-mcp"]
+    uvx_args = ["--from", "win-ssh-gui", "win-ssh-gui-mcp"]
     extra_flags = []
     if is_local:
-        extra_flags.append("--local")
+        extra_flags += ["--local", "--auto-init"]
     if int(cfg["gui_port"]) != 18799:
         extra_flags += ["--gui-port", str(cfg["gui_port"])]
     if is_local and cfg.get("local_dir") and cfg["local_dir"] != default_local_dir():

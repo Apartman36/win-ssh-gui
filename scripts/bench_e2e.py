@@ -26,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -379,7 +380,7 @@ namespace WinSshGuiE2EOracle
             _pulseTimer = new Timer { Interval = 450 };
             _pulseTimer.Tick += OnPulseTimerTick;
 
-            _pollTimer = new Timer { Interval = 100 };
+            _pollTimer = new Timer { Interval = 40 };
             _pollTimer.Tick += OnPollTick;
 
             Shown += OnFormShown;
@@ -488,7 +489,30 @@ namespace WinSshGuiE2EOracle
             WriteState();
         }
 
-        private void OnPollTick(object sender, EventArgs e) { WriteState(); }
+        private void OnPollTick(object sender, EventArgs e)
+        {
+            if (!string.IsNullOrEmpty(_stateFile))
+            {
+                try
+                {
+                    string nudgePath = Path.Combine(Path.GetDirectoryName(_stateFile), "nudge_cursor.txt");
+                    if (File.Exists(nudgePath))
+                    {
+                        string raw = File.ReadAllText(nudgePath, _utf8).Trim();
+                        try { File.Delete(nudgePath); } catch (Exception) { }
+                        string[] parts = raw.Split(',');
+                        int dx, dy;
+                        if (parts.Length == 2 && int.TryParse(parts[0].Trim(), out dx) && int.TryParse(parts[1].Trim(), out dy))
+                        {
+                            Point cur = Cursor.Position;
+                            Cursor.Position = new Point(cur.X + dx, cur.Y + dy);
+                        }
+                    }
+                }
+                catch (Exception) { }
+            }
+            WriteState();
+        }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
@@ -720,12 +744,12 @@ def summarize_latencies(values: list) -> dict:
     }
 
 
-def _find_csc() -> tuple:
+def _find_csc() -> Path:
     windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
     for arch in ("Framework64", "Framework"):
         csc = windir / "Microsoft.NET" / arch / "v4.0.30319" / "csc.exe"
         if csc.is_file():
-            return csc, csc.parent / "WPF"
+            return csc
     raise RuntimeError("csc.exe (.NET Framework 4.x) not found")
 
 
@@ -1130,17 +1154,14 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
     }
 
     try:
-        # 1. Compile C# listener with /warn:4 /warnaserror
-        csc, wpf = _find_csc()
+        # 1. Compile C# listener with /warn:4 /warnaserror (zero WPF refs, < 88 KB)
+        csc = _find_csc()
         t0 = time.perf_counter()
         c1 = subprocess.run(
             [
                 str(csc), "/nologo", "/warn:4", "/warnaserror", "/optimize", "/target:winexe",
                 f"/out:{listener_exe}",
                 "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll",
-                f"/r:{wpf / 'UIAutomationClient.dll'}",
-                f"/r:{wpf / 'UIAutomationTypes.dll'}",
-                f"/r:{wpf / 'WindowsBase.dll'}",
                 str(cs_path),
             ],
             capture_output=True, text=True, timeout=40,
@@ -1156,10 +1177,10 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         }
         rec.record(
             "build_listener", "build",
-            c1.returncode == 0 and c1_out == "" and 0 < exe_bytes <= 102400,
+            c1.returncode == 0 and c1_out == "" and 0 < exe_bytes <= 88000,
             build_ms,
             {"exe_bytes": exe_bytes, "output": c1_out},
-            "" if (c1.returncode == 0 and c1_out == "" and exe_bytes <= 102400) else f"rc={c1.returncode} bytes={exe_bytes} out={c1_out}",
+            "" if (c1.returncode == 0 and c1_out == "" and exe_bytes <= 88000) else f"rc={c1.returncode} bytes={exe_bytes} out={c1_out}",
         )
         if c1.returncode != 0:
             raise RuntimeError(f"Listener build failed: {c1_out}")
@@ -2445,6 +2466,101 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             "v26_uia_accelerator_key_and_access_key", "win_gui_uia", ak_ok, dt_ak,
             {"btn_access_key": btn_access, "open_accelerator_key": open_accel, "open_access_key": open_access, "inp_omits_empty": inp_omits_empty},
             "" if ak_ok else f"btn={el_btn_ak} open_accel={open_accel!r} open_access={open_access!r} inp={el_inp_ak}",
+        )
+
+        # =====================================================================
+        # v3.0.0 LIVE CHECKS (physical user kill-switch in batch/drag, MCP context diet & --profile core)
+        # =====================================================================
+        nudge_file = tmpdir / "nudge_cursor.txt"
+
+        def _schedule_nudge(delay_s: float, dx: int, dy: int) -> threading.Thread:
+            def _worker():
+                time.sleep(delay_s)
+                nudge_file.write_text(f"{dx},{dy}", encoding="utf-8")
+            th = threading.Thread(target=_worker, daemon=True)
+            th.start()
+            return th
+
+        # V30-1. Physical User Kill-Switch during batch (step 0 clicks, sleep 500ms, user moves mouse +120px -> step 2 aborted!)
+        mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "focus"})
+        st_ks0 = _read_oracle_state(oracle_state_file)
+        clicks_before_ks = int(st_ks0.get("clicks") or 0)
+        t0_ksb = time.perf_counter()
+        th_ksb = _schedule_nudge(0.22, 120, 0)
+        _, ok_ksb, ksb_meta, _, _ = mcp.call_tool("win_gui_batch", {
+            "steps": [
+                {"action": "click", "x": btn_cx, "y": btn_cy, "wait_ms": 40},
+                {"action": "sleep", "ms": 500},
+                {"action": "click", "x": btn_cx, "y": btn_cy, "wait_ms": 40},
+            ],
+        })
+        th_ksb.join(timeout=2.0)
+        dt_ksb = round((time.perf_counter() - t0_ksb) * 1000.0, 2)
+        st_ks1 = _wait_oracle_cond(oracle_state_file, lambda s: int(s.get("clicks") or 0) >= clicks_before_ks + 1, timeout_s=1.0)
+        clicks_delta_ks = int(st_ks1.get("clicks") or 0) - clicks_before_ks
+        ksb_ok = (
+            (not ok_ksb)
+            and ksb_meta.get("error_code") == "user_interrupted"
+            and ksb_meta.get("retryable") is False
+            and int(ksb_meta.get("delta_px") or 0) > 40
+            and ksb_meta.get("failed_step_index") == 2
+            and clicks_delta_ks == 1
+        )
+        rec.record(
+            "v30_user_kill_switch_batch", "security", ksb_ok, dt_ksb,
+            {"error_code": ksb_meta.get("error_code"), "delta_px": ksb_meta.get("delta_px"), "failed_step_index": ksb_meta.get("failed_step_index"), "clicks_delta": clicks_delta_ks},
+            "" if ksb_ok else f"ksb={ksb_meta} clicks_delta={clicks_delta_ks}",
+        )
+
+        # V30-2. Physical User Kill-Switch during drag (user moves mouse +140px Y mid-drag -> aborted & mouse button released!)
+        t0_ksd = time.perf_counter()
+        th_ksd = _schedule_nudge(0.20, 0, 140)
+        _, ok_ksd, ksd_meta, _, _ = mcp.call_tool("win_gui_drag", {
+            "x1": drag_x1, "y1": drag_y, "x2": drag_x2, "y2": drag_y,
+            "steps": 22, "step_ms": 35, "wait_ms": 50,
+        })
+        th_ksd.join(timeout=2.0)
+        dt_ksd = round((time.perf_counter() - t0_ksd) * 1000.0, 2)
+        time.sleep(0.08)
+        st_ksd = _read_oracle_state(oracle_state_file)
+        ksd_ok = (
+            (not ok_ksd)
+            and ksd_meta.get("error_code") == "user_interrupted"
+            and ksd_meta.get("retryable") is False
+            and int(ksd_meta.get("delta_px") or 0) > 40
+            and st_ksd.get("left_mouse_down") is False
+        )
+        rec.record(
+            "v30_user_kill_switch_drag", "security", ksd_ok, dt_ksd,
+            {"error_code": ksd_meta.get("error_code"), "delta_px": ksd_meta.get("delta_px"), "left_mouse_down": st_ksd.get("left_mouse_down")},
+            "" if ksd_ok else f"ksd={ksd_meta} lmb_down={st_ksd.get('left_mouse_down')}",
+        )
+
+        # V30-3. MCP context diet (<= 16,500 chars) and --profile core (7 tools, live call)
+        t0_prof = time.perf_counter()
+        instr_str = str((init_resp.get("result") or {}).get("instructions") or "")
+        full_ctx_chars = len(json.dumps(tools_list, separators=(",", ":"))) + len(instr_str)
+        mcp_core = McpJsonRpcClient(
+            mcp_path,
+            ["--local", "--profile", "core", "--gui-port", str(gui_port), "--token-file", str(token_file)],
+        )
+        try:
+            mcp_core.request("initialize", {"protocolVersion": "2025-11-25", "clientInfo": {"name": "bench_core", "version": "1.0"}})
+            mcp_core.notify("notifications/initialized")
+            _, core_list_resp = mcp_core.request("tools/list")
+            core_tools_list = (core_list_resp.get("result") or {}).get("tools") or []
+            core_names = {t["name"] for t in core_tools_list}
+            core_ctx_chars = len(json.dumps(core_tools_list, separators=(",", ":"))) + len(instr_str)
+            _, ok_core_st, _, _, _ = mcp_core.call_tool("win_gui_status")
+        finally:
+            mcp_core.close()
+        dt_prof = round((time.perf_counter() - t0_prof) * 1000.0, 2)
+        exp_core_names = {"win_gui_status", "win_gui_shot", "win_gui_click", "win_gui_type", "win_gui_key", "win_gui_focus", "win_gui_batch"}
+        prof_ok = (full_ctx_chars <= 16500 and core_names == exp_core_names and core_ctx_chars <= 8800 and ok_core_st)
+        rec.record(
+            "v30_mcp_context_diet_and_profile_core", "mcp_protocol", prof_ok, dt_prof,
+            {"full_ctx_chars": full_ctx_chars, "core_ctx_chars": core_ctx_chars, "core_tool_count": len(core_tools_list), "core_status_ok": ok_core_st},
+            "" if prof_ok else f"full={full_ctx_chars} core={core_ctx_chars} names={sorted(core_names)} st={ok_core_st}",
         )
 
         # =====================================================================

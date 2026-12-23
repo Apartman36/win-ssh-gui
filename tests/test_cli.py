@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v2.6.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors & batch wait_for)."""
+"""Unit tests for cli/win-ssh-gui (v3.0.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors & zero-WPF build)."""
 import base64
 import hashlib
 import hmac
@@ -126,7 +126,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "2.6.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "3.0.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -159,7 +159,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "2.6.0",
+                        "version": "3.0.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -187,15 +187,15 @@ class TestCliV20(unittest.TestCase):
     def tearDown(self):
         self.cli.close_persistent_connection()
 
-    def test_version_is_2_6_0(self):
-        self.assertEqual(self.cli.VERSION, "2.6.0")
+    def test_version_is_3_0_0(self):
+        self.assertEqual(self.cli.VERSION, "3.0.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("2.6.0", p.stdout)
+        self.assertIn("3.0.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -489,7 +489,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "2.6.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "3.0.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -599,26 +599,31 @@ class TestCliV20(unittest.TestCase):
     def test_cmd_init_local_compile_failure_preserves_existing_listener(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             fake_csc = Path(tmpdir) / "csc.exe"
-            fake_wpf = Path(tmpdir) / "WPF"
             fake_csc.write_text("", encoding="utf-8")
-            fake_wpf.mkdir()
             existing_exe = Path(tmpdir) / "win-ssh-gui.exe"
             existing_exe.write_bytes(b"OLD_EXE")
 
             cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18809, local_dir=tmpdir)
             buf = io.StringIO()
+            captured_cmds = []
+
+            def fake_run(cmd, *args, **kwargs):
+                captured_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(args=cmd, returncode=1, stdout=b"", stderr=b"CS1002")
+
             with mock.patch.object(self.cli, "_is_windows", return_value=True):
-                with mock.patch.object(self.cli, "find_local_csc", return_value=(fake_csc, fake_wpf)):
+                with mock.patch.object(self.cli, "find_local_csc", return_value=fake_csc):
                     with mock.patch.object(self.cli, "_try_shutdown_existing_local_listener") as mock_stop:
-                        with mock.patch.object(
-                            self.cli.subprocess, "run",
-                            return_value=subprocess.CompletedProcess(args=["csc"], returncode=1, stdout=b"", stderr=b"CS1002"),
-                        ):
+                        with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
                             with redirect_stdout(buf):
                                 rc = self.cli.cmd_init_local(cfg, "", no_task=True)
             self.assertEqual(rc, 1)
             mock_stop.assert_not_called()
             self.assertEqual(existing_exe.read_bytes(), b"OLD_EXE")
+            self.assertTrue(captured_cmds)
+            joined_cmd = " ".join(captured_cmds[0])
+            for wpf_dll in ("UIAutomationClient.dll", "UIAutomationTypes.dll", "WindowsBase.dll"):
+                self.assertNotIn(wpf_dll, joined_cmd)
 
     def test_doctor_local_reports_ssh_token_fallback(self):
         tok = "d" * 48
@@ -1189,6 +1194,29 @@ class TestCliV20(unittest.TestCase):
         # 10 x 15000ms wait_for steps capped at 60000ms total wait budget (+ 10*500ms + 15s = 80s)
         t_many = self.cli.estimate_batch_timeout([{"action": "wait_for", "window_title": "Run", "timeout_ms": 15000} for _ in range(10)])
         self.assertEqual(t_many, 80)
+
+    def test_v300_no_wpf_refs_pypi_mcp_config_and_auto_init_config(self):
+        cli_src = CLI_PATH.read_text(encoding="utf-8")
+        for wpf_dll in ("UIAutomationClient.dll", "UIAutomationTypes.dll", "WindowsBase.dll"):
+            self.assertNotIn(wpf_dll, cli_src)
+
+        cfg_local = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=18799)
+        data_local = self.cli.build_mcp_config_data(cfg_local)
+        args_local = data_local["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"]
+        self.assertEqual(args_local, ["--from", "win-ssh-gui", "win-ssh-gui-mcp", "--local", "--auto-init"])
+        self.assertNotIn("git+https://", json.dumps(data_local))
+
+        cfg_ssh = self.cli.load_default_config("/nonexistent/config.json", local=False, gui_port=18799)
+        data_ssh = self.cli.build_mcp_config_data(cfg_ssh)
+        args_ssh = data_ssh["clients"]["claude"]["config"]["mcpServers"]["win-ssh-gui"]["args"]
+        self.assertEqual(args_ssh, ["--from", "win-ssh-gui", "win-ssh-gui-mcp"])
+        self.assertNotIn("--auto-init", args_ssh)
+
+        cfg_ai = self.cli.load_default_config("/nonexistent/config.json", local=True, auto_init=True)
+        self.assertTrue(cfg_ai["auto_init"])
+        with mock.patch.dict(os.environ, {"WIN_SSH_GUI_AUTO_INIT": "1"}, clear=False):
+            cfg_ai_env = self.cli.load_default_config("/nonexistent/config.json", local=True)
+            self.assertTrue(cfg_ai_env["auto_init"])
 
 
 if __name__ == "__main__":
