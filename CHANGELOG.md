@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Head-to-Head Windows 11 Benchmarks & Docs (`README.md`, `docs/BENCHMARKS.md`):**
+  - Replaced the preliminary comparison table in `README.md` with reproducible same-hardware Windows 11 (`2560x1440`, `ru-RU` layout, WinForms TCP oracle) head-to-head measurements (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`) and added the full methodology, RSS/Private memory breakdown, telemetry audit, and honest trade-offs section to `docs/BENCHMARKS.md`.
+  - Temporarily removed the `PyPI Downloads` badge from `README.md` while pypistats indexes the newly published package.
+- **Client & Test Hardening (thanks to `@exist-ty` for the catches in #21!):**
+  - **Linear `O(N)` NDJSON line scanning (`cli/win-ssh-gui`):** added a `scanned` cursor (`self._buf.find(b"\n", scanned)` / `self._sock_buf.find(b"\n", scanned)`) in `_PipeStreamReader.readline`, `PersistentClient._read_line`, and `_send_local_v2_shutdown` to eliminate `O(N^2)` rescanning on large multi-chunk PNG screenshots.
+  - **Explicit `--no-local` and `--no-auto-init` override flags (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`):** added `--no-local` and `--no-auto-init` (alongside `--local` and `--auto-init`) across CLI and MCP parsers so callers can explicitly override `WIN_SSH_GUI_LOCAL=1`, `WIN_SSH_GUI_AUTO_INIT=1`, or `config.json` defaults.
+  - **Concurrent `MockLocalListener` in timeout tests (`tests/test_cli.py`):** updated `MockLocalListener._serve` to serve each accepted connection in its own thread with `threading.Lock` protecting `_dedup_cache`, `received`, `raw_messages`, and `accept_count`, ensuring `test_p0_timeout_does_not_retry_mutating_request` truly catches any unintended mutating replay instead of masking it behind a blocked accept loop.
+
 ## 3.1.0 — 2026-12-23
 Official MCP Registry publishing, OpenSSF Best Practices badge, and opt-in safe parameterized recipe layer (`--recipes`) with **zero default token overhead** and **zero C# `.exe` bloat** (**`87,040` bytes / `85.0 KB`**, `0` warnings under `csc.exe /warn:4 /warnaserror /optimize`, **136 unit tests**, **63/63 live Windows 11 local state-oracle checks PASS**):
 

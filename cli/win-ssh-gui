@@ -620,12 +620,14 @@ class _PipeStreamReader:
 
     def readline(self, timeout: float, max_bytes: int) -> bytes:
         deadline = time.monotonic() + float(timeout)
+        scanned = 0
         while True:
-            nl = self._buf.find(b"\n")
+            nl = self._buf.find(b"\n", scanned)
             if nl >= 0:
                 line = bytes(self._buf[:nl + 1])
                 del self._buf[:nl + 1]
                 return line
+            scanned = len(self._buf)
             if self._eof or self._closed.is_set():
                 rest = bytes(self._buf)
                 self._buf.clear()
@@ -800,12 +802,14 @@ class PersistentClient:
         if self._mode == "local":
             assert self._sock is not None
             deadline = time.monotonic() + float(timeout)
+            scanned = 0
             while True:
-                nl = self._sock_buf.find(b"\n")
+                nl = self._sock_buf.find(b"\n", scanned)
                 if nl >= 0:
                     line = bytes(self._sock_buf[:nl + 1])
                     del self._sock_buf[:nl + 1]
                     return line
+                scanned = len(self._sock_buf)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(f"Request timed out after {timeout:.0f}s")
@@ -1360,12 +1364,14 @@ def _send_local_v2_shutdown(port: int, token: str, timeout: float = 2.0) -> bool
 
             def _exchange(obj: dict) -> dict:
                 sock.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                scanned = 0
                 while True:
-                    nl = buf.find(b"\n")
+                    nl = buf.find(b"\n", scanned)
                     if nl >= 0:
                         line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
                         del buf[:nl + 1]
                         return json.loads(line) if line else {}
+                    scanned = len(buf)
                     chunk = sock.recv(8192)
                     if not chunk:
                         return {}
@@ -2014,7 +2020,10 @@ def execute_click_uia(
 def _build_shared_conn_parser() -> argparse.ArgumentParser:
     """Allow common connection/local flags to appear either before or after a subcommand."""
     shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument("--local", action="store_true", default=argparse.SUPPRESS, help="Direct loopback TCP mode on Windows (zero SSH)")
+    shared.add_argument("--local", dest="local", action="store_true", default=argparse.SUPPRESS, help="Direct loopback TCP mode on Windows (zero SSH)")
+    shared.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
+    shared.add_argument("--auto-init", dest="auto_init", action="store_true", default=argparse.SUPPRESS, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
+    shared.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
     shared.add_argument("--config", default=argparse.SUPPRESS, help="Path to JSON config")
     shared.add_argument("--gui-port", type=int, default=argparse.SUPPRESS, help="Loopback listener port (default 18799)")
     shared.add_argument("--local-dir", default=argparse.SUPPRESS, help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
@@ -2026,7 +2035,10 @@ def _build_shared_conn_parser() -> argparse.ArgumentParser:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="win-ssh-gui", description="Lightweight native Windows GUI automation (local or over SSH)")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
-    parser.add_argument("--local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH; or set WIN_SSH_GUI_LOCAL=1)")
+    parser.add_argument("--local", dest="local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH; or set WIN_SSH_GUI_LOCAL=1)")
+    parser.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
+    parser.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call (or set WIN_SSH_GUI_AUTO_INIT=1)")
+    parser.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
     parser.add_argument("--local-dir", default="", help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     parser.add_argument("--token-file", default="", help="Explicit local token file path in --local mode")
     parser.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (or set WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)")
