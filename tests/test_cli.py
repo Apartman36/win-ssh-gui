@@ -1218,6 +1218,60 @@ class TestCliV20(unittest.TestCase):
             cfg_ai_env = self.cli.load_default_config("/nonexistent/config.json", local=True)
             self.assertTrue(cfg_ai_env["auto_init"])
 
+    def test_save_embedded_image_error_returns_json_and_rc1(self):
+        with tempfile.TemporaryDirectory() as td:
+            dest = str(Path(td) / "out.jpg")
+            fake_resp = {
+                "ok": True,
+                "action": "shot",
+                "image": {"data_b64": base64.b64encode(b"jpg").decode("ascii"), "format": "jpeg", "bytes": 3},
+            }
+            buf = io.StringIO()
+            with mock.patch.object(self.cli, "send_request", return_value=fake_resp):
+                with mock.patch.object(self.cli, "save_embedded_image", side_effect=RuntimeError("Refusing symlink")):
+                    with redirect_stdout(buf):
+                        rc = self.cli.main(["--local", "shot", "-o", dest])
+            self.assertEqual(rc, 1)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertIn("Refusing symlink", out["error"])
+
+    def test_persistent_client_close_skips_stream_close_if_reader_thread_alive(self):
+        pc = self.cli.PersistentClient()
+        fake_stdout = mock.MagicMock()
+        fake_stderr = mock.MagicMock()
+        fake_proc = mock.MagicMock()
+        fake_proc.stdin = mock.MagicMock()
+        fake_proc.stdout = fake_stdout
+        fake_proc.stderr = fake_stderr
+        alive_reader = mock.MagicMock()
+        alive_reader.is_alive.return_value = True
+        dead_drainer = mock.MagicMock()
+        dead_drainer.is_alive.return_value = False
+
+        pc._mode = "ssh"
+        pc._proc = fake_proc
+        pc._proc_reader = alive_reader
+        pc._stderr_drainer = dead_drainer
+        pc.close()
+
+        fake_stdout.close.assert_not_called()
+        fake_stderr.close.assert_called_once()
+
+    def test_cmd_init_local_refuses_symlink_ancestor_and_exe_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, local_dir=td, gui_port=18825)
+            buf = io.StringIO()
+            with mock.patch.object(self.cli, "_is_windows", return_value=True):
+                with mock.patch.object(self.cli, "find_local_csc", return_value=Path("csc.exe")):
+                    with mock.patch.object(self.cli, "_ensure_path_no_reparse_points", side_effect=RuntimeError("Refusing symlink/junction parent directory")):
+                        with redirect_stdout(buf):
+                            rc = self.cli.cmd_init_local(cfg, "", no_task=True)
+            self.assertEqual(rc, 1)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["ok"])
+            self.assertIn("symlink/junction", out["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

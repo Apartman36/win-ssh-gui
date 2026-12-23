@@ -999,6 +999,114 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertTrue(meta["hint"])
         self.assertEqual(meta["delta_px"], 120)
 
+    def test_disable_tools_enforced_across_post_shot_annotate_uia_text_paste_and_batch_coercions(self):
+        cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("policy-blocked request must not send")):
+            # 1. --disable-tools win_gui_shot blocks want_shot on top-level tools and batch steps
+            self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_shot")
+            for tool_name, tool_args in (
+                ("win_gui_focus", {"query": "notepad", "want_shot": True}),
+                ("win_gui_click", {"x": 10, "y": 20, "want_shot": True}),
+                ("win_gui_click_uia", {"query": "Save", "want_shot": True}),
+                ("win_gui_wait_for", {"window_title": "Save", "want_shot": True}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 1}], "want_shot": True}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 1, "want_shot": True}]}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 1, "want_shot": "true"}]}),
+            ):
+                with self.subTest(case="disable_shot", tool=tool_name, args=tool_args):
+                    ok, blocks = self.mcp.dispatch_tool(tool_name, tool_args)
+                    self.assertFalse(ok)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
+
+            # 2. --disable-tools win_gui_uia blocks annotate, shot_annotate, and wait_for(uia_text)
+            self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_uia")
+            for tool_name, tool_args in (
+                ("win_gui_shot", {"annotate": True}),
+                ("win_gui_wait_for", {"uia_text": "Submit"}),
+                ("win_gui_click", {"x": 10, "y": 20, "want_shot": True, "shot_annotate": True}),
+                ("win_gui_click_uia", {"query": "Save", "want_shot": True, "shot_annotate": True}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 1}], "want_shot": True, "shot_annotate": True}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 1, "want_shot": True, "annotate": True}]}),
+                ("win_gui_batch", {"steps": [{"action": "wait_for", "uia_text": "Done"}]}),
+                ("win_gui_batch", {"steps": [{"action": "wait_for", "uia_text": 0}]}),
+                ("win_gui_batch", {"steps": [{"action": "wait_for", "uia_text": False}]}),
+            ):
+                with self.subTest(case="disable_uia", tool=tool_name, args=tool_args):
+                    ok, blocks = self.mcp.dispatch_tool(tool_name, tool_args)
+                    self.assertFalse(ok)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
+
+            # 3. --disable-tools win_gui_clipboard blocks type(paste=true) top-level and inside batch
+            self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_clipboard")
+            for tool_name, tool_args in (
+                ("win_gui_type", {"text": "secret", "paste": True}),
+                ("win_gui_batch", {"steps": [{"action": "type", "text": "secret", "paste": True}]}),
+                ("win_gui_batch", {"steps": [{"action": "type", "text": "secret", "paste": "true"}]}),
+            ):
+                with self.subTest(case="disable_clipboard", tool=tool_name, args=tool_args):
+                    ok, blocks = self.mcp.dispatch_tool(tool_name, tool_args)
+                    self.assertFalse(ok)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
+
+            # 4. --disable-tools win_gui_click blocks string/float/bool uia_index coercions in batch
+            self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_click")
+            for bad_idx in ("1", " 2 ", 1.0, True, -4294967295, "-4294967295"):
+                with self.subTest(case="disable_click_coercion", uia_index=bad_idx):
+                    ok, blocks = self.mcp.dispatch_tool(
+                        "win_gui_batch",
+                        {"steps": [{"action": "type", "text": "hi", "uia_index": bad_idx}]},
+                    )
+                    self.assertFalse(ok)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
+
+        # Non-paste type without uia_index still works when clipboard & click are disabled
+        sent = []
+        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_clipboard,win_gui_click")
+        with mock.patch.object(cli, "send_request", side_effect=lambda c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok_t, _ = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "type", "text": "ok", "uia_index": 0, "paste": False}]})
+        self.assertTrue(ok_t)
+        self.assertEqual(len(sent), 1)
+
+    def test_wait_for_want_shot_uses_shot_max_width_without_clobbering_frame_change_max_width(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_wait_for", {
+                "frame_change": True,
+                "from_frame_hash": "0123456789abcdef",
+                "want_shot": True,
+                "shot_max_width": 1024,
+            })
+            ok2, _ = self.mcp.dispatch_tool("win_gui_wait_for", {
+                "frame_change": True,
+                "max_width": 640,
+                "want_shot": True,
+                "shot_max_width": 1024,
+            })
+        self.assertTrue(ok1 and ok2)
+        # Native-res wait_for must NOT have max_width clobbered to 1024/1280
+        self.assertNotIn("max_width", sent[0])
+        self.assertEqual(sent[0]["shot_max_width"], 1024)
+        # Explicit frame_change max_width=640 must remain 640 while shot_max_width=1024
+        self.assertEqual(sent[1]["max_width"], 640)
+        self.assertEqual(sent[1]["shot_max_width"], 1024)
+
+    def test_mcp_stdio_rejects_oversized_line_without_crashing(self):
+        big = "{" + (" " * (self.mcp.MAX_MCP_LINE_BYTES + 128)) + "}\n"
+        ping = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}) + "\n"
+        p = subprocess.run(
+            [sys.executable, str(MCP_PATH), "--local"],
+            input=big + ping,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["error"]["code"], -32600)
+        self.assertEqual(lines[1]["id"], 9)
+        self.assertEqual(lines[1]["result"], {})
+
 
 if __name__ == "__main__":
     unittest.main()

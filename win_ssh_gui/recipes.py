@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import re
 import secrets
@@ -14,8 +15,15 @@ from typing import Any
 RECIPE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 PARAM_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}")
+EXACT_PLACEHOLDER_RE = re.compile(r"\A\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\Z")
+_WIN_RESERVED_DEVICE_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
 MAX_RECIPE_STEPS = 50
 MAX_RECIPE_BYTES = 32 * 1024
+MAX_COMPILED_RECIPE_BYTES = 1024 * 1024
 MAX_DESCRIPTION_LEN = 200
 MAX_PROCESS_LEN = 128
 ALLOWED_STEP_ACTIONS = frozenset({
@@ -59,11 +67,14 @@ def _is_reparse_or_symlink(path: Path) -> bool:
 def validate_recipe_name(name: Any) -> str:
     if not isinstance(name, str) or not RECIPE_NAME_RE.match(name):
         raise RecipeError("invalid_recipe_name", "Recipe name must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+    if name.split(".", 1)[0].lower() in _WIN_RESERVED_DEVICE_NAMES:
+        raise RecipeError("invalid_recipe_name", f"Recipe name uses reserved Windows device name: {name!r}")
     return name
 
 
 def _check_dir_no_symlinks(raw_dir: Path) -> None:
-    if _is_reparse_or_symlink(raw_dir):
+    abs_dir = Path(os.path.abspath(str(raw_dir)))
+    if _is_reparse_or_symlink(abs_dir):
         raise RecipeError("symlink_refused", f"Refusing symlink/junction recipes_dir: {raw_dir}")
     stop_roots = set()
     for p in (Path.home(), Path(tempfile.gettempdir())):
@@ -74,7 +85,7 @@ def _check_dir_no_symlinks(raw_dir: Path) -> None:
             pass
     if os.environ.get("LOCALAPPDATA"):
         stop_roots.add(os.path.normcase(os.environ["LOCALAPPDATA"]))
-    cur = raw_dir.parent
+    cur = abs_dir.parent
     for _ in range(16):
         if not cur or cur == cur.parent or os.path.normcase(str(cur)) in stop_roots:
             break
@@ -211,6 +222,8 @@ def _validate_params_dict(params: Any, *, allow_none_values: bool) -> dict:
             raise RecipeError("invalid_argument", f"Recipe parameter '{k}' cannot be null")
         if not isinstance(v, (str, int, float, bool)):
             raise RecipeError("invalid_argument", f"Recipe parameter '{k}' must be string, number, or boolean")
+        if isinstance(v, float) and not math.isfinite(v):
+            raise RecipeError("invalid_argument", f"Recipe parameter '{k}' must be a finite number")
         clean[k] = v
     return clean
 
@@ -272,7 +285,10 @@ def save_recipe(recipes_dir: str | Path, name: Any, steps: Any, *, process: str 
         "name": safe_name, "process": process.strip(), "description": description.strip(),
         "params": _validate_params_dict(params, allow_none_values=True), "steps": clean_steps,
     }
-    encoded = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        encoded = (json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+    except ValueError as exc:
+        raise RecipeError("invalid_argument", f"Recipe contains non-JSON-serializable value: {exc}")
     if len(encoded) > MAX_RECIPE_BYTES:
         raise RecipeError("recipe_too_large", f"Recipe JSON exceeds {MAX_RECIPE_BYTES} byte limit")
     base, resolved = resolve_recipe_path(recipes_dir, safe_name, create_dir=True)
@@ -293,6 +309,13 @@ def delete_recipe(recipes_dir: str | Path, name: Any) -> dict:
 
 def _substitute_value(val: Any, values: dict) -> Any:
     if isinstance(val, str):
+        exact = EXACT_PLACEHOLDER_RE.fullmatch(val)
+        if exact is not None:
+            key = exact.group(1)
+            if key not in values or values[key] is None:
+                raise RecipeError("missing_recipe_param", f"Missing required recipe parameter: {key}")
+            return values[key]
+
         def _repl(m: re.Match) -> str:
             key = m.group(1)
             if key not in values or values[key] is None:
@@ -310,4 +333,11 @@ def _substitute_value(val: Any, values: dict) -> Any:
 def compile_recipe_steps(recipe: dict, provided_params: Any = None) -> list[dict]:
     merged = dict(recipe.get("params") or {})
     merged.update(_validate_params_dict(provided_params, allow_none_values=False))
-    return validate_steps([{k: (v if k == "action" else _substitute_value(v, merged)) for k, v in st.items()} for st in recipe["steps"]])
+    compiled = validate_steps([{k: (v if k == "action" else _substitute_value(v, merged)) for k, v in st.items()} for st in recipe["steps"]])
+    try:
+        encoded = json.dumps(compiled, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except ValueError as exc:
+        raise RecipeError("invalid_argument", f"Compiled recipe contains non-JSON-serializable value: {exc}")
+    if len(encoded) > MAX_COMPILED_RECIPE_BYTES:
+        raise RecipeError("recipe_too_large", f"Compiled recipe exceeds {MAX_COMPILED_RECIPE_BYTES} byte limit")
+    return compiled

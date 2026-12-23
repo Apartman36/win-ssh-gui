@@ -968,17 +968,63 @@ def _apply_window_selector_args(payload: dict, a: dict) -> tuple:
     return bool(proc or title_rx or hwnd > 0), bool(excl)
 
 
+class _ToolDisabledError(Exception):
+    """Raised when a nested/secondary capability is blocked by server policy."""
+
+
+MAX_MCP_LINE_BYTES = 4 * 1024 * 1024
+
+
+def _step_truthy_for_csharp(val) -> bool:
+    """Fail-closed truthiness check matching C# Convert.ToBoolean coercions."""
+    if val is None or val is False:
+        return False
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        return val.strip().lower() not in ("", "0", "0.0", "false")
+    return True
+
+
+def _step_positive_int_for_csharp(val) -> bool:
+    """Fail-closed non-zero int check matching C# unchecked((int)Convert.ToInt64) coercions."""
+    if val is None or val is False:
+        return False
+    if val is True:
+        return True
+    if isinstance(val, (int, float)):
+        return val != 0
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("", "0", "0.0", "false"):
+            return False
+        try:
+            return float(s) != 0
+        except ValueError:
+            return True
+    return True
+
+
 def _apply_post_shot_args(payload: dict, a: dict) -> dict:
     want_shot = _as_bool(a, "want_shot", default=False)
     if not want_shot:
         return payload
+    if not _is_tool_enabled("win_gui_shot"):
+        raise _ToolDisabledError("want_shot blocked because win_gui_shot is disabled by server policy")
+    shot_annotate = _as_bool(a, "shot_annotate", default=False)
+    if shot_annotate and not _is_tool_enabled("win_gui_uia"):
+        raise _ToolDisabledError("shot_annotate blocked because win_gui_uia is disabled by server policy")
     payload["want_shot"] = True
     payload["format"] = "png" if _as_bool(a, "shot_png", default=False) else "jpeg"
     payload["quality"] = _as_int(a, "shot_quality", default=82)
-    payload["max_width"] = _as_int(a, "shot_max_width", default=1280)
+    shot_mw = _as_int(a, "shot_max_width", default=1280)
+    if payload.get("action") == "wait_for":
+        payload["shot_max_width"] = shot_mw
+    else:
+        payload["max_width"] = shot_mw
     if _as_bool(a, "shot_active_window", default=False):
         payload["shot_active_window"] = True
-    if _as_bool(a, "shot_annotate", default=False):
+    if shot_annotate:
         payload["annotate"] = True
     return payload
 
@@ -1091,17 +1137,37 @@ def _validate_batch_steps_policy(steps, *, max_steps: int = 100):
         if act_norm in ("batch", "recipe", "win_gui_recipe"):
             return _error_block("nested_batch", f"Nested '{act_norm}' actions are not allowed inside win_gui_batch")
         if act_norm == "sleep":
-            continue
-        mapped_tool = BATCH_ACTION_TO_TOOL.get(act_norm)
-        if mapped_tool is None:
-            raise ValueError(f"Unknown batch step action at index {idx}: {act!r}")
-        if not _is_tool_enabled(mapped_tool):
+            pass
+        else:
+            mapped_tool = BATCH_ACTION_TO_TOOL.get(act_norm)
+            if mapped_tool is None:
+                raise ValueError(f"Unknown batch step action at index {idx}: {act!r}")
+            if not _is_tool_enabled(mapped_tool):
+                return _error_block(
+                    "tool_disabled",
+                    f"Batch step action '{act_norm}' blocked because tool '{mapped_tool}' is disabled by server policy",
+                )
+        if _step_truthy_for_csharp(st.get("want_shot")) and not _is_tool_enabled("win_gui_shot"):
             return _error_block(
                 "tool_disabled",
-                f"Batch step action '{act_norm}' blocked because tool '{mapped_tool}' is disabled by server policy",
+                f"Batch step '{act_norm}' with want_shot blocked because win_gui_shot is disabled by server policy",
             )
-        step_uia_idx = st.get("uia_index")
-        if act_norm == "type" and not isinstance(step_uia_idx, bool) and isinstance(step_uia_idx, int) and step_uia_idx > 0 and not _is_tool_enabled("win_gui_click"):
+        if (_step_truthy_for_csharp(st.get("annotate")) or _step_truthy_for_csharp(st.get("shot_annotate"))) and not _is_tool_enabled("win_gui_uia"):
+            return _error_block(
+                "tool_disabled",
+                f"Batch step '{act_norm}' with annotate blocked because win_gui_uia is disabled by server policy",
+            )
+        if act_norm == "wait_for" and st.get("uia_text") is not None and str(st.get("uia_text")).strip() and not _is_tool_enabled("win_gui_uia"):
+            return _error_block(
+                "tool_disabled",
+                "Batch step 'wait_for' with uia_text blocked because win_gui_uia is disabled by server policy",
+            )
+        if act_norm == "type" and _step_truthy_for_csharp(st.get("paste")) and not _is_tool_enabled("win_gui_clipboard"):
+            return _error_block(
+                "tool_disabled",
+                "Batch step 'type' with paste blocked because win_gui_clipboard is disabled by server policy",
+            )
+        if act_norm == "type" and _step_positive_int_for_csharp(st.get("uia_index")) and not _is_tool_enabled("win_gui_click"):
             return _error_block(
                 "tool_disabled",
                 "Batch step 'type' with uia_index blocked because win_gui_click is disabled by server policy",
@@ -1216,6 +1282,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if not (win_q or has_win_sel) and has_excl:
                 raise ValueError("exclude_title requires window, process, title_regex, or hwnd")
             if _as_bool(a, "annotate", default=False):
+                if not _is_tool_enabled("win_gui_uia"):
+                    raise _ToolDisabledError("win_gui_shot with annotate blocked because win_gui_uia is disabled by server policy")
                 payload["annotate"] = True
                 payload["annotate_max"] = _as_int(a, "annotate_max", default=60)
             if_changed = _as_str(a, "if_changed_from", default="").strip()
@@ -1252,6 +1320,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if aw:
                 payload["active_window"] = aw
             if ut:
+                if not _is_tool_enabled("win_gui_uia"):
+                    raise _ToolDisabledError("win_gui_wait_for with uia_text blocked because win_gui_uia is disabled by server policy")
                 payload["uia_text"] = ut
                 role_val = _as_str(a, "role", default="").strip()
                 if role_val:
@@ -1320,6 +1390,11 @@ def dispatch_tool(name: str, a: dict) -> tuple:
         elif name == "win_gui_click_uia":
             expected_str, req_active = _extract_guard_args(a)
             want_shot = _as_bool(a, "want_shot", default=False)
+            shot_annotate = _as_bool(a, "shot_annotate", default=False)
+            if want_shot and not _is_tool_enabled("win_gui_shot"):
+                raise _ToolDisabledError("win_gui_click_uia with want_shot blocked because win_gui_shot is disabled by server policy")
+            if want_shot and shot_annotate and not _is_tool_enabled("win_gui_uia"):
+                raise _ToolDisabledError("win_gui_click_uia with shot_annotate blocked because win_gui_uia is disabled by server policy")
             cuia_wait = _as_int(a, "wait_ms", default=350)
             cuia_to = _as_int(a, "timeout_ms", default=2500)
             exp_pid = _as_int(a, "expect_pid", default=0)
@@ -1348,7 +1423,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                     quality=_as_int(a, "shot_quality", default=82),
                     max_width=_as_int(a, "shot_max_width", default=1280) if want_shot else 0,
                     shot_active_window=_as_bool(a, "shot_active_window", default=False),
-                    shot_annotate=_as_bool(a, "shot_annotate", default=False),
+                    shot_annotate=shot_annotate,
                     expected_layout_hash=expected_str,
                     require_active_console=req_active,
                 ),
@@ -1414,6 +1489,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if _as_bool(a, "clear", default=False):
                 payload["clear"] = True
             if paste:
+                if not _is_tool_enabled("win_gui_clipboard"):
+                    raise _ToolDisabledError("win_gui_type with paste blocked because win_gui_clipboard is disabled by server policy")
                 payload["paste"] = True
                 if paste_delay != 150:
                     payload["paste_delay_ms"] = paste_delay
@@ -1455,6 +1532,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
 
         resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
         return response_to_content(resp)
+    except _ToolDisabledError as exc:
+        return _error_block("tool_disabled", str(exc))
     except (KeyError, ValueError, TypeError) as exc:
         return _error_block("invalid_argument", f"Invalid arguments: {exc}")
     except Exception as exc:
@@ -1506,9 +1585,16 @@ def main(argv=None) -> None:
 
     try:
         while True:
-            line = sys.stdin.readline()
+            line = sys.stdin.readline(MAX_MCP_LINE_BYTES + 1)
             if not line:
                 break
+            if len(line) > MAX_MCP_LINE_BYTES and not line.endswith("\n"):
+                while True:
+                    discard = sys.stdin.readline(65536)
+                    if not discard or discard.endswith("\n"):
+                        break
+                reply({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": f"Invalid Request: line exceeds {MAX_MCP_LINE_BYTES} byte limit"}})
+                continue
             line = line.strip()
             if not line:
                 continue

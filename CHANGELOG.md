@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+- **MCP Policy Hardening (`mcp/win_ssh_gui_mcp.py`):**
+  - Closed `--disable-tools` bypasses across secondary capabilities: `want_shot` now checks `win_gui_shot`, `annotate`/`shot_annotate`/`wait_for(uia_text)` check `win_gui_uia`, `type(paste=true)` checks `win_gui_clipboard`, and `batch` step checks fail closed against C# `Convert.ToBoolean`/`Convert.ToInt64` coercions (e.g. string/float/bool `uia_index` or `want_shot`).
+  - Fixed `win_gui_wait_for(frame_change=true, want_shot=true)` overwriting `wait_for`'s `max_width` by writing `shot_max_width` for `wait_for` post-shots.
+  - Added bounded `MAX_MCP_LINE_BYTES` (4 MB) stdio line reading to prevent unbounded memory growth on malformed input.
+- **Opt-In `--recipes` Hardening (`win_ssh_gui/recipes.py`):**
+  - Preserved native `int`/`float`/`bool` types for exact whole-string `"{param}"` placeholders (while keeping embedded placeholders non-recursive strings).
+  - Enforced `MAX_COMPILED_RECIPE_BYTES` (1 MB) on expanded recipes against memory amplification, rejected Windows reserved device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1..9`, `LPT1..9`), rejected non-finite floats (`NaN`/`Infinity`, `allow_nan=False`), and normalized relative `recipes_dir` paths before ancestor symlink checks.
+- **CLI & Test Reliability (`cli/win-ssh-gui`, `tests/test_csharp_audit.py`):**
+  - Wrapped `save_embedded_image()` failures in `main()` to return structured JSON + exit 1 instead of raw tracebacks.
+  - Avoided closing `proc.stdout`/`proc.stderr` while `_PipeStreamReader`/`_StderrDrainer` threads are still alive (FD-reuse race).
+  - Enforced full ancestor `_ensure_path_no_reparse_points()` checks on `local_dir`, `exe_path`, `tmp_exe`, and `tok_path` in `cmd_init_local()`.
+  - Passed temporary `cfile` paths to `py_compile.compile()` in `tests/test_csharp_audit.py` so the test suite passes cleanly on read-only checkouts.
+
 ## 3.1.0 — 2026-12-23
 Official MCP Registry publishing, OpenSSF Best Practices badge, and opt-in safe parameterized recipe layer (`--recipes`) with **zero default token overhead** and **zero C# `.exe` bloat** (**`87,040` bytes / `85.0 KB`**, `0` warnings under `csc.exe /warn:4 /warnaserror /optimize`, **136 unit tests**, **63/63 live Windows 11 local state-oracle checks PASS**):
 
