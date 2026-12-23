@@ -236,5 +236,6 @@ Yes. `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.ex
 ## Articles, Benchmarks & Listings
 
 - **Deep-dive article (DEV.to):** [Why OpenSSH Session 0 Breaks Windows Computer Use](https://dev.to/apartman36/why-openssh-session-0-breaks-windows-computer-use-and-how-i-solved-it-in-a-27-kb-c-exe-1ne1)
+- **v2.5.0 architecture & benchmark writeup (DEV.to):** [Inside win-ssh-gui v2.5: 97 KB Native C# Windows Computer Use, Raw CUIAutomation8, and 55 Live E2E Tests](https://dev.to/apartman36/inside-win-ssh-gui-v25-97-kb-native-c-windows-computer-use-raw-cuiautomation8-and-55-live-e2e-26be)
 - **Live E2E State-Oracle Benchmark:** [`scripts/bench_e2e.py`](scripts/bench_e2e.py) & [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (`55/55` local + `4/4` SSH pass, `GDI +0` leaks)
 - **MCP Registries:** [Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) · [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
