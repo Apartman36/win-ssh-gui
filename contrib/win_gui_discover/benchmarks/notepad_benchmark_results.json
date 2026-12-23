@@ -111,7 +111,7 @@
       },
       "parsed": {
         "calls": 0,
-        "exec_ms": 0.0019,
+        "exec_ms": 0.0032,
         "json_chars": 27,
         "json_bytes": 27,
         "screenshots": 0,
@@ -135,7 +135,7 @@
     },
     "task4_open_model_file_dry_run": {
       "ok": true,
-      "compile_ms": 11.791,
+      "compile_ms": 16.191,
       "compiled_steps": 6,
       "payload_bytes": 483,
       "response_bytes": 2228
@@ -195,19 +195,27 @@
     "break_even_runs_json_bytes": 2,
     "break_even_runs_total_wire_bytes": 1,
     "break_even_runs_tokens_text_only": 2,
-    "break_even_runs_tokens_with_vision_tile": 1
+    "break_even_runs_tokens_with_vision_tile": 1,
+    "session_profile_get_bytes": 31187,
+    "session_profile_get_tokens_approx": 7797,
+    "session_profile_query_hotkey_bytes": 251,
+    "session_profile_query_hotkey_tokens_approx": 63
   },
   "local_profile_metrics": {
     "profile_path": "profiles/notepad_11.2607.14.0.json",
     "profile_chars": 31187,
     "profile_bytes": 31187,
-    "load_ms": 12.306,
+    "profile_get_tokens_approx": 7797,
+    "profile_query_save_as_bytes": 251,
+    "profile_query_save_as_tokens_approx": 63,
+    "profile_query_save_as_ms": 0.016,
+    "load_ms": 16.446,
     "hotkey_save_as": "Ctrl+Shift+S",
-    "hotkey_lookup_ms": 0.0019,
-    "open_file_dialog_compile_ms": 11.776,
+    "hotkey_lookup_ms": 0.0032,
+    "open_file_dialog_compile_ms": 15.122,
     "open_model_file_dry_run": {
       "ok": true,
-      "compile_ms": 11.791,
+      "compile_ms": 16.191,
       "compiled_steps": 6,
       "payload_bytes": 483,
       "response_bytes": 2228
@@ -242,8 +250,8 @@
   "find_guard_safety_check": {
     "req_id": "5e437cf51242477895002ced295af6bf",
     "exec_ms": 3428,
-    "json_chars": 0,
-    "json_bytes": 0,
+    "json_chars": 796,
+    "json_bytes": 796,
     "shot_bytes": 0,
     "shot_size": null,
     "note": "wait_timeout on disabled Find menu item (Untitled empty); stopped before typing"
@@ -251,8 +259,8 @@
   "concurrency_stress_test": {
     "ok": true,
     "errors": [],
-    "parallel_phase_ms": 30.32,
-    "exclusive_phase_ms": 105.54,
+    "parallel_phase_ms": 31.03,
+    "exclusive_phase_ms": 105.8,
     "max_concurrent_readers": 4,
     "max_concurrent_writers": 1,
     "batches_strictly_paired": true,
@@ -274,7 +282,7 @@
       "max_concurrent_readers": 4,
       "max_concurrent_writers": 1,
       "contention_waits": 3,
-      "total_wait_ms": 178.921,
+      "total_wait_ms": 166.904,
       "clipboard_ops": 2,
       "clipboard_restores": 2,
       "clipboard_restore_failures": 0,
@@ -407,8 +415,8 @@
     "macro_find_text_guard_abort": {
       "req_id": "5e437cf51242477895002ced295af6bf",
       "exec_ms": 3428,
-      "json_chars": 0,
-      "json_bytes": 0,
+      "json_chars": 796,
+      "json_bytes": 796,
       "shot_bytes": 0,
       "shot_size": null,
       "note": "wait_timeout on disabled Find menu item (Untitled empty); stopped before typing"

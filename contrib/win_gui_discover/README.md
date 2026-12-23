@@ -8,7 +8,7 @@ Builds cleanly **on top of `win-ssh-gui` v2.5.0** with **zero mandatory runtime 
 
 - **`schemas/app_profile.schema.json`** — Draft 2020-12 JSON Schema for `profiles/<app>_<version>.json` (`windows`, `menus`, `hotkeys`, `controls`, `macros`, and `anchor_fallback_order`).
 - **`src/win_gui_discover/`**:
-  - `schema.py` — schema loader, validator (`jsonschema` when installed + zero-dependency fallback validator), profile naming, persistence, and `merge_profiles` (preserves manually verified `macros` and `hotkeys`).
+  - `schema.py` — schema loader, validator (`jsonschema` when installed + zero-dependency fallback validator), profile naming, persistence, `merge_profiles` (preserves manually verified `macros` and `hotkeys`), and `query_profile` (compact slice lookup).
   - `safety.py` — destructive-label deny-list (EN + RU), dangerous hotkey checks (`Alt+F4`, `Shift+Delete`, `Ctrl+Alt+Delete`, `Ctrl+Q`), and control-character sanitization for untrusted UIA text.
   - `menu_parser.py` — shortcut extraction & normalization (`"Save\tCtrl+S"`, `"Bold (Ctrl+B)"`, `"Build [F7]"`, `"Ctrl++"`), Win32 `&` mnemonic handling (`"&&"` escaped), and UIA `AccessKey`/`AcceleratorKey` normalization.
   - `uia_probe.py` — optional read-only Windows `UIAutomationClient` probe via PowerShell extracting `AcceleratorKey`, `AccessKey`, `HelpText`, `ClassName`, `FrameworkId`, `NativeWindowHandle`, `parent_role`, and packaged `WindowsApps` version (which `win-ssh-gui` v2.5.0's `win_gui_uia` does not expose).
@@ -23,13 +23,13 @@ Builds cleanly **on top of `win-ssh-gui` v2.5.0** with **zero mandatory runtime 
     - destructive macro / dangerous hotkey / `state="close"` confirmation gate;
     - `dry_run=true` preview mode and structured failure reporting (`failed_step`, `failed_batch_index`, `anchor_tried`, `fallback_candidates`, `hint`);
     - `MAX_BATCH_STEPS` (100) validation.
-  - `backend.py` — `GuiBackend` protocol, `CallbackBackend`, `StdioMcpBackend` (zero-dep JSON-RPC 2.0 client over stdio), `CoordinatedBackend` (thread-safe coordinator wrapper), and `MockGuiBackend`.
-  - `concurrency.py` — `ConcurrencyCoordinator` (writer-preferring, thread-reentrant RWLock separating `parallel_safe` reads from `exclusive` intrusive batches + per-agent virtual clipboard slots `paste_via_slot` with guaranteed `finally:` restore and `clipboard_private` guard).
-  - `mcp_server.py` — thin zero-dependency stdio MCP wrapper exposing `win_gui_discover`, `win_gui_run_macro`, `win_gui_paste_slot`, `win_gui_concurrency_status`, `win_gui_profile_list`, `win_gui_profile_get`, and `win_gui_profile_validate`.
+  - `backend.py` — `GuiBackend` protocol, `CallbackBackend`, `StdioMcpBackend` (zero-dep multiplexed JSON-RPC 2.0 client over stdio with background reader thread routing by `id`), `CoordinatedBackend` (thread-safe coordinator wrapper), and `MockGuiBackend`.
+  - `concurrency.py` — `ConcurrencyCoordinator` (in-process writer-preferring, thread-reentrant RWLock separating `parallel_safe` reads from `exclusive` intrusive batches + per-agent virtual clipboard slots `paste_via_slot` with `use_native_paste=true` format-preserving delegation to `win_gui_type(paste=true)`).
+  - `mcp_server.py` — thin zero-dependency stdio MCP wrapper exposing `win_gui_discover`, `win_gui_run_macro`, `win_gui_paste_slot`, `win_gui_concurrency_status`, `win_gui_profile_list`, `win_gui_profile_get`, `win_gui_profile_query`, and `win_gui_profile_validate`.
   - `cli.py` — command-line interface (`validate-profile`, `list-profiles`, `probe-uia`, `discover`, `run-macro`, `mcp`).
 - **`profiles/notepad_11.2607.14.0.json`** — real validated profile captured from Windows 11 Notepad `11.2607.14.0`.
 - **`benchmarks/`** & **[`BENCHMARK.md`](BENCHMARK.md)** — reproducible benchmark comparing parsed profile vs raw baseline loop (exact live `win-ssh-gui v2.5.0` metrics + concurrency stress test).
-- **`tests/`** — 97 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup, macro compilation/`dry_run`/errors, concurrency/clipboard isolation, and MCP server RPC.
+- **`tests/`** — 100 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup, macro compilation/`dry_run`/errors, concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
 
 ## Architecture & Compatibility Notes (win-ssh-gui v2.5.0)
 
@@ -104,18 +104,23 @@ python -m win_gui_discover.mcp_server --upstream-cmd "win-ssh-gui-mcp --local" -
 Exposed MCP tools:
 - `win_gui_discover(process?, hwnd?, mode="passive"|"menus", depth?, max_elements?, max_menus?, timeout_ms?, uia_enrich?, version?, allow_labels?, save?, output_path?, agent_id?)`
 - `win_gui_run_macro(profile, macro, params?, dry_run?, strict_process_guard?, confirm?, expected_layout_hash?, want_shot?, agent_id?)`
-- `win_gui_paste_slot(agent_id?, text?, expect_process?, paste_delay_ms?, press_enter?, force_overwrite?)`
+- `win_gui_paste_slot(agent_id?, text?, expect_process?, paste_delay_ms?, press_enter?, force_overwrite?, use_native_paste?)`
 - `win_gui_concurrency_status()`
 - `win_gui_profile_list()`
 - `win_gui_profile_get(profile)`
+- `win_gui_profile_query(profile, hotkey?, macro?, menu_item?, control?)`
 - `win_gui_profile_validate(profile_path? | profile_data?)`
 
 ## Concurrency & Windows Isolation Matrix
 
 `ConcurrencyCoordinator` ([`src/win_gui_discover/concurrency.py`](src/win_gui_discover/concurrency.py)) splits operations into:
 - **parallel-safe (non-intrusive):** `win_gui_ping`, `win_gui_status`, `win_gui_shot(window=...)` (`PrintWindow`), `win_gui_uia`, `win_gui_wait_for`, `win_gui_discover(mode="passive")`, profile tools, `uia_pattern` / `post_message` — may run concurrently across threads/agents.
-- **exclusive (intrusive):** `focus`, `click`, `click_uia`, `key`, `type`, `clipboard`, `drag`, `scroll`, `win_gui_discover(mode="menus")`, `win_gui_batch`, `win_gui_run_macro(dry_run=false)` — strictly serialized across the entire batch/walk via a writer-preferring, thread-reentrant RWLock.
-- **Per-agent virtual clipboard slots (`paste_via_slot`):** holds exclusive lock → checks `expect_process` → saves system clipboard (refuses `clipboard_private` unless `force_overwrite=true`) → writes `agent_id`'s slot → `Ctrl+V` → always restores original clipboard inside `finally:`.
+- **exclusive (intrusive):** `focus`, `click`, `click_uia`, `key`, `type`, `clipboard`, `drag`, `scroll`, `win_gui_discover(mode="menus")`, `win_gui_batch`, `win_gui_run_macro(dry_run=false)` — strictly serialized across the entire batch/walk via an **in-process** writer-preferring, thread-reentrant RWLock.
+- **Per-agent virtual clipboard slots (`paste_via_slot`):** holds exclusive lock → checks `expect_process`:
+  - `use_native_paste=true` delegates to `win_gui_type(paste=true)` so the C# bridge preserves **all** clipboard formats (images, RTF, file drops, etc.).
+  - `use_native_paste=false` (default) uses `win_gui_clipboard` `get`/`set` + `Ctrl+V` with `clipboard_private` protection and `finally:` restore — **text-only** (non-text formats would be overwritten on restore; note also that `win-ssh-gui v2.5.0` returns `clipboard_text: ""` on `mode="set"` without confirming write length).
+
+> **Process & transport scope:** The in-memory RWLock protects threads **inside a single `mcp_server.py` process**. Coordinating multiple separate OS processes/agents on the same Windows desktop requires locking inside the `win-ssh-gui` C# listener (or an external Windows named mutex / file lock). Likewise, `StdioMcpBackend` pipelines concurrent requests via a background reader thread keyed by JSON-RPC `id`, while upstream `win_ssh_gui_mcp.py` currently dispatches its stdin loop sequentially.
 
 | Mechanism | Focus / Active Window | Cursor / `SendInput` | System Clipboard | Recommended Use |
 |---|---|---|---|---|
@@ -158,4 +163,4 @@ Validated live on Windows 11 Build 26100 (`session_id: 15`, `1920x1080`, `dpi: 1
    - Result: `ok: true`, `steps_done: 6 / 6`, `exec_ms: 1187`, `in_menu_mode: false`, `in_popup_menu: false`.
    - Steps executed: `focus("Notepad")` → `key("Ctrl+O", expect_process="Notepad")` → `wait_for(window_title="Open")` → `wait_for(active_window="Notepad")` → `key("Esc", expect_process="Notepad")` → `wait_for(active_window="Notepad")`.
 4. **Stdio MCP smoke test**: verified `initialize`, `notifications/initialized`, `win_gui_profile_list`, and `win_gui_run_macro(dry_run=true)` over JSON-RPC 2.0 stdin/stdout pipes.
-5. **Unit tests**: `python -m pytest -v` → **97 passed**.
+5. **Unit tests**: `python -m pytest -v` → **100 passed**.

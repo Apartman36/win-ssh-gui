@@ -13,7 +13,7 @@ Reproducible script: [`benchmarks/bench_notepad.py`](benchmarks/bench_notepad.py
   - *Tile formula (OpenAI high-detail style):* `ceil(w / 512) * ceil(h / 512) * 170 + 85`
   - *Area formula:* `ceil((w * h) / 750)`
 - **Conservative baseline:** Mode A **excludes** the real focus-drift `element_not_found` retry (`req_id: 0863705f...`, `+35 ms`) that occurred when clicking `File` across separate turns.
-- **Task 2 note (`Find` vs `Go to`):** On an empty `Untitled` tab in Windows 11 Notepad, `Find` (`Ctrl+F`) is `enabled: false`. Our compiled `find_text` macro hit `wait_timeout` on `wait_for(uia_text="Find")` (`3428 ms`, `failed_step_index: 2`) and **stopped cleanly before typing `"benchmark"`** — preventing corrupted input. Task 2 therefore measures the equivalent enabled dialog `Go to` (`Ctrl+G` → type `"1"` → `Esc`).
+- **Task 2 note (`Find` vs `Go to`):** On an empty `Untitled` tab in Windows 11 Notepad, `Find` (`Ctrl+F`) is `enabled: false`. Our compiled `find_text` macro hit `wait_timeout` on `wait_for(uia_text="Find")` (`3428 ms`, `failed_step_index: 2`, error JSON `796 B`) and **stopped cleanly before typing `"benchmark"`** — preventing corrupted input. Task 2 therefore measures the equivalent enabled dialog `Go to` (`Ctrl+G` → type `"1"` → `Esc`).
 - **Local UIA probe note:** Direct `UIAutomationClient` probes (`probe-uia`) execute locally inside `win_gui_discover`; their raw JSON (`116 717 B` total) is **not** sent to the LLM.
 
 ## Summary: Mode A (Baseline, No Profile) vs Mode B (Parsed Profile + `win_gui_batch`)
@@ -32,9 +32,9 @@ Reproducible script: [`benchmarks/bench_notepad.py`](benchmarks/bench_notepad.py
 | | Screenshots (JPEG) | 2 (`115 787 B`) | **0 (`0 B`)** | **−100%** |
 | | Tokens (text-only) | 3 354 | **126** | **−96.2%** |
 | | Tokens (text + vision tile) | 6 244 | **126** | **−98.0%** |
-| **3. Look up `Save as` hotkey (`Ctrl+Shift+S`)** | Calls (round-trips) | 4 | **0** | **−100%** |
+| **3. Look up `Save as` hotkey (`Ctrl+Shift+S`)** | Calls (round-trips) | 4 | **0**³ | **−100%** |
 | | `exec_ms` | 1 682 ms | **0.002 ms** | **−100%** |
-| | JSON bytes | 12 569 B | **27 B** | **−99.8%** |
+| | JSON bytes | 12 569 B | **27 B**³ | **−99.8%** |
 | | Screenshots (JPEG)² | 1 (`40 464 B`) | **0 (`0 B`)** | **−100%** |
 | | Tokens (text-only) | 3 120 | **7** | **−99.8%** |
 | | Tokens (text + vision tile) | 4 225 | **7** | **−99.8%** |
@@ -48,7 +48,8 @@ Reproducible script: [`benchmarks/bench_notepad.py`](benchmarks/bench_notepad.py
 | | **Tokens (text + vision area)** | **18 393** | **274** | **−98.5%** |
 
 ¹ A second live run of `open_file_dialog` took `1 187 ms` (`req_id: 1a30e71f...`); `786 ms` (`req_id: 51157877...`) is the warm run recorded here.  
-² In `win-ssh-gui v2.5.0`, `win_gui_uia` does **not** expose `AcceleratorKey`, so the baseline agent must read a screenshot of the `File` menu (`1280×768`, `40 464 B`) to learn `Ctrl+Shift+S`.
+² In `win-ssh-gui v2.5.0`, `win_gui_uia` does **not** expose `AcceleratorKey`, so the baseline agent must read a screenshot of the `File` menu (`1280×768`, `40 464 B`) to learn `Ctrl+Shift+S`.  
+³ Assumes the profile is already loaded in memory. Fetching the **entire** profile over MCP via `win_gui_profile_get` costs **`31 187 B` (`~7 797` tokens)** once per session; fetching just the hotkey via **`win_gui_profile_query(profile, hotkey="save_as")`** costs only **`251 B` (`~63` tokens)**.
 
 ### Task 4: Parameterized Macro Compilation (`open_model_file`, `dry_run=true`)
 
@@ -69,6 +70,8 @@ Reproducible script: [`benchmarks/bench_notepad.py`](benchmarks/bench_notepad.py
 | Local probe bytes (not sent to LLM) | **116 717 B** |
 | Screenshots | **0** |
 | Estimated text tokens (`ceil(chars / 4)`) | **10 143** |
+| Session fetch overhead (`win_gui_profile_get`, full JSON) | **31 187 B (`~7 797` tokens)** |
+| Targeted fetch (`win_gui_profile_query`, `hotkey="save_as"`) | **251 B (`~63` tokens)** |
 
 **Break-even run count `N`** (for repeating Tasks 1–3):
 
@@ -90,7 +93,9 @@ With `WindowsTerminal` focused (`Notepad` occluded behind it), two parallel `win
 
 ## Concurrency & Clipboard Isolation Stress Test (`benchmarks/bench_notepad.py`)
 
-Executed via `ConcurrencyCoordinator` + `CoordinatedBackend` (`MockGuiBackend`):
+Executed via `ConcurrencyCoordinator` + `CoordinatedBackend` (`MockGuiBackend`, **in-process** single-process RWLock):
+
+> **Scope note:** `ConcurrencyCoordinator` serializes threads **within a single `mcp_server.py` process**. On the transport side, `StdioMcpBackend` multiplexes requests by JSON-RPC `id` with a background reader thread, while upstream `win_ssh_gui_mcp.py` currently dispatches its stdin loop sequentially; cross-process multi-agent locking requires a lock inside the `win-ssh-gui` C# listener or an external Windows named mutex / file lock.
 
 - **Phase 1 — 4 parallel non-intrusive readers** (`status`, `shot(window="Notepad")`, `uia`, `discover(mode="passive")`):
   - Completed in **`31.43 ms`** (with `25 ms` simulated I/O each + `threading.Barrier(4)`)

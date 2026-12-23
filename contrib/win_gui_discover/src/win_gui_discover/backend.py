@@ -30,7 +30,13 @@ class CallbackBackend:
 
 
 class StdioMcpBackend:
-    """Zero-dependency JSON-RPC 2.0 stdio client for an upstream win-ssh-gui MCP server."""
+    """Zero-dependency multiplexed JSON-RPC 2.0 stdio client for an upstream win-ssh-gui MCP server.
+
+    Uses a dedicated write lock (stdin only) and a single background reader thread routing
+    responses by JSON-RPC id, so concurrent parallel_safe calls never block on one client lock.
+    Note: upstream win_ssh_gui_mcp.py currently dispatches its stdin loop sequentially, so true
+    wire-level parallel execution requires separate upstream instances or direct C# TCP access.
+    """
 
     def __init__(
         self,
@@ -43,95 +49,118 @@ class StdioMcpBackend:
         self._env = dict(os.environ if env is None else env)
         self._timeout_s = timeout_s
         self._proc: subprocess.Popen[str] | None = None
-        self._lock = threading.Lock()
+        self._reader_thread: threading.Thread | None = None
+        self._state_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._init_lock = threading.Lock()
+        self._pending: dict[int, tuple[threading.Event, list[Any]]] = {}
         self._next_id = 1
         self._initialized = False
 
+    def _wake_all_pending(self, exc: BaseException) -> None:
+        with self._state_lock:
+            items = list(self._pending.values())
+            self._pending.clear()
+        for ev, box in items:
+            box.append(exc)
+            ev.set()
+
+    def _reader_loop(self, proc: subprocess.Popen[str]) -> None:
+        try:
+            assert proc.stdout is not None
+            while True:
+                line = proc.stdout.readline()
+                if not line:
+                    self._wake_all_pending(RuntimeError("Upstream MCP server closed stdout unexpectedly"))
+                    return
+                cleaned = line.lstrip("\ufeff").strip()
+                if not cleaned:
+                    continue
+                try:
+                    msg = json.loads(cleaned)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict) or "id" not in msg:
+                    continue
+                req_id = msg.get("id")
+                with self._state_lock:
+                    waiter = self._pending.pop(req_id, None)
+                if waiter is not None:
+                    ev, box = waiter
+                    box.append(msg)
+                    ev.set()
+        except Exception as exc:  # pragma: no cover - defensive transport path
+            self._wake_all_pending(exc)
+
     def _ensure_started(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            return
-        self._proc = subprocess.Popen(
-            self._command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            env=self._env,
-            bufsize=1,
-        )
-        self._initialized = False
-        self._initialize()
+        with self._init_lock:
+            if self._proc is not None and self._proc.poll() is None and self._initialized:
+                return
+            proc = subprocess.Popen(
+                self._command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                env=self._env,
+                bufsize=1,
+            )
+            self._proc = proc
+            self._initialized = False
+            self._reader_thread = threading.Thread(target=self._reader_loop, args=(proc,), daemon=True)
+            self._reader_thread.start()
+            self._initialize(proc)
 
-    def _send(self, payload: dict[str, Any]) -> None:
-        assert self._proc is not None and self._proc.stdin is not None
+    def _send(self, proc: subprocess.Popen[str], payload: dict[str, Any]) -> None:
+        assert proc.stdin is not None
         line = json.dumps(payload, ensure_ascii=False)
-        self._proc.stdin.write(line + "\n")
-        self._proc.stdin.flush()
+        with self._write_lock:
+            proc.stdin.write(line + "\n")
+            proc.stdin.flush()
 
-    def _recv_for_id(self, expected_id: int) -> dict[str, Any]:
-        assert self._proc is not None and self._proc.stdout is not None
-        result_box: list[dict[str, Any]] = []
-        err_box: list[Exception] = []
+    def _rpc(self, proc: subprocess.Popen[str], method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        ev = threading.Event()
+        box: list[Any] = []
+        with self._state_lock:
+            req_id = self._next_id
+            self._next_id += 1
+            self._pending[req_id] = (ev, box)
+        try:
+            self._send(proc, {"jsonrpc": "2.0", "id": req_id, "method": method, "params": dict(params or {})})
+        except BaseException:
+            with self._state_lock:
+                self._pending.pop(req_id, None)
+            raise
+        if not ev.wait(timeout=self._timeout_s):
+            with self._state_lock:
+                self._pending.pop(req_id, None)
+            raise TimeoutError(f"Timed out waiting for MCP response id={req_id} after {self._timeout_s}s")
+        outcome = box[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
 
-        def _reader() -> None:
-            try:
-                assert self._proc is not None and self._proc.stdout is not None
-                while True:
-                    line = self._proc.stdout.readline()
-                    if not line:
-                        raise RuntimeError("Upstream MCP server closed stdout unexpectedly")
-                    msg = json.loads(line)
-                    if msg.get("id") == expected_id:
-                        result_box.append(msg)
-                        return
-            except Exception as exc:  # pragma: no cover - defensive transport path
-                err_box.append(exc)
-
-        thread = threading.Thread(target=_reader, daemon=True)
-        thread.start()
-        thread.join(timeout=self._timeout_s)
-        if thread.is_alive():
-            raise TimeoutError(f"Timed out waiting for MCP response id={expected_id} after {self._timeout_s}s")
-        if err_box:
-            raise err_box[0]
-        return result_box[0]
-
-    def _initialize(self) -> None:
-        req_id = self._next_id
-        self._next_id += 1
-        self._send(
+    def _initialize(self, proc: subprocess.Popen[str]) -> None:
+        resp = self._rpc(
+            proc,
+            "initialize",
             {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "win-gui-discover", "version": "0.1.0"},
-                },
-            }
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "win-gui-discover", "version": "0.1.0"},
+            },
         )
-        resp = self._recv_for_id(req_id)
         if "error" in resp:
             raise RuntimeError(f"Upstream MCP initialize failed: {resp['error']}")
-        self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self._send(proc, {"jsonrpc": "2.0", "method": "notifications/initialized"})
         self._initialized = True
 
     def call(self, tool_name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-        with self._lock:
-            self._ensure_started()
-            req_id = self._next_id
-            self._next_id += 1
-            self._send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "method": "tools/call",
-                    "params": {"name": tool_name, "arguments": dict(arguments or {})},
-                }
-            )
-            resp = self._recv_for_id(req_id)
+        self._ensure_started()
+        proc = self._proc
+        assert proc is not None
+        resp = self._rpc(proc, "tools/call", {"name": tool_name, "arguments": dict(arguments or {})})
 
         if "error" in resp:
             return {
@@ -154,15 +183,17 @@ class StdioMcpBackend:
         return {"ok": not result.get("isError", False), "raw": result}
 
     def close(self) -> None:
-        with self._lock:
-            if self._proc is not None and self._proc.poll() is None:
-                self._proc.terminate()
-                try:
-                    self._proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self._proc.kill()
+        with self._init_lock:
+            proc = self._proc
             self._proc = None
             self._initialized = False
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        self._wake_all_pending(RuntimeError("StdioMcpBackend closed"))
 
 
 class CoordinatedBackend:
@@ -335,6 +366,15 @@ class MockGuiBackend:
                                 self.open_menu = el["name"]
                                 break
                 return {"ok": True, "action": "key", "screen": self._screen()}
+
+            if tool_name == "win_gui_type":
+                return {
+                    "ok": True,
+                    "action": "type",
+                    "typed_len": len(str(args.get("text", ""))),
+                    "paste": bool(args.get("paste", False)),
+                    "screen": self._screen(),
+                }
 
             if tool_name == "win_gui_wait_for":
                 return {"ok": True, "action": "wait_for", "matched": True, "elapsed_ms": 50, "screen": self._screen()}

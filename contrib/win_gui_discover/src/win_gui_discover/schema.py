@@ -247,3 +247,88 @@ def merge_profiles(existing: dict[str, Any], discovered: dict[str, Any]) -> dict
     macros.update(existing.get("macros", {}))
     merged["macros"] = macros
     return merged
+
+
+def query_profile(
+    profile: dict[str, Any],
+    *,
+    hotkey: str = "",
+    macro: str = "",
+    menu_item: str = "",
+    control: str = "",
+) -> dict[str, Any]:
+    """Return a compact subset of a cached profile to avoid loading the full JSON into LLM context."""
+    res: dict[str, Any] = {
+        "ok": True,
+        "process": profile.get("process", ""),
+        "version": profile.get("version", ""),
+        "matches": {},
+    }
+    wanted = {
+        "hotkey": (hotkey or "").strip(),
+        "macro": (macro or "").strip(),
+        "menu_item": (menu_item or "").strip(),
+        "control": (control or "").strip(),
+    }
+    if not any(wanted.values()):
+        res["summary"] = {
+            "windows": len(profile.get("windows", [])),
+            "menus": [m.get("clean_name") or m.get("name", "") for m in profile.get("menus", [])],
+            "hotkey_keys": sorted((profile.get("hotkeys") or {}).keys()),
+            "macro_keys": sorted((profile.get("macros") or {}).keys()),
+            "controls": len(profile.get("controls", [])),
+        }
+        return res
+
+    if wanted["hotkey"]:
+        q = wanted["hotkey"].lower()
+        hotkeys = profile.get("hotkeys") or {}
+        if wanted["hotkey"] in hotkeys:
+            res["matches"]["hotkey"] = {wanted["hotkey"]: hotkeys[wanted["hotkey"]]}
+        else:
+            res["matches"]["hotkey"] = {
+                k: v
+                for k, v in hotkeys.items()
+                if q in k.lower() or (isinstance(v, dict) and q in str(v.get("description", "")).lower())
+            }
+
+    if wanted["macro"]:
+        q = wanted["macro"].lower()
+        macros = profile.get("macros") or {}
+        if wanted["macro"] in macros:
+            res["matches"]["macro"] = {wanted["macro"]: macros[wanted["macro"]]}
+        else:
+            res["matches"]["macro"] = {
+                k: v
+                for k, v in macros.items()
+                if q in k.lower() or q in str((v or {}).get("description", "")).lower()
+            }
+
+    if wanted["menu_item"]:
+        q = wanted["menu_item"].lower()
+        found_items: list[dict[str, Any]] = []
+        for menu in profile.get("menus") or []:
+            mname = str(menu.get("clean_name") or menu.get("name", ""))
+            if q in mname.lower() or q in str(menu.get("name", "")).lower():
+                found_items.append({k: v for k, v in menu.items() if k != "items"} | {"item_count": len(menu.get("items", []))})
+            for sub in menu.get("items") or []:
+                if (
+                    q in str(sub.get("clean_name", "")).lower()
+                    or q in str(sub.get("name", "")).lower()
+                    or q in str(sub.get("automation_id", "")).lower()
+                ):
+                    found_items.append(sub)
+        res["matches"]["menu_item"] = found_items
+
+    if wanted["control"]:
+        q = wanted["control"].lower()
+        res["matches"]["control"] = [
+            c
+            for c in (profile.get("controls") or [])
+            if q in str(c.get("name", "")).lower()
+            or q in str(c.get("automation_id", "")).lower()
+            or q in str(c.get("id", "")).lower()
+        ]
+
+    res["found"] = any(bool(v) for v in res["matches"].values())
+    return res

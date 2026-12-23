@@ -288,3 +288,90 @@ def test_discover_and_mcp_use_coordinator(tmp_path):
     assert m["exclusive_calls"] >= 2
     assert m["clipboard_ops"] == 1
     assert m["clipboard_restores"] == 1
+
+
+def test_paste_via_slot_native_paste_preserves_formats_and_guards_target():
+    coord = ConcurrencyCoordinator()
+    raw = MockGuiBackend(windows=[{"process": "Notepad", "title": "Notepad"}], clipboard_text="IMAGE_PLACEHOLDER")
+    res = coord.paste_via_slot(
+        raw,
+        agent_id="native-1",
+        text="hello native",
+        expect_process="Notepad",
+        use_native_paste=True,
+        press_enter=True,
+    )
+    assert res["ok"] is True
+    assert res["paste_mode"] == "native"
+    assert res["clipboard_restored"] is True
+    # Must delegate to win_gui_type(paste=True), never touching win_gui_clipboard directly.
+    assert all(name != "win_gui_clipboard" for name, _ in raw.calls)
+    type_calls = [args for name, args in raw.calls if name == "win_gui_type"]
+    assert len(type_calls) == 1
+    assert type_calls[0]["paste"] is True
+    assert type_calls[0]["text"] == "hello native"
+    assert type_calls[0]["press_enter"] is True
+
+    wrong = MockGuiBackend(windows=[{"process": "WindowsTerminal", "title": "pwsh"}])
+    r_wrong = coord.paste_via_slot(wrong, agent_id="native-1", text="nope", expect_process="Notepad", use_native_paste=True)
+    assert r_wrong["ok"] is False and r_wrong["error_code"] == "wrong_target"
+    assert all(name != "win_gui_type" for name, _ in wrong.calls)
+
+
+def test_stdio_mcp_backend_multiplexes_out_of_order_responses():
+    import sys
+    from win_gui_discover.backend import StdioMcpBackend
+
+    # Fake MCP stdio server that intentionally holds request id=2 until id=3 arrives,
+    # then replies to id=3 BEFORE id=2. A single-lock client would deadlock until timeout!
+    fake_server = r"""
+import json, sys
+held = None
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if rid is None:
+        continue
+    if m == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-03-26", "capabilities": {}}}) + "\n")
+        sys.stdout.flush()
+    elif m == "tools/call":
+        tag = msg["params"]["arguments"].get("tag")
+        if tag == "first":
+            held = (rid, tag)
+        else:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"structuredContent": {"ok": True, "tag": tag}}}) + "\n")
+            sys.stdout.flush()
+            if held is not None:
+                h_id, h_tag = held
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": h_id, "result": {"structuredContent": {"ok": True, "tag": h_tag}}}) + "\n")
+                sys.stdout.flush()
+                held = None
+"""
+    backend = StdioMcpBackend([sys.executable, "-u", "-c", fake_server], timeout_s=5.0)
+    results: dict[str, dict] = {}
+    errors: list[BaseException] = []
+
+    def run_call(key: str) -> None:
+        try:
+            results[key] = backend.call("win_gui_status", {"tag": key})
+        except BaseException as exc:
+            errors.append(exc)
+
+    try:
+        # Warm initialize first so both worker threads enter tools/call concurrently.
+        backend._ensure_started()
+        t1 = threading.Thread(target=run_call, args=("first",))
+        t2 = threading.Thread(target=run_call, args=("second",))
+        t1.start()
+        time.sleep(0.05)
+        t2.start()
+        t1.join(timeout=4.0)
+        t2.join(timeout=4.0)
+    finally:
+        backend.close()
+
+    assert not errors
+    assert results["first"] == {"ok": True, "tag": "first"}
+    assert results["second"] == {"ok": True, "tag": "second"}

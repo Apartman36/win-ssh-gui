@@ -60,7 +60,11 @@ def classify_operation(tool_name: str, arguments: dict[str, Any] | None = None) 
 
 
 class ConcurrencyCoordinator:
-    """Writer-preferring, thread-reentrant RWLock + per-agent virtual clipboard slots.
+    """In-process writer-preferring, thread-reentrant RWLock + per-agent virtual clipboard slots.
+
+    Scope: coordinates threads INSIDE a single mcp_server.py / Python process.
+    For multiple separate OS processes/agents sharing one Windows desktop, enforce locking
+    inside the win-ssh-gui C# listener or use an external Windows named mutex / file lock.
 
     - Multiple non-intrusive ('parallel_safe') calls execute concurrently.
     - Intrusive ('exclusive') calls (SendInput, focus, clipboard, mode='menus',
@@ -275,10 +279,18 @@ class ConcurrencyCoordinator:
         paste_delay_ms: int = 150,
         press_enter: bool = False,
         force_overwrite: bool = False,
+        use_native_paste: bool = False,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Atomically save system clipboard -> write agent slot -> Ctrl+V -> restore clipboard.
 
+        Clipboard format notes:
+        - When use_native_paste=True, delegates to win_gui_type(paste=True) after the
+          expect_process check, letting the C# bridge back up and restore ALL clipboard
+          formats (images, RTF, file drops, etc.).
+        - When use_native_paste=False (default), uses win_gui_clipboard get/set + Ctrl+V
+          (Unicode text-only: non-text formats would be overwritten on restore, and
+          win-ssh-gui v2.5.0 returns clipboard_text='' on mode='set' without echoing length).
         Always attempts to restore the original system clipboard inside finally:,
         even if setting text or sending Ctrl+V raises an exception or fails.
         """
@@ -321,6 +333,34 @@ class ConcurrencyCoordinator:
                         "hit": {"process": cur_proc},
                         "clipboard_restored": True,
                     }
+
+            if use_native_paste:
+                type_resp = backend.call(
+                    "win_gui_type",
+                    {
+                        "text": slot_text,
+                        "paste": True,
+                        "paste_delay_ms": max(50, min(1000, int(paste_delay_ms))),
+                        "press_enter": bool(press_enter),
+                    },
+                )
+                if not type_resp.get("ok"):
+                    return {
+                        "ok": False,
+                        "agent_id": aid,
+                        "paste_mode": "native",
+                        "error_code": type_resp.get("error_code", "paste_failed"),
+                        "error": type_resp.get("error", "win_gui_type(paste=true) failed"),
+                    }
+                with self._cond:
+                    self._stats["clipboard_restores"] += 1
+                return {
+                    "ok": True,
+                    "agent_id": aid,
+                    "slot_len": len(slot_text),
+                    "paste_mode": "native",
+                    "clipboard_restored": True,
+                }
 
             saved_prev: str | None = None
             get_resp = backend.call("win_gui_clipboard", {"mode": "get"})

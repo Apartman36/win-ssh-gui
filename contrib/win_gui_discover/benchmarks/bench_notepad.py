@@ -25,7 +25,7 @@ from win_gui_discover.backend import CoordinatedBackend, MockGuiBackend
 from win_gui_discover.concurrency import ConcurrencyCoordinator
 from win_gui_discover.discover import win_gui_discover
 from win_gui_discover.macro import win_gui_run_macro
-from win_gui_discover.schema import load_profile
+from win_gui_discover.schema import load_profile, query_profile
 
 PROFILE_PATH = ROOT / "profiles" / "notepad_11.2607.14.0.json"
 OUT_JSON = ROOT / "benchmarks" / "notepad_benchmark_results.json"
@@ -47,7 +47,7 @@ LIVE_CALLS: dict[str, dict[str, Any]] = {
     "key_esc": {"req_id": "0e0ce4748d5645b88c7222dadce63e79", "exec_ms": 206, "json_chars": 464, "json_bytes": 464, "shot_bytes": 0, "shot_size": None},
     "macro_open_dialog_run1": {"req_id": "1a30e71f80ff4fcc9934471389f29301", "exec_ms": 1187, "json_chars": 506, "json_bytes": 506, "shot_bytes": 0, "shot_size": None},
     "macro_open_dialog_run2": {"req_id": "5115787771f241f69d65c3d0df5bee30", "exec_ms": 786, "json_chars": 562, "json_bytes": 562, "shot_bytes": 0, "shot_size": None},
-    "macro_find_text_guard_abort": {"req_id": "5e437cf51242477895002ced295af6bf", "exec_ms": 3428, "json_chars": 0, "json_bytes": 0, "shot_bytes": 0, "shot_size": None, "note": "wait_timeout on disabled Find menu item (Untitled empty); stopped before typing"},
+    "macro_find_text_guard_abort": {"req_id": "5e437cf51242477895002ced295af6bf", "exec_ms": 3428, "json_chars": 796, "json_bytes": 796, "shot_bytes": 0, "shot_size": None, "note": "wait_timeout on disabled Find menu item (Untitled empty); stopped before typing"},
     "macro_goto_line": {"req_id": "3e285f8fd6c04dec947908abeb568587", "exec_ms": 929, "json_chars": 504, "json_bytes": 504, "shot_bytes": 0, "shot_size": None},
     "batch_edit_menu_shot": {"req_id": "e719b28fea7b499bb742109f46f4470e", "exec_ms": 767, "json_chars": 764, "json_bytes": 764, "shot_bytes": 61916, "shot_size": [1689, 1013]},
     "batch_goto_dialog_shot": {"req_id": "5247975d24c44c088b1be8ec04d19951", "exec_ms": 701, "json_chars": 763, "json_bytes": 763, "shot_bytes": 53871, "shot_size": [1689, 1013]},
@@ -124,6 +124,11 @@ def run_local_profile_benchmarks(profile: dict[str, Any]) -> dict[str, Any]:
     hk_combo = hk["combo"] if isinstance(hk, dict) else hk
     hotkey_lookup_ms = (time.perf_counter() - t1) * 1000.0
 
+    t1q = time.perf_counter()
+    query_res = query_profile(loaded, hotkey="save_as")
+    query_ms = (time.perf_counter() - t1q) * 1000.0
+    query_bytes = len(json.dumps(query_res, ensure_ascii=False).encode("utf-8"))
+
     dummy = MockGuiBackend()
     t2 = time.perf_counter()
     open_dry = win_gui_run_macro(dummy, loaded, "open_file_dialog", dry_run=True)
@@ -138,6 +143,10 @@ def run_local_profile_benchmarks(profile: dict[str, Any]) -> dict[str, Any]:
         "profile_path": str(PROFILE_PATH.relative_to(ROOT).as_posix()),
         "profile_chars": len(profile_raw),
         "profile_bytes": len(profile_raw.encode("utf-8")),
+        "profile_get_tokens_approx": math.ceil(len(profile_raw) / 4),
+        "profile_query_save_as_bytes": query_bytes,
+        "profile_query_save_as_tokens_approx": math.ceil(query_bytes / 4),
+        "profile_query_save_as_ms": round(query_ms, 4),
         "load_ms": round(load_ms, 3),
         "hotkey_save_as": hk_combo,
         "hotkey_lookup_ms": round(hotkey_lookup_ms, 4),
@@ -419,6 +428,10 @@ def main() -> None:
         "break_even_runs_total_wire_bytes": math.ceil(discover_llm["total_wire_bytes"] / saved_bytes_per_run),
         "break_even_runs_tokens_text_only": math.ceil(discover_llm["tokens_text_only_chars_div4"] / saved_text_tok_per_run),
         "break_even_runs_tokens_with_vision_tile": math.ceil(discover_llm["tokens_total_tile"] / saved_total_tok_tile_per_run),
+        "session_profile_get_bytes": local_bench["profile_bytes"],
+        "session_profile_get_tokens_approx": local_bench["profile_get_tokens_approx"],
+        "session_profile_query_hotkey_bytes": local_bench["profile_query_save_as_bytes"],
+        "session_profile_query_hotkey_tokens_approx": local_bench["profile_query_save_as_tokens_approx"],
     }
 
     stress = run_concurrency_stress_test()

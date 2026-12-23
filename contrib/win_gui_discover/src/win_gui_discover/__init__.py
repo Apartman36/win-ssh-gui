@@ -35,6 +35,7 @@ from .schema import (
     merge_profiles,
     profile_filename,
     profile_path_for,
+    query_profile,
     save_profile,
     validate_profile,
 )
@@ -74,6 +75,7 @@ __all__ = [
     "parse_menu_label",
     "profile_filename",
     "profile_path_for",
+    "query_profile",
     "sanitize_untrusted_text",
     "save_profile",
     "slugify_action_name",

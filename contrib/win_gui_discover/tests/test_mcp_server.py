@@ -82,3 +82,61 @@ def test_mcp_discover_save_get_validate_and_dry_run_macro(tmp_path):
     unk = server.call_tool("nonexistent_tool")
     assert unk["isError"] is True
     assert unk["structuredContent"]["error_code"] == "unknown_tool"
+
+
+def test_mcp_profile_query_and_no_oneof_anyof(tmp_path):
+    from win_gui_discover.mcp_server import TOOLS
+
+    # Upstream MCP tool-schema rule: avoid oneOf/anyOf in inputSchema.
+    for tool in TOOLS:
+        raw_schema = json.dumps(tool["inputSchema"])
+        assert '"oneOf"' not in raw_schema
+        assert '"anyOf"' not in raw_schema
+
+    prof = {
+        "schema_version": "1.0",
+        "process": "Notepad",
+        "version": "11.0",
+        "menus": [
+            {
+                "name": "File",
+                "clean_name": "File",
+                "items": [
+                    {"name": "Save as", "clean_name": "Save as", "accelerator_key": "Ctrl+Shift+S", "shortcut": "Ctrl+Shift+S"}
+                ],
+            }
+        ],
+        "hotkeys": {
+            "save_as": {"combo": "Ctrl+Shift+S", "description": "Save file as"},
+            "open": "Ctrl+O",
+        },
+        "controls": [
+            {"id": "SettingsButton", "automation_id": "SettingsButton", "name": "Settings", "role": "Button"}
+        ],
+        "macros": {
+            "open_file": {"description": "Open dialog", "steps": [{"action": "focus", "process": "Notepad"}]}
+        },
+    }
+    save_profile(prof, profiles_dir=tmp_path)
+    server = DiscoverMcpServer(backend=MockGuiBackend(), profiles_dir=tmp_path)
+
+    q_hk = server.call_tool("win_gui_profile_query", {"profile": "notepad_11.0.json", "hotkey": "save_as"})
+    assert q_hk["isError"] is False
+    assert q_hk["structuredContent"]["found"] is True
+    assert q_hk["structuredContent"]["matches"]["hotkey"]["save_as"]["combo"] == "Ctrl+Shift+S"
+
+    q_menu = server.call_tool("win_gui_profile_query", {"profile": "notepad_11.0.json", "menu_item": "save"})
+    assert q_menu["structuredContent"]["matches"]["menu_item"][0]["shortcut"] == "Ctrl+Shift+S"
+
+    q_ctrl = server.call_tool("win_gui_profile_query", {"profile": "notepad_11.0.json", "control": "settings"})
+    assert q_ctrl["structuredContent"]["matches"]["control"][0]["automation_id"] == "SettingsButton"
+
+    q_macro = server.call_tool("win_gui_profile_query", {"profile": "notepad_11.0.json", "macro": "open"})
+    assert "open_file" in q_macro["structuredContent"]["matches"]["macro"]
+
+    q_summary = server.call_tool("win_gui_profile_query", {"profile": "notepad_11.0.json"})
+    assert q_summary["structuredContent"]["summary"]["hotkey_keys"] == ["open", "save_as"]
+
+    q_miss = server.call_tool("win_gui_profile_query", {"profile": "missing.json", "hotkey": "save_as"})
+    assert q_miss["isError"] is True
+    assert q_miss["structuredContent"]["error_code"] == "profile_not_found"

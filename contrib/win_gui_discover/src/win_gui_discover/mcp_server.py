@@ -23,6 +23,7 @@ from .schema import (
     list_profiles,
     load_profile,
     profile_path_for,
+    query_profile,
     save_profile,
     validate_profile,
 )
@@ -125,7 +126,9 @@ TOOLS: list[dict[str, Any]] = [
         "title": "Paste via Per-Agent Virtual Clipboard Slot",
         "description": (
             "Save system clipboard -> write agent_id's isolated clipboard slot -> send Ctrl+V -> "
-            "restore original clipboard -> release exclusive lock."
+            "restore original clipboard -> release exclusive lock. Default path is text-only; "
+            "set use_native_paste=true to delegate to win_gui_type(paste=true) and preserve all "
+            "non-text clipboard formats in the C# bridge (with expect_process checked first)."
         ),
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
         "inputSchema": {
@@ -137,6 +140,11 @@ TOOLS: list[dict[str, Any]] = [
                 "paste_delay_ms": {"type": "integer", "minimum": 50, "maximum": 1000, "default": 150},
                 "press_enter": {"type": "boolean", "default": False},
                 "force_overwrite": {"type": "boolean", "default": False},
+                "use_native_paste": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Delegate to win_gui_type(paste=true) to preserve non-text clipboard formats.",
+                },
             },
         },
     },
@@ -164,6 +172,27 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["profile"],
             "properties": {
                 "profile": {"type": "string", "minLength": 1},
+            },
+        },
+    },
+    {
+        "name": "win_gui_profile_query",
+        "title": "Query Slice of Cached App Profile",
+        "description": (
+            "Return only the requested hotkey, macro, menu_item, or control entries from a cached "
+            "profile JSON (or a compact key summary when no filters are passed), avoiding loading "
+            "the entire profile into LLM context."
+        ),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        "inputSchema": {
+            "type": "object",
+            "required": ["profile"],
+            "properties": {
+                "profile": {"type": "string", "minLength": 1},
+                "hotkey": {"type": "string", "default": "", "description": "Exact key or substring match in profile.hotkeys."},
+                "macro": {"type": "string", "default": "", "description": "Exact key or substring match in profile.macros."},
+                "menu_item": {"type": "string", "default": "", "description": "Substring match across menus and dropdown items."},
+                "control": {"type": "string", "default": "", "description": "Substring match across control name/id/automation_id."},
             },
         },
     },
@@ -246,6 +275,22 @@ class DiscoverMcpServer:
                 errs = validate_profile(data)
                 return self._tool_result({"ok": len(errs) == 0, "path": str(path), "validation_errors": errs, "profile": data})
 
+            if name == "win_gui_profile_query":
+                path = self._resolve_profile_path(str(args.get("profile", "")))
+                if not path.is_file():
+                    return self._tool_result(
+                        {"ok": False, "error_code": "profile_not_found", "error": f"Profile not found: {path}"}
+                    )
+                data = load_profile(path, validate=False)
+                out = query_profile(
+                    data,
+                    hotkey=str(args.get("hotkey", "")),
+                    macro=str(args.get("macro", "")),
+                    menu_item=str(args.get("menu_item", "")),
+                    control=str(args.get("control", "")),
+                )
+                return self._tool_result(out)
+
             if name == "win_gui_profile_validate":
                 if isinstance(args.get("profile_data"), dict):
                     data = args["profile_data"]
@@ -278,6 +323,7 @@ class DiscoverMcpServer:
                     paste_delay_ms=int(args.get("paste_delay_ms", 150)),
                     press_enter=bool(args.get("press_enter", False)),
                     force_overwrite=bool(args.get("force_overwrite", False)),
+                    use_native_paste=bool(args.get("use_native_paste", False)),
                 )
                 return self._tool_result(res)
 
