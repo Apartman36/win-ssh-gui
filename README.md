@@ -8,7 +8,7 @@
 
 **Control any Windows 10/11 desktop locally with `--local` or remotely over SSH. Single 97.0 KB (<100 KB) C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~7 MB idle RAM, zero telemetry, no exposed ports.**
 
-![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling and annotating Set-of-Marks](assets/demo-live-v2.gif)
+![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v2.gif)
 
 | Project | Footprint | Idle RAM | Transport | Telemetry | Verified E2E |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -191,7 +191,7 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 
 ## Benchmarks (`v2.5.0` Live Windows 11 `--local` & SSH, `1920x1200 @ 125% DPI`)
 
-![Benchmark: win-ssh-gui v1.5 vs v2.x speedups](assets/benchmark-v2.gif)
+![Benchmark: win-ssh-gui v1.5 vs v2.x speedups](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v2.gif)
 
 | Operation | `--local` MCP Keep-Alive (`v2.5.0`) | Live SSH MCP Keep-Alive | Notes |
 | :--- | :---: | :---: | :--- |
