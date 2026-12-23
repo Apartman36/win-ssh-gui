@@ -19,7 +19,18 @@ from win_gui_discover.mcp_server import DiscoverMcpServer
 
 
 def test_classify_operation_parallel_vs_exclusive():
-    for tool in ("win_gui_status", "win_gui_ping", "win_gui_uia", "win_gui_wait_for", "win_gui_shot"):
+    for tool in (
+        "win_gui_status",
+        "win_gui_ping",
+        "win_gui_uia",
+        "win_gui_wait_for",
+        "win_gui_shot",
+        "win_gui_profile_list",
+        "win_gui_profile_get",
+        "win_gui_profile_query",
+        "win_gui_profile_validate",
+        "win_gui_concurrency_status",
+    ):
         assert classify_operation(tool) == "parallel_safe"
     assert classify_operation("win_gui_discover", {"mode": "passive"}) == "parallel_safe"
     assert classify_operation("win_gui_discover", {"mode": "menus"}) == "exclusive"

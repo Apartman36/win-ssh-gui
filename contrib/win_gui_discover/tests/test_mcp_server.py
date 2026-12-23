@@ -140,3 +140,23 @@ def test_mcp_profile_query_and_no_oneof_anyof(tmp_path):
     q_miss = server.call_tool("win_gui_profile_query", {"profile": "missing.json", "hotkey": "save_as"})
     assert q_miss["isError"] is True
     assert q_miss["structuredContent"]["error_code"] == "profile_not_found"
+
+
+def test_mcp_discover_compact_mode_omits_full_profile(tmp_path):
+    backend = MockGuiBackend(
+        windows=[{"process": "Notepad", "pid": 42, "title": "Untitled - Notepad", "rect": [0, 0, 800, 600]}],
+        base_elements=[{"index": 1, "role": "MenuItem", "name": "File", "rect": [10, 30, 40, 20]}],
+    )
+    server = DiscoverMcpServer(backend=backend, profiles_dir=tmp_path)
+    res = server.call_tool(
+        "win_gui_discover",
+        {"process": "Notepad", "mode": "passive", "uia_enrich": False, "version": "11.0", "save": True, "compact": True},
+    )
+    assert res["isError"] is False
+    sc = res["structuredContent"]
+    assert sc["ok"] is True
+    assert "profile" not in sc
+    assert sc["saved_path"].endswith("notepad_11.0.json")
+    assert sc["profile_summary"]["process"] == "Notepad"
+    assert sc["profile_summary"]["counts"]["menus"] == 1
+    assert sc["profile_summary"]["menus"] == ["File"]

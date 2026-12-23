@@ -82,6 +82,11 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Optional exact labels exempted from the destructive deny-list (e.g. classic Notepad 'Format' menu).",
                 },
                 "save": {"type": "boolean", "default": False, "description": "Save/merge profile to profiles/<app>_<version>.json."},
+                "compact": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "When true, omit full profile JSON and return a compact profile_summary instead (use win_gui_profile_query for slices).",
+                },
                 "output_path": {"type": "string", "description": "Optional custom profile output path when save=true."},
                 "agent_id": {"type": "string", "default": "default", "description": "Logical agent ID for concurrency metrics."},
             },
@@ -366,6 +371,24 @@ class DiscoverMcpServer:
                         res["profile"] = prof
                     saved = save_profile(prof, out_path)
                     res["saved_path"] = str(saved)
+                if res.get("ok") and bool(args.get("compact", False)):
+                    prof_full = res.pop("profile", {})
+                    res["profile_summary"] = {
+                        "process": prof_full.get("process", ""),
+                        "version": prof_full.get("version", ""),
+                        "framework": prof_full.get("framework", ""),
+                        "counts": {
+                            "windows": len(prof_full.get("windows", [])),
+                            "menus": len(prof_full.get("menus", [])),
+                            "menu_items": sum(len(m.get("items", [])) for m in prof_full.get("menus", [])),
+                            "hotkeys": len(prof_full.get("hotkeys", {})),
+                            "controls": len(prof_full.get("controls", [])),
+                            "macros": len(prof_full.get("macros", {})),
+                        },
+                        "menus": [m.get("clean_name") or m.get("name", "") for m in prof_full.get("menus", [])],
+                        "hotkey_keys": sorted((prof_full.get("hotkeys") or {}).keys()),
+                        "macro_keys": sorted((prof_full.get("macros") or {}).keys()),
+                    }
                 return self._tool_result(res)
 
             if name == "win_gui_run_macro":

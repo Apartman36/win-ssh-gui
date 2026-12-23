@@ -18,7 +18,9 @@ PARALLEL_SAFE_TOOLS: frozenset[str] = frozenset(
         "win_gui_wait_for",
         "win_gui_profile_list",
         "win_gui_profile_get",
+        "win_gui_profile_query",
         "win_gui_profile_validate",
+        "win_gui_concurrency_status",
         "uia_pattern",
         "post_message",
     }

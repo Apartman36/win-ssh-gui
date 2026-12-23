@@ -501,6 +501,15 @@ def compile_macro(
         poll = int(subst_step.get("poll_ms", 200))
         exclude_title = str(subst_step.get("exclude_title") or "").strip()
         title_regex = str(subst_step.get("title_regex") or "").strip()
+        if title_regex:
+            try:
+                re.compile(title_regex)
+            except re.error as exc:
+                raise MacroCompileError(
+                    "invalid_argument",
+                    f"step {src_idx}: invalid title_regex {title_regex!r}: {exc}",
+                    details={"source_step_index": src_idx, "title_regex": title_regex},
+                ) from exc
         if exclude_title or title_regex:
             warnings.append(
                 f"step {src_idx}: exclude_title/title_regex hints are not natively enforced by "
@@ -596,17 +605,71 @@ def compile_macro(
     }
 
 
-def _find_window_rect(backend: GuiBackend, process: str) -> list[int] | None:
+def _valid_rect(rect: Any) -> list[int] | None:
+    if isinstance(rect, list) and len(rect) == 4 and rect[2] > 0 and rect[3] > 0:
+        return [int(v) for v in rect]
+    return None
+
+
+def _inspect_runtime_context(backend: GuiBackend, process: str) -> tuple[list[int] | None, str | None]:
+    """Single win_gui_status call returning (best_window_rect, detected_keyboard_layout).
+
+    Window priority matches discover.py:
+    1. Active foreground window matching process + title with valid rect.
+    2. First non-minimized window of process with valid rect.
+    3. First window of process with valid rect.
+    """
     st = backend.call("win_gui_status", {})
     if not st.get("ok"):
-        return None
+        return None, None
+
+    screen = st.get("screen") or {}
+    detected_layout_raw = (
+        screen.get("keyboard_layout")
+        or st.get("keyboard_layout")
+        or screen.get("input_lang")
+        or ""
+    )
+    detected_layout = str(detected_layout_raw).strip() or None
+
     want = normalize_process_name(process).lower()
-    for w in st.get("windows") or []:
-        if normalize_process_name(str(w.get("process", ""))).lower() == want:
-            rect = w.get("rect")
-            if isinstance(rect, list) and len(rect) == 4 and rect[2] > 0 and rect[3] > 0:
-                return [int(v) for v in rect]
-    return None
+    if not want:
+        return None, detected_layout
+
+    active_proc = normalize_process_name(str(screen.get("active_process", ""))).lower()
+    active_title = str(screen.get("active_window", ""))
+    candidates = [
+        w for w in (st.get("windows") or [])
+        if normalize_process_name(str(w.get("process", ""))).lower() == want
+    ]
+
+    # 1. Active foreground window match.
+    if active_proc == want:
+        for w in candidates:
+            if str(w.get("title", "")) == active_title:
+                r = _valid_rect(w.get("rect"))
+                if r is not None:
+                    return r, detected_layout
+
+    # 2. First non-minimized window match.
+    for w in candidates:
+        if not w.get("minimized", False):
+            r = _valid_rect(w.get("rect"))
+            if r is not None:
+                return r, detected_layout
+
+    # 3. Any matching window with valid rect.
+    for w in candidates:
+        r = _valid_rect(w.get("rect"))
+        if r is not None:
+            return r, detected_layout
+
+    return None, detected_layout
+
+
+def _find_window_rect(backend: GuiBackend, process: str) -> list[int] | None:
+    rect, _layout = _inspect_runtime_context(backend, process)
+    return rect
 
 
 def win_gui_run_macro(
@@ -669,8 +732,12 @@ def win_gui_run_macro(
     lease = coord.exclusive(agent_id=agent_id, label=f"macro:{macro_name}") if coord is not None else nullcontext()
     with lease:
         rect = active_window_rect
-        if rect is None:
-            rect = _find_window_rect(backend, str(profile.get("process", "")))
+        detected_layout: str | None = None
+        if rect is None or keyboard_layout is None:
+            ctx_rect, detected_layout = _inspect_runtime_context(backend, str(profile.get("process", "")))
+            if rect is None:
+                rect = ctx_rect
+        effective_layout = keyboard_layout if keyboard_layout is not None else detected_layout
 
         try:
             compiled = compile_macro(
@@ -682,7 +749,7 @@ def win_gui_run_macro(
                 strict_process_guard=strict_process_guard,
                 allow_destructive=allow_destructive,
                 confirm=confirm,
-                keyboard_layout=keyboard_layout,
+                keyboard_layout=effective_layout,
                 expected_layout_hash=expected_layout_hash,
                 want_shot=want_shot,
             )
@@ -698,6 +765,37 @@ def win_gui_run_macro(
 
         resp = backend.call("win_gui_batch", compiled["payload"])
     if resp.get("ok"):
+        # Enforce final SPA exclude_title / title_regex post-condition against resp["screen"].
+        last_step = compiled["step_map"][-1] if compiled["step_map"] else None
+        if last_step and last_step.get("kind") in ("post_condition", "macro_post_condition"):
+            excl = str(last_step.get("exclude_title") or "").strip()
+            treg = str(last_step.get("title_regex") or "").strip()
+            if excl or treg:
+                actual_title = str((resp.get("screen") or {}).get("active_window", ""))
+                mismatch_reason = ""
+                if excl and excl.lower() in actual_title.lower():
+                    mismatch_reason = f"active_window {actual_title!r} still contains excluded substring {excl!r}"
+                elif treg and not re.search(treg, actual_title):
+                    mismatch_reason = f"active_window {actual_title!r} did not match title_regex {treg!r}"
+                if mismatch_reason:
+                    return {
+                        "ok": False,
+                        "dry_run": False,
+                        "process": compiled["process"],
+                        "macro": macro_name,
+                        "error_code": "post_condition_mismatch",
+                        "error": f"Final post-condition failed: {mismatch_reason}",
+                        "actual_active_window": actual_title,
+                        "failed_batch_index": last_step["batch_index"],
+                        "failed_step": last_step,
+                        "completed_steps": resp.get("completed_steps", len(compiled["payload"]["steps"])),
+                        "anchor_tried": last_step.get("anchor_tried", ""),
+                        "fallback_candidates": last_step.get("fallback_candidates", []),
+                        "hint": "Final active_window failed SPA exclude_title/title_regex check; inspect screen and re-plan.",
+                        "warnings": compiled["warnings"],
+                        "raw_response": resp,
+                    }
+
         return {
             "ok": True,
             "dry_run": False,

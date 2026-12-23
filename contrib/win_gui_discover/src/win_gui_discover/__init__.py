@@ -24,6 +24,7 @@ from .safety import (
     SafetyVerdict,
     check_dangerous_hotkey,
     check_destructive_label,
+    redact_user_path,
     sanitize_untrusted_text,
 )
 from .schema import (
@@ -76,6 +77,7 @@ __all__ = [
     "profile_filename",
     "profile_path_for",
     "query_profile",
+    "redact_user_path",
     "sanitize_untrusted_text",
     "save_profile",
     "slugify_action_name",

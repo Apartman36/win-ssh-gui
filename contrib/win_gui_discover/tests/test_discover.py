@@ -299,3 +299,23 @@ def test_discover_passive_with_coordinated_backend_never_upgrades_to_focus():
     assert res["ok"] is False
     assert res["error_code"] == "wrong_target"
     assert all(name != "win_gui_focus" for name, _ in raw.calls)
+
+
+def test_discover_redacts_user_home_executable_path():
+    backend = _notepad_mock()
+
+    def probe_per_user(**_kwargs):
+        return {
+            "ok": True,
+            "window": {
+                "title": "Untitled - Notepad",
+                "framework_id": "WinUI3",
+                "executable": r"C:\Users\alice\AppData\Local\Programs\CustomApp\app.exe",
+                "file_version": "2.0.0",
+            },
+            "elements": [],
+        }
+
+    res = win_gui_discover(backend, process="Notepad", mode="passive", probe_fn=probe_per_user)
+    assert res["ok"] is True
+    assert res["profile"]["executable"] == r"%USERPROFILE%\AppData\Local\Programs\CustomApp\app.exe"

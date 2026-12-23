@@ -29,7 +29,7 @@ Builds cleanly **on top of `win-ssh-gui` v2.5.0** with **zero mandatory runtime 
   - `cli.py` — command-line interface (`validate-profile`, `list-profiles`, `probe-uia`, `discover`, `run-macro`, `mcp`).
 - **`profiles/notepad_11.2607.14.0.json`** — real validated profile captured from Windows 11 Notepad `11.2607.14.0`.
 - **`benchmarks/`**, **[`BENCHMARK.md`](BENCHMARK.md)** & **[`BENCHMARK_BROWSER.md`](BENCHMARK_BROWSER.md)** — reproducible Notepad benchmark + live Firefox/GitHub SPA benchmark (exact `win-ssh-gui v2.5.0` metrics + concurrency stress test).
-- **`tests/`** — 109 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup (incl. browser truncation & hidden context menu filtering), macro compilation/`dry_run`/errors (incl. layout-sensitive hotkeys & SPA title hints), concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
+- **`tests/`** — 114 unit tests covering schema validation, destructive deny-list & path redaction, menu parsing, discovery/cleanup (incl. browser truncation & hidden context menu filtering), macro compilation/`dry_run`/errors (incl. auto-detected layout-sensitive hotkeys, multi-window rect priority & final SPA `exclude_title`/`title_regex` enforcement), concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`compact=true`, `win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
 
 ## Architecture & Compatibility Notes (win-ssh-gui v2.5.0)
 
@@ -102,7 +102,7 @@ python -m win_gui_discover.mcp_server --upstream-cmd "win-ssh-gui-mcp --local" -
 ```
 
 Exposed MCP tools:
-- `win_gui_discover(process?, hwnd?, mode="passive"|"menus", depth?, max_elements?, max_menus?, timeout_ms?, uia_enrich?, version?, allow_labels?, save?, output_path?, agent_id?)`
+- `win_gui_discover(process?, hwnd?, mode="passive"|"menus", depth?, max_elements?, max_menus?, timeout_ms?, uia_enrich?, version?, allow_labels?, save?, compact?, output_path?, agent_id?)`
 - `win_gui_run_macro(profile, macro, params?, dry_run?, strict_process_guard?, confirm?, expected_layout_hash?, keyboard_layout?, want_shot?, agent_id?)`
 - `win_gui_paste_slot(agent_id?, text?, expect_process?, paste_delay_ms?, press_enter?, force_overwrite?, use_native_paste?)`
 - `win_gui_concurrency_status()`
@@ -183,4 +183,4 @@ Validated live on Windows 11 Build 26100 (`session_id: 15`, `1920x1080`, `dpi: 1
    - Result: `ok: true`, `steps_done: 6 / 6`, `exec_ms: 1187`, `in_menu_mode: false`, `in_popup_menu: false`.
    - Steps executed: `focus("Notepad")` → `key("Ctrl+O", expect_process="Notepad")` → `wait_for(window_title="Open")` → `wait_for(active_window="Notepad")` → `key("Esc", expect_process="Notepad")` → `wait_for(active_window="Notepad")`.
 4. **Stdio MCP smoke test**: verified `initialize`, `notifications/initialized`, `win_gui_profile_list`, and `win_gui_run_macro(dry_run=true)` over JSON-RPC 2.0 stdin/stdout pipes.
-5. **Unit tests**: `python -m pytest -v` → **109 passed**.
+5. **Unit tests**: `python -m pytest -v` → **114 passed**.

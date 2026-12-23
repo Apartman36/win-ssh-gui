@@ -7,6 +7,7 @@ import pytest
 from win_gui_discover.safety import (
     check_dangerous_hotkey,
     check_destructive_label,
+    redact_user_path,
     sanitize_untrusted_text,
 )
 
@@ -95,3 +96,12 @@ def test_sanitize_untrusted_text():
     raw = "Hello\x00\x1bWorld\x07\tTab"
     assert sanitize_untrusted_text(raw) == "HelloWorld\tTab"
     assert len(sanitize_untrusted_text("x" * 1000, max_len=50)) == 50
+
+
+def test_redact_user_path():
+    assert redact_user_path(r"C:\Users\alice\AppData\Local\Programs\Code.exe") == r"%USERPROFILE%\AppData\Local\Programs\Code.exe"
+    assert redact_user_path("D:/Users/bob/bin/app.exe") == "%USERPROFILE%/bin/app.exe"
+    assert redact_user_path("/Users/carol/Applications/App") == "~/Applications/App"
+    assert redact_user_path("/home/dave/.local/bin/tool") == "~/.local/bin/tool"
+    assert redact_user_path(r"C:\Program Files\WindowsApps\Notepad.exe") == r"C:\Program Files\WindowsApps\Notepad.exe"
+    assert redact_user_path("") == ""

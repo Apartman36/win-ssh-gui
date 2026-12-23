@@ -17,7 +17,7 @@ from .models import (
     slugify_action_name,
     utc_now_iso,
 )
-from .safety import check_destructive_label, sanitize_untrusted_text
+from .safety import check_destructive_label, redact_user_path, sanitize_untrusted_text
 from .schema import merge_profiles, validate_profile
 from .uia_probe import probe_window_uia
 
@@ -594,7 +594,7 @@ def _run_discover_locked(
                 probe_elements = raw_probe_elements
             probe_meta = dict(probe_res.get("window") or {})
             framework = sanitize_untrusted_text(str(probe_meta.get("framework_id", "")))
-            executable = sanitize_untrusted_text(str(probe_meta.get("executable", "")))
+            executable = redact_user_path(sanitize_untrusted_text(str(probe_meta.get("executable", ""))))
             if not detected_version and probe_meta.get("file_version"):
                 detected_version = sanitize_untrusted_text(str(probe_meta["file_version"]))
             if not _rect_valid(win_rect) and _rect_valid(probe_meta.get("rect")):

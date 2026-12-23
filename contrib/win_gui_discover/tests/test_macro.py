@@ -296,3 +296,109 @@ def test_macro_post_condition_checked_for_spa_substring_trap():
     compiled = compile_macro(prof, "spa_global_pc")
     assert any("macro post_condition: SPA substring trap" in w for w in compiled["warnings"])
     assert any("matches title OR process substring" in w for w in compiled["warnings"])
+
+
+def test_auto_detect_keyboard_layout_from_status_and_multiwindow_rect():
+    prof = {
+        "schema_version": "1.0",
+        "process": "firefox",
+        "version": "133.0",
+        "macros": {
+            "go_to_file": {
+                "steps": [
+                    {
+                        "action": "key",
+                        "anchor": "hotkey",
+                        "combo": "t",
+                        "layout_sensitive": True,
+                        "fallbacks": [
+                            {"action": "click", "anchor": "relative_coords", "relative_coords": [0.5, 0.5]},
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+    windows = [
+        {"process": "firefox", "pid": 1, "title": "Old Minimized", "minimized": True, "rect": [0, 0, 400, 300]},
+        {"process": "firefox", "pid": 1, "title": "Active Repo — Mozilla Firefox", "minimized": False, "rect": [100, 200, 1000, 800]},
+    ]
+    backend = MockGuiBackend(windows=windows, active_window=windows[1])
+    orig_call = backend.call
+    captured_batch: list[dict] = []
+
+    def with_ru_layout(tool_name, arguments=None):
+        resp = orig_call(tool_name, arguments)
+        if tool_name == "win_gui_status":
+            resp["screen"]["keyboard_layout"] = "RU"
+        elif tool_name == "win_gui_batch":
+            captured_batch.append(dict(arguments or {}))
+        return resp
+
+    backend.call = with_ru_layout  # type: ignore[method-assign]
+    res = win_gui_run_macro(backend, prof, "go_to_file", dry_run=False)
+    assert res["ok"] is True
+    assert res["anchor_audit"][0]["selected"] == "relative_coords"
+    # Active window [100, 200, 1000, 800] midpoint -> (600, 600), NOT minimized [0, 0, 400, 300] (200, 150)!
+    assert captured_batch[0]["steps"][0]["action"] == "click"
+    assert captured_batch[0]["steps"][0]["x"] == 600
+    assert captured_batch[0]["steps"][0]["y"] == 600
+
+    # Explicit keyboard_layout="EN" overrides detected "RU" and uses hotkey 't'.
+    captured_batch.clear()
+    res_en = win_gui_run_macro(backend, prof, "go_to_file", dry_run=False, keyboard_layout="EN")
+    assert res_en["ok"] is True
+    assert res_en["anchor_audit"][0]["selected"] == "hotkey"
+
+
+def test_final_exclude_title_and_title_regex_enforcement():
+    prof = {
+        "schema_version": "1.0",
+        "process": "firefox",
+        "version": "133.0",
+        "macros": {
+            "back_to_root": {
+                "steps": [
+                    {
+                        "action": "key",
+                        "combo": "Alt+Left",
+                        "expect_window": "Apartman36/win-ssh-gui",
+                        "exclude_title": "Pull requests",
+                        "title_regex": r"^Apartman36/win-ssh-gui\b",
+                    }
+                ]
+            },
+            "bad_regex": {
+                "steps": [
+                    {"action": "key", "combo": "Alt+Left", "expect_window": "Repo", "title_regex": "[unclosed"}
+                ]
+            },
+        },
+    }
+
+    # Invalid regex fails fast at compile time.
+    r_bad = win_gui_run_macro(MockGuiBackend(), prof, "bad_regex", dry_run=True)
+    assert r_bad["ok"] is False and r_bad["error_code"] == "invalid_argument"
+
+    # Stuck on "Pull requests · Apartman36/win-ssh-gui" -> post_condition_mismatch (exclude_title).
+    stuck = MockGuiBackend(
+        windows=[{"process": "firefox", "title": "Pull requests · Apartman36/win-ssh-gui", "rect": [0, 0, 1920, 1020]}]
+    )
+    r_excl = win_gui_run_macro(stuck, prof, "back_to_root", dry_run=False)
+    assert r_excl["ok"] is False
+    assert r_excl["error_code"] == "post_condition_mismatch"
+    assert "Pull requests" in r_excl["actual_active_window"]
+
+    # Wrong title that avoids exclude_title but violates title_regex -> post_condition_mismatch.
+    wrong_re = MockGuiBackend(
+        windows=[{"process": "firefox", "title": "Issues · Apartman36/win-ssh-gui", "rect": [0, 0, 1920, 1020]}]
+    )
+    r_re = win_gui_run_macro(wrong_re, prof, "back_to_root", dry_run=False)
+    assert r_re["ok"] is False and r_re["error_code"] == "post_condition_mismatch"
+
+    # Exact root title satisfies both exclude_title and title_regex -> ok=True.
+    ok_back = MockGuiBackend(
+        windows=[{"process": "firefox", "title": "Apartman36/win-ssh-gui - GitHub", "rect": [0, 0, 1920, 1020]}]
+    )
+    r_ok = win_gui_run_macro(ok_back, prof, "back_to_root", dry_run=False)
+    assert r_ok["ok"] is True

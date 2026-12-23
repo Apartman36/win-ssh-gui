@@ -53,6 +53,22 @@ _COMPILED_DEFAULT: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _ACCELERATOR_SEPARATOR_RE = re.compile(r"\t.*$")
+_WIN_USER_PATH_RE = re.compile(r"^[A-Za-z]:([\\/])Users\1[^\\/]+(?=\1|$)", re.IGNORECASE)
+_POSIX_USER_PATH_RE = re.compile(r"^/(?:Users|home)/[^/]+(?=/|$)")
+
+
+def redact_user_path(path: str | None) -> str:
+    """Replace per-user home prefixes (e.g. C:\\Users\\alice\\, /home/alice/) with neutral placeholders."""
+    if not path:
+        return ""
+    s = str(path)
+    m_win = _WIN_USER_PATH_RE.match(s)
+    if m_win:
+        return "%USERPROFILE%" + s[m_win.end() :]
+    m_posix = _POSIX_USER_PATH_RE.match(s)
+    if m_posix:
+        return "~" + s[m_posix.end() :]
+    return s
 
 
 @dataclass(frozen=True)
