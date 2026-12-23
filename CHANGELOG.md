@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.0.0 — 2026-12-23
+Final reference release: 2.6x-5x MCP context diet + `--profile core`, zero-WPF **85.0 KB (`87,040` bytes)** C# `.exe`, physical user kill-switch (`user_interrupted`), 1-command `--auto-init` start, official `SKILL.md`, and CodeQL + OpenSSF Scorecard security automation (**`0` warnings** under `csc.exe /warn:4 /warnaserror /optimize`, **128 unit tests**, **63/63 live Windows 11 local state-oracle checks PASS**, **`+0` GDI / `+0` USER / `+0` Handles / `+0` Threads** across 50-op stress burst):
+
+- **MCP Context Diet & `--profile core` (`mcp/win_ssh_gui_mcp.py`):**
+  - Compressed full 14-tool `tools/list` + `SERVER_INSTRUCTIONS` from **`39,357` -> `15,249` chars (~3.8K tokens, `-61.3%` / `2.58x` lighter)** while preserving 100% Glama Quality A (every parameter retains a crisp 3-7 word `description`, `min`/`max`/`enum`, `outputSchema` strictly on the 4 non-image tools, compact `win_gui_batch.steps` with `additionalProperties: true` and zero `oneOf`/`anyOf`).
+  - Added **`--profile core`** (`WIN_SSH_GUI_PROFILE=core`): exposes the 7 essential tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) in **`7,898` chars (~2.0K tokens, `5.0x` lighter)** while keeping all actions usable inside `win_gui_batch`. Default remains `--profile full` (all 14 tools).
+- **Zero-WPF C# Binary Diet (`99.5 KB -> 85.0 KB`, `windows/win-ssh-gui.cs`, `cli/win-ssh-gui`, CI):**
+  - Removed legacy managed WPF UIA fallback (`RunUiaWalkManaged`) and dropped all 3 WPF assembly references (`UIAutomationClient.dll`, `UIAutomationTypes.dll`, `WindowsBase.dll`) in favor of pure native COM `CUIAutomation8` (`IUIAutomation2`) across Windows 8/10/11/Server.
+  - Moved verbose hint prose out of C# into Python `ERROR_HINTS` (C# emits short `error_code` + structured fields) and simplified internal helpers (`ReqDedupCache`, `SetClipboardTextNoHistory`).
+  - Compiled `win-ssh-gui.exe` dropped from **`101,888 B` (`99.5 KB`) -> `87,040 B` (`85.0 KB`, `-14.6%`)** with `0` warnings / `0` errors; tightened CI binary gate to `<= 88,000` bytes.
+- **Physical User Kill-Switch (`user_interrupted`, `windows/win-ssh-gui.cs`, `mcp/win_ssh_gui_mcp.py`):**
+  - Added fail-closed human-takeover detection across `batch` and `drag`: tracks expected physical cursor position via `GetCursorPos` after each synthetic move/click and immediately aborts with `error_code: "user_interrupted"` (`delta_px`, `threshold_px: 40`, `retryable: false`, guaranteed mouse-up release in `finally`) if the cursor shifts `> 40 px` between steps. Verified live in Session 1 for both `batch` and `drag` with 0 false triggers across all normal actions.
+- **1-Command Start (`--auto-init`), Official `SKILL.md` & Docs Cleanup:**
+  - Added `--auto-init` (`WIN_SSH_GUI_AUTO_INIT=1`) in `--local` MCP mode: automatically invokes `init --local --no-task` (race-safe locked, silent stdio, once per endpoint) if the local listener is uninitialized or unreachable on the first tool call, then seamlessly retries.
+  - Created official root [`SKILL.md`](SKILL.md) for Claude Code, Cursor, Codex, OpenClaw, and Antigravity.
+  - Updated `mcp-config`, `README.md`, `llms.txt`, `docs/SPEC.md`, `docs/SECURITY.md`, and `docs/BENCHMARKS.md` from legacy `uvx --from git+https://...` to PyPI `uvx win-ssh-gui` / `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init`; added `Community Extensions` to `README.md` and explicit core boundaries (`<100 KB`, 0 deps, `<=14` tools, OS-bridge only) to `CONTRIBUTING.md`.
+- **Supply-Chain Security Workflows & Badges (`.github/workflows/`, `README.md`):**
+  - Added official GitHub **CodeQL** Python SAST workflow (`.github/workflows/codeql.yml`) and **OpenSSF Scorecard** workflow (`.github/workflows/scorecard.yml`) with minimal least-privilege permissions (`contents: read` top-level).
+  - Added `PyPI Downloads` and `OpenSSF Scorecard` badges to `README.md`.
+
 ## 2.6.0 — 2026-12-23
 Real-world reliability & safety release driven by a 5-hour IDE automation session (#15) plus L1 UIA hotkey discovery (#16) (**`99.5 KB` / `101,888` bytes `< 100 KB`** single-file C# `.exe`, `0` warnings under `csc.exe /warn:4 /warnaserror`, **122 unit tests**, **60/60 live Windows 11 local state-oracle checks PASS**, **`+0` GDI / `+0` USER / `+0` Handles / `+0` Threads** across 50-op stress burst):
 

@@ -1,4 +1,4 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v2.6.0)
+# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.0.0)
 
 ## 1. Transport Architecture
 
@@ -7,7 +7,7 @@
 ```
 Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH)
    │  Keep-alive TCP 127.0.0.1:<gui_port>     │  Persistent ssh -T -W 127.0.0.1:<gui_port> <ssh_host>
-   │  (TCP_NODELAY, ~1.5 ms median ping)      ▼
+   │  (TCP_NODELAY, ~0.6 ms median ping)      ▼
    │                                       OpenSSH Server on Windows (Session 0)
    └─────────────────────────┬────────────────┘
                              ▼
@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (99.5 KB / 101,888 B C# .exe via csc.exe /warn:4 /warnaserror, ~7 MB idle RAM)
+                (85.0 KB / 87,040 B C# .exe via csc.exe /warn:4 /warnaserror, 0 WPF deps, ~7 MB idle RAM)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap.
@@ -25,12 +25,13 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
   2. Server proves token ownership with `proof = HMAC-SHA256(token, "wsg-srv:" + nonce)` and fresh `server_nonce`.
   3. Client verifies `proof` locally (aborting with `untrusted_listener` if mismatched so the secret is never revealed to a rogue port-squatter) and replies `{"action":"auth","proof":HMAC-SHA256(token,"wsg-cli:"+server_nonce),"keep_alive":true}`.
   4. Once authenticated, subsequent requests on the persistent stream require no plaintext token.
-  5. **Strict default (`v2.5.0`):** Both the listener (`_allowV1 = false`) and clients (`allow_v1_fallback = False`) reject plaintext v1 `"token"` authentication by default (`unauthorized` / `untrusted_listener`) in both `--local` and SSH modes. Legacy v1 fallback requires explicit opt-in (`--allow-v1` on `win-ssh-gui.exe`; `--allow-v1-fallback` or `WIN_SSH_GUI_ALLOW_V1_FALLBACK=1` on CLI/MCP).
-- **Exactly-once `req_id` deduplication & non-retry timeouts (`v2.5.0`):**
+  5. **Strict default:** Both the listener (`_allowV1 = false`) and clients (`allow_v1_fallback = False`) reject plaintext v1 `"token"` authentication by default (`unauthorized` / `untrusted_listener`) in both `--local` and SSH modes. Legacy v1 fallback requires explicit opt-in (`--allow-v1` on `win-ssh-gui.exe`; `--allow-v1-fallback` or `WIN_SSH_GUI_ALLOW_V1_FALLBACK=1` on CLI/MCP).
+- **Exactly-once `req_id` deduplication & non-retry timeouts:**
   - CLI/MCP clients attach a 32-hex UUID4 `req_id` to every request.
   - The listener maintains a bounded LRU/TTL `ReqDedupCache` (256 entries / 16 MB / 60 s TTL, skipping `shutdown`). Duplicate in-flight requests await completion; completed replays return the cached response with `"deduplicated": true` without re-running side effects.
   - `PersistentClient` never retries after `TimeoutError` (which surfaces as `error_code: "read_timeout"`), preventing accidental double clicks/types when a slow action is still executing under `_inputLock`.
 - **Coordinate System:** Process-level `PER_MONITOR_AWARE_V2` plus per-thread `SetThreadDpiAwarenessContext` guards guarantee strict 1:1 physical pixels across screen rects, screenshots, UIA bounds, window rects, and `SendInput`. All synthetic inputs carry `dwExtraInfo = 0x57534732`.
+- **Physical User Kill-Switch (`v3.0.0`):** `batch` and `drag` track the last expected physical cursor position via thread-local state (`GetCursorPos`). If the cursor shifts by **`> 40 px`** (Chebyshev distance `max(|dx|, |dy|)`) between `batch` steps or between `drag` interpolation steps, the listener aborts fail-closed (releasing held mouse buttons in `finally`) and returns `error_code: "user_interrupted"`, `delta_px`, `threshold_px` (`40`), and `failed_step_index` / `completed_steps` for batches.
 
 ---
 
@@ -38,11 +39,11 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
 
 Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
 
-- `init [--local] [--no-task] [--source <path>]`: Compiles `win-ssh-gui.cs` via `csc.exe /warn:4 /optimize` (`99.5 KB`, `<100 KB`, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
-- `doctor [--local]`: Outputs JSON diagnostics (OS, Python, `csc.exe`/WPF or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
-- `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator with properly quoted shell/Windows CLI snippets.
+- `init [--local] [--no-task] [--source <path>]`: Compiles `win-ssh-gui.cs` via `csc.exe /warn:4 /optimize` (**85.0 KB / `87,040` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
+- `doctor [--local]`: Outputs JSON diagnostics (OS, Python, `csc.exe` or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
+- `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator emitting PyPI `uvx --from win-ssh-gui win-ssh-gui-mcp` configs (adding `--local --auto-init` in local mode) with properly quoted shell/Windows CLI snippets.
 - `ping`, `status`, `shot`, `uia`, `wait-for`, `focus`, `click`, `click-uia`, `drag`, `scroll`, `type`, `key`, `clipboard`, `batch`, `shutdown`.
-- Secret-safe text input (`v2.5.0`): `type --text-file <path|->` and `clipboard set --text-file <path|->` read UTF-8 text from a file or `stdin` (`-`) instead of command-line arguments.
+- Secret-safe text input: `type --text-file <path|->` and `clipboard set --text-file <path|->` read UTF-8 text from a file or `stdin` (`-`) instead of command-line arguments.
 
 ---
 
@@ -62,7 +63,7 @@ Captures primary monitor (`monitor: -1`), explicit monitor (`0, 1, ...`), full d
 - **Physical `shot_rect`:** `shot_rect` is strictly physical `[x, y, orig_width, orig_height]`, while `shot_size` is the encoded image `[width, height]`.
 
 ### `uia`
-Walks the foreground window's UI Automation tree (plus visible popup menus/dropdowns via `FindVisiblePopupMenuWindows`) using native COM **`CUIAutomation8` (`IUIAutomation2`)** with `put_ConnectionTimeout(500)` and `put_TransactionTimeout(500)` (falling back to managed `.NET CacheRequest` if COM is unavailable; never uses `TreeScope.Subtree`). Enforces `IsHungAppWindow` (`target_hung`), `RuntimeId` cycle guard, `IsPassword` value redaction, expanded interactive control types (`Button`, `Edit`, `CheckBox`, `RadioButton`, `MenuItem`, `TabItem`, `Hyperlink`, `ListItem`, `ComboBox`, `TreeItem`, `Document`, `Text`, `DataItem`, `Slider`, `Spinner`, `SplitButton`, `HeaderItem`), **`accelerator_key`** (`30006`) & **`access_key`** (`30007`) extraction (omitted when empty), hard outer wall-clock `timeout_ms` (`200..10000`), and `_uiaGate` concurrency cap. Reports `uia_backend: "com_uia8" | "managed"`.
+Walks the foreground window's UI Automation tree (plus visible popup menus/dropdowns via `FindVisiblePopupMenuWindows`) using pure native COM **`CUIAutomation8` (`IUIAutomation2`)** with `put_ConnectionTimeout(500)` and `put_TransactionTimeout(500)` (zero WPF `UIAutomationClient.dll` dependency; never uses `TreeScope.Subtree`). Enforces `IsHungAppWindow` (`target_hung`), `RuntimeId` cycle guard, `IsPassword` value redaction, interactive control types (`Button`, `Edit`, `CheckBox`, `RadioButton`, `MenuItem`, `TabItem`, `Hyperlink`, `ListItem`, `ComboBox`, `TreeItem`, `Document`, `Text`, `DataItem`, `Slider`, `Spinner`, `SplitButton`, `HeaderItem`), **`accelerator_key`** (`30006`) & **`access_key`** (`30007`) extraction (omitted when empty), hard outer wall-clock `timeout_ms` (`200..10000`), and `_uiaGate` concurrency cap. Reports `uia_backend: "com_uia8"`.
 
 ### `wait_for`
 Polls on the Windows side **outside `_inputLock`** until all specified conditions match (`window_title`, `active_window`, structured window selectors `process`/`title_regex`/`exclude_title`/`hwnd`, `uia_text` + optional `role`, `frame_change` + optional `from_frame_hash`/`monitor`/`region`/`capture_active_window`/`max_width`) within `timeout_ms` (`200..30000` top-level; clamped `<= 15000` inside `batch` with a 60 s cumulative budget) at `poll_ms` (`50..2000`, default `200`).
@@ -71,7 +72,7 @@ Polls on the Windows side **outside `_inputLock`** until all specified condition
 
 ### `focus`
 Single-pass `EnumWindows` (or O(1) exact `hwnd` lookup) matching `query` and/or structured selectors (`process`, `title_regex` with 200 ms timeout, `exclude_title`, `hwnd`), skipping suspended `DWM_CLOAKED_APP` ghosts and preferring the current virtual desktop. Supports `state` (`focus`, `maximize`, `minimize`, `restore`, `close`), optional physical `rect`, fail-closed guardrails, and fused `want_shot`.
-- **Safe `state: "close"` (`v2.5.0`):** refuses to close if more than 1 window matches the selector, returning `error_code: "ambiguous_match"`, `matched_count`, and up to 20 `candidates`.
+- **Safe `state: "close"`:** refuses to close if more than 1 window matches the selector, returning `error_code: "ambiguous_match"`, `matched_count`, and up to 20 `candidates`.
 - **Hung & elevation guards:** checks `IsHungAppWindow` (`target_hung`) and `CheckTargetWindowAccess` (`target_elevated`) before mutating.
 - **Windows 11 foreground-lock fallback (`FocusWindowPreserveState`):** verifies `GetForegroundWindow() == hwnd` after `SwitchToThisWindow` + `SetForegroundWindow`. If blocked, safely attaches input threads (`AttachThreadInput` with hung-thread skip and guaranteed `finally` detach), invokes `AllowSetForegroundWindow(-1)` + `BringWindowToTop` + `SetForegroundWindow`, and falls back to a checked unassigned VK `0xE8` `SendVkCombo` (avoiding Alt `0x12` menu bar activation). Reports `focused_verified: true|false` and `focused.hwnd`.
 
@@ -81,7 +82,7 @@ Single-pass `EnumWindows` (or O(1) exact `hwnd` lookup) matching `query` and/or 
 - Both support fused `want_shot` (`shot_max_width`, `shot_active_window`, `shot_annotate`).
 
 ### `drag` / `scroll`
-- `drag`: validates `(x1, y1)` and `(x2, y2)` via `MonitorFromPoint`, enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** (`wrong_target` at start point), checks target access, and wraps button release in `try/finally` so mouse-up is guaranteed even on error.
+- `drag`: validates `(x1, y1)` and `(x2, y2)` via `MonitorFromPoint`, enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** (`wrong_target` at start point), checks target access, checks physical cursor drift (`> 40 px` -> `user_interrupted`) before press, every step, and release, and wraps button release in `try/finally` so mouse-up is guaranteed even on error or user interruption.
 - `scroll`: validates `(x, y)` via `MonitorFromPoint`, enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** (`wrong_target`), and injects vertical (`delta`, `MOUSEEVENTF_WHEEL`) and/or horizontal (**`delta_x`**, `MOUSEEVENTF_HWHEEL`) wheel events.
 
 ### `type` / `key`
@@ -89,21 +90,23 @@ Single-pass `EnumWindows` (or O(1) exact `hwnd` lookup) matching `query` and/or 
 - `key`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (`wrong_target`), strict state-machine combo parser (`+`, `Ctrl++`, `Ctrl+Shift++`, `PageUp`, `CapsLock`, `LWin`, `Apps`, `F1`-`F24`, `Num0`-`Num9`, media/browser keys) with `MapVirtualKey` hardware `wScan`.
 
 ### `clipboard`
-Strictly validates `mode` (`"get"` or `"set"`, else `invalid_argument`), runs on persistent `StaWorker`, enforces fail-closed `expected_layout_hash` / `require_active_console` guardrails, refuses `mode: "get"` with **`error_code: "clipboard_private"`** when `ExcludeClipboardContentFromMonitorProcessing` is present, and verifies `mode: "set"` via STA readback returning **`clipboard_len`** and **`verified: true`** (without empty `text`/`clipboard_text`).
+Strictly validates `mode` (`"get"` or `"set"`, else `invalid_argument`), runs on persistent `StaWorker`, enforces fail-closed `expected_layout_hash` / `require_active_console` guardrails, refuses `mode: "get"` with **`error_code: "clipboard_private"`** when `ExcludeClipboardContentFromMonitorProcessing` is present, and verifies `mode: "set"` via STA readback returning **`clipboard_len`** and **`verified: true`**.
 
 ### `batch` / `sleep` / `shutdown`
-- `batch`: up to 100 steps in one round-trip, non-weakening guardrails, top-level **`expect_process` / `expect_pid` / `expect_hwnd`** inherited by every input step (`click`, `click_uia`, `drag`, `scroll`, `type`, `key`) unless overridden on the step, conditional **`wait_for`** steps executed outside `_inputLock` (`timeout_ms <= 15000`, 60 s cumulative wait budget), nested `batch` rejected (`nested_batch`), `shutdown` forbidden inside `batch`, skips redundant `AttachPostAction` on intermediate steps without `want_shot`, and supports final `want_shot`.
+- `batch`: up to 100 steps in one round-trip, non-weakening guardrails, top-level **`expect_process` / `expect_pid` / `expect_hwnd`** inherited by every input step (`click`, `click_uia`, `drag`, `scroll`, `type`, `key`) unless overridden on the step, physical user kill-switch (`> 40 px` cursor shift between steps -> fail-closed `user_interrupted` with `failed_step_index`/`completed_steps`), conditional **`wait_for`** steps executed outside `_inputLock` (`timeout_ms <= 15000`, 60 s cumulative wait budget), nested `batch` rejected (`nested_batch`), `shutdown` forbidden inside `batch`, skips redundant `AttachPostAction` on intermediate steps without `want_shot`, and supports final `want_shot`.
 
 ---
 
 ## 4. MCP Server Adapter (`win-ssh-gui-mcp`)
 
-Exposes **14 tools** over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` newest-first) with:
+Exposes **14 tools** (`--profile full`, default, **`15,249` chars / ~3.8K tokens**) or **7 main tools** (`--profile core`, **`7,898` chars / ~2.0K tokens**) over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` newest-first) with:
 - `InitializeResult.instructions` (optimal agent loop, physical coordinate formula, error recovery, untrusted screen data rule).
-- 100% parameter descriptions across all tool `inputSchema` (including `win_gui_batch.steps.items` and `outputSchema` properties), strict validators (`_as_bool`, `_as_int`, `_as_str`), standard MCP `title` & `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and JSON-RPC `-32602` for unknown tool names.
+- 100% parameter descriptions across all tool `inputSchema`, compact `win_gui_batch.steps.items` (`additionalProperties: true`, zero `oneOf`/`anyOf`), and all 4 `outputSchema`s; strict validators (`_as_bool`, `_as_int`, `_as_str`); standard MCP `title` & `annotations`; JSON-RPC `-32602` for unknown tool names.
 - **`outputSchema` + `structuredContent` strictly on the 4 non-image tools** (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) when `ok: true`; **never** emitted on `win_gui_shot`, `want_shot` tools, or error responses (preserving Codex CLI image rendering).
-- Policy controls:
-  - `--read-only` / `WIN_SSH_GUI_READ_ONLY=1`: exposes ONLY the **5 read-only tools** (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`).
+- **1-command `--auto-init` (`--local` mode):** automatically invokes `init --local --no-task` (quiet, race-safe locked, once per endpoint) if the local listener is not yet initialized or unreachable on the first tool call, then retries the call seamlessly. Never triggers on `untrusted_listener`, `locked`, `unauthorized`, `read_timeout`, or `user_interrupted`.
+- **Profiles & Policy controls:**
+  - `--profile core` / `WIN_SSH_GUI_PROFILE=core`: exposes the 7 main tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) while keeping all actions usable as steps inside `win_gui_batch`.
+  - `--read-only` / `WIN_SSH_GUI_READ_ONLY=1`: exposes ONLY the **5 read-only tools** (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`; 2 tools when combined with `--profile core`).
   - `--disable-tools <csv>` / `WIN_SSH_GUI_DISABLE_TOOLS`: hides and blocks named tools (`tool_disabled`), enforced per step inside `win_gui_batch` and blocking `win_gui_type(uia_index>0)` when `win_gui_click` is disabled.
   - `--require-active-console` / `WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE=1`: enforces `require_active_console: true` on all 9 mutating tools (including `win_gui_clipboard`).
 
@@ -111,9 +114,10 @@ Exposes **14 tools** over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06
 
 ## 5. Error Codes & Guarantees
 
-Every error response includes structured `error_code`, human-readable `error`, actionable `hint`, and boolean `retryable`:
+Every error response includes structured `error_code`, concise `error`, and (enriched by the MCP adapter via `ERROR_HINTS`) actionable `hint` and boolean `retryable`:
+- `user_interrupted`: physical user moved the mouse `> 40 px` during `batch` or `drag` (`delta_px`, `threshold_px: 40`, `retryable: false`).
 - `unauthorized` / `untrusted_listener`: invalid token, plaintext v1 rejected by v2-only default, or listener failed v2 mutual HMAC authentication challenge (token never sent to rogue listener).
-- `not_initialized`: `--local` listener binary/token not built yet (`win-ssh-gui init --local`).
+- `not_initialized`: `--local` listener binary/token not built yet (`win-ssh-gui init --local` or `--auto-init`).
 - `tool_disabled`: MCP tool (or batch step / `type(uia_index)`) blocked by `--read-only` or `--disable-tools`.
 - `locked`: `OpenInputDesktop` detected lock screen, UAC `Consent.exe` secure desktop, secure screensaver, or disconnected session.
 - `target_elevated` / `input_blocked` / `target_hung`: target runs elevated (UIPI/Admin), `SendInput`/`WM_CLOSE`/`SetWindowPos` blocked by UIPI/UAC, or `IsHungAppWindow` detected an unresponsive window.
@@ -128,4 +132,4 @@ Every error response includes structured `error_code`, human-readable `error`, a
 
 `scripts/bench_e2e.py` is a zero-dependency live E2E functional, multi-app, security, latency, and resource-leak harness supporting `--mode local` (isolated loopback listener, default port `18803`), `--mode ssh` (non-destructive persistent-SSH vs one-shot CLI benchmark), and `--mode orchestrate-ssh` (stage from Linux/macOS onto Windows via SSH, execute `--mode local`, clean up, then run `--mode ssh`).
 
-It compiles an independent WinForms state-oracle application (`WinSshGui-E2E-Oracle`, plus an intentionally hung Win32 window and real Windows 11 Calculator automation) and verifies **60 local + 4 SSH checks** across all **14 MCP tools**, CLI `--text-file`/stdin, security guardrails (`IsPassword` redaction, v2-only default rejecting valid v1 tokens, `untrusted_listener`, `req_id` dedup, global `expect_process`/`expect_pid`/`expect_hwnd` `wrong_target`, batch `wait_for`, structured selectors + ReDoS-safe regex, `clipboard_len`/`verified`, UIA `accelerator_key`/`access_key`, `ambiguous_match`, `point_off_screen`, `nested_batch`, `stale_layout`, `target_hung` in `<300 ms`, occluded `PrintWindow`, `--disable-tools`), and 50-op Win32 GDI/USER/handle stability (`GDI +0`, `USER +0`, `Handles +0`, `Threads +0`).
+It compiles an independent WinForms state-oracle application (`WinSshGui-E2E-Oracle`, plus an intentionally hung Win32 window and real Windows 11 Calculator automation) and verifies **63 local checks** across all **14 MCP tools**, `--profile core`, CLI `--text-file`/stdin, physical user kill-switch (`user_interrupted` in both `batch` and `drag` with guaranteed mouse-up release), security guardrails (`IsPassword` redaction, v2-only default rejecting valid v1 tokens, `untrusted_listener`, `req_id` dedup, global `expect_process`/`expect_pid`/`expect_hwnd` `wrong_target`, batch `wait_for`, structured selectors + ReDoS-safe regex, `clipboard_len`/`verified`, UIA `accelerator_key`/`access_key`, `ambiguous_match`, `point_off_screen`, `nested_batch`, `stale_layout`, `target_hung` in `<300 ms`, occluded `PrintWindow`, `--disable-tools`), and 50-op Win32 GDI/USER/handle stability (`GDI +0`, `USER +0`, `Handles +0`, `Threads +0`).
