@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v2.5.0 — Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v2.6.0 — Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -29,7 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -518,6 +518,7 @@ def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0) -> int:
 
 def estimate_batch_timeout(steps: list) -> int:
     total_ms = 0
+    wait_budget_ms = 0
     for st in steps:
         if not isinstance(st, dict):
             continue
@@ -525,7 +526,11 @@ def estimate_batch_timeout(steps: list) -> int:
         if act == "sleep":
             total_ms += _clamp_wait_ms(st.get("ms", 300), 300)
         elif act == "wait_for":
-            total_ms += min(30000, max(200, _safe_int(st.get("timeout_ms", 5000), 5000))) + 500
+            step_wait = min(15000, max(200, _safe_int(st.get("timeout_ms", 5000), 5000)))
+            rem = max(0, 60000 - wait_budget_ms)
+            used = min(step_wait, rem)
+            wait_budget_ms += used
+            total_ms += used + 500
         elif act == "uia":
             total_ms += min(10000, max(200, _safe_int(st.get("timeout_ms", 2500), 2500))) + 500
         elif act == "click_uia":
@@ -1774,6 +1779,52 @@ def add_guard_args(subparser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_expect_target_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("--expect-process", default="", help="Fail closed (wrong_target) if target window process does not match")
+    subparser.add_argument("--expect-pid", type=int, default=0, help="Fail closed (wrong_target) if target window PID does not match")
+    subparser.add_argument("--expect-hwnd", type=int, default=0, help="Fail closed (wrong_target) if target window HWND does not match")
+
+
+def apply_expect_target_fields(payload: dict, args) -> dict:
+    exp_proc = str(getattr(args, "expect_process", "") or "").strip()
+    exp_pid = int(getattr(args, "expect_pid", 0) or 0)
+    exp_hwnd = int(getattr(args, "expect_hwnd", 0) or 0)
+    if exp_pid < 0 or exp_hwnd < 0:
+        raise ValueError("expect-pid and expect-hwnd must be >= 0")
+    if exp_proc:
+        payload["expect_process"] = exp_proc
+    if exp_pid > 0:
+        payload["expect_pid"] = exp_pid
+    if exp_hwnd > 0:
+        payload["expect_hwnd"] = exp_hwnd
+    return payload
+
+
+def add_window_selector_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("--process", default="", help="Match exact window process name (case-insensitive, optional .exe)")
+    subparser.add_argument("--title-regex", default="", help="Match window title with case-insensitive regex (200 ms timeout)")
+    subparser.add_argument("--exclude-title", default="", help="Exclude windows whose title contains substring (case-insensitive)")
+    subparser.add_argument("--hwnd", type=int, default=0, help="Match exact top-level window HWND")
+
+
+def apply_window_selector_fields(payload: dict, args) -> bool:
+    proc = str(getattr(args, "process", "") or "").strip()
+    title_rx = str(getattr(args, "title_regex", "") or "").strip()
+    excl = str(getattr(args, "exclude_title", "") or "").strip()
+    hwnd = int(getattr(args, "hwnd", 0) or 0)
+    if hwnd < 0:
+        raise ValueError("hwnd must be >= 0")
+    if proc:
+        payload["process"] = proc
+    if title_rx:
+        payload["title_regex"] = title_rx
+    if excl:
+        payload["exclude_title"] = excl
+    if hwnd > 0:
+        payload["hwnd"] = hwnd
+    return bool(proc or title_rx or hwnd > 0)
+
+
 def add_post_shot_args(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument("--shot", default="", help="Save post-action screenshot to this path")
     subparser.add_argument("--png", action="store_true", help="Use PNG for post-action screenshot")
@@ -1819,6 +1870,8 @@ def execute_click_uia(
     double: bool = False,
     middle: bool = False,
     expect_process: str = "",
+    expect_pid: int = 0,
+    expect_hwnd: int = 0,
     wait_ms: int = 350,
     max_items: int = 80,
     depth: int = 8,
@@ -1841,6 +1894,13 @@ def execute_click_uia(
             "error_code": "invalid_argument",
             "error": "click_uia query must not be empty",
         }
+    if int(expect_pid or 0) < 0 or int(expect_hwnd or 0) < 0:
+        return {
+            "ok": False,
+            "action": "click_uia",
+            "error_code": "invalid_argument",
+            "error": "expect_pid and expect_hwnd must be >= 0",
+        }
     if timeout is None:
         timeout = calc_action_timeout(wait_ms, extra_ms=min(10000, max(200, int(timeout_ms))) + 500)
     payload = {
@@ -1861,6 +1921,10 @@ def execute_click_uia(
     exp_proc = str(expect_process or "").strip()
     if exp_proc:
         payload["expect_process"] = exp_proc
+    if int(expect_pid or 0) > 0:
+        payload["expect_pid"] = int(expect_pid)
+    if int(expect_hwnd or 0) > 0:
+        payload["expect_hwnd"] = int(expect_hwnd)
     if want_shot:
         if quality != 82:
             payload["quality"] = int(quality)
@@ -1926,6 +1990,10 @@ def execute_click_uia(
             click_payload["middle"] = True
         if exp_proc:
             click_payload["expect_process"] = exp_proc
+        if int(expect_pid or 0) > 0:
+            click_payload["expect_pid"] = int(expect_pid)
+        if int(expect_hwnd or 0) > 0:
+            click_payload["expect_hwnd"] = int(expect_hwnd)
         apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
         click_resp = send_request(cfg, click_payload, timeout=timeout)
         click_resp["action"] = "click_uia"
@@ -1987,6 +2055,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_shot.add_argument("--virtual-screen", action="store_true")
     p_shot.add_argument("--active-window", action="store_true", help="Capture only the foreground window bounds")
     p_shot.add_argument("--window", default="", help="Capture a background/occluded window by process/title substring via PrintWindow (no focus change)")
+    add_window_selector_args(p_shot)
     p_shot.add_argument("--region", default="", help="Capture explicit physical rect 'x,y,width,height'")
     p_shot.add_argument("--max-width", type=int, default=0, help="Downscale screenshot to max width in px (e.g. 1280 for faster LLM vision; 0 = native)")
     p_shot.add_argument("--annotate", action="store_true", help="Overlay high-contrast Set-of-Marks UIA badges [1..N] and return clickable element indices")
@@ -2001,6 +2070,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window, active window, UIA text, or frame change within bounded timeout")
     p_wait.add_argument("--window-title", default="", help="Wait until any visible window title/process matches substring")
     p_wait.add_argument("--active-window", default="", help="Wait until foreground window title/process matches substring")
+    add_window_selector_args(p_wait)
     p_wait.add_argument("--uia-text", default="", help="Wait until foreground UIA tree contains matching element")
     p_wait.add_argument("--role", default="", help="Optional UIA role filter when using --uia-text")
     p_wait.add_argument("--frame-change", action="store_true", help="Wait until screen luma frame_hash changes")
@@ -2013,8 +2083,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument("--poll-ms", type=int, default=200, help="Poll interval in ms (50..2000)")
     add_post_shot_args(p_wait)
 
-    p_focus = sub.add_parser("focus", parents=[shared], help="Focus or manage a window by process name or title substring")
-    p_focus.add_argument("query")
+    p_focus = sub.add_parser("focus", parents=[shared], help="Focus or manage a window by query or structured selector")
+    p_focus.add_argument("query", nargs="?", default="", help="Optional case-insensitive process name or title substring")
+    add_window_selector_args(p_focus)
     p_focus.add_argument("--state", choices=["focus", "maximize", "minimize", "restore", "close"], default="focus")
     p_focus.add_argument("--rect", default="", help="Optional move/resize physical rect 'x,y,width,height'")
     add_post_shot_args(p_focus)
@@ -2028,7 +2099,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_click.add_argument("--right", action="store_true")
     p_click.add_argument("--double", action="store_true")
     p_click.add_argument("--middle", action="store_true", help="Middle mouse button click")
-    p_click.add_argument("--expect-process", default="", help="Fail closed if target window process does not match this name/substring")
+    add_expect_target_args(p_click)
     p_click.add_argument("--wait-ms", type=int, default=350)
     add_post_shot_args(p_click)
     add_guard_args(p_click)
@@ -2039,7 +2110,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cuia.add_argument("--right", action="store_true")
     p_cuia.add_argument("--double", action="store_true")
     p_cuia.add_argument("--middle", action="store_true", help="Middle mouse button click")
-    p_cuia.add_argument("--expect-process", default="", help="Fail closed if target window process does not match this name/substring")
+    add_expect_target_args(p_cuia)
     p_cuia.add_argument("--wait-ms", type=int, default=350)
     p_cuia.add_argument("--max", type=int, default=80)
     p_cuia.add_argument("--depth", type=int, default=8)
@@ -2055,6 +2126,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_drag.add_argument("--steps", type=int, default=12)
     p_drag.add_argument("--step-ms", type=int, default=15)
     p_drag.add_argument("--right", action="store_true")
+    add_expect_target_args(p_drag)
     p_drag.add_argument("--wait-ms", type=int, default=250)
     add_post_shot_args(p_drag)
     add_guard_args(p_drag)
@@ -2064,6 +2136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scroll.add_argument("y", type=int)
     p_scroll.add_argument("delta", nargs="?", type=int, default=None, help="Vertical wheel delta (positive=up, negative=down)")
     p_scroll.add_argument("--delta-x", type=int, default=0, help="Horizontal wheel delta (positive=right, negative=left)")
+    add_expect_target_args(p_scroll)
     p_scroll.add_argument("--wait-ms", type=int, default=300)
     add_post_shot_args(p_scroll)
     add_guard_args(p_scroll)
@@ -2077,12 +2150,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_type.add_argument("--paste", action="store_true", help="Use Unicode clipboard + Ctrl+V (preserves previous multi-format clipboard)")
     p_type.add_argument("--paste-delay-ms", type=int, default=150, help="Wait before restoring clipboard after Ctrl+V (50..1000 ms)")
     p_type.add_argument("--press-enter", action="store_true", help="Press Enter after typing")
+    add_expect_target_args(p_type)
     p_type.add_argument("--wait-ms", type=int, default=150)
     add_post_shot_args(p_type)
     add_guard_args(p_type)
 
     p_key = sub.add_parser("key", parents=[shared], help="Press key or hotkey combo (e.g. Esc, Enter, Ctrl+K)")
     p_key.add_argument("combo")
+    add_expect_target_args(p_key)
     p_key.add_argument("--wait-ms", type=int, default=200)
     add_post_shot_args(p_key)
     add_guard_args(p_key)
@@ -2095,6 +2170,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_batch = sub.add_parser("batch", parents=[shared], help="Run JSON array of steps in a single round-trip with auto-timeout")
     p_batch.add_argument("steps_json")
+    add_expect_target_args(p_batch)
     add_post_shot_args(p_batch)
     add_guard_args(p_batch)
 
@@ -2146,6 +2222,14 @@ def main(argv=None) -> int:
             payload["active_window"] = True
         if args.window:
             payload["window"] = args.window
+        try:
+            has_win_sel = apply_window_selector_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        if not (args.window or has_win_sel) and args.exclude_title.strip():
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--exclude-title requires --window, --process, --title-regex, or --hwnd"}, ensure_ascii=False))
+            return 2
         if args.annotate:
             payload["annotate"] = True
             payload["annotate_max"] = args.annotate_max
@@ -2171,6 +2255,11 @@ def main(argv=None) -> int:
             payload["window_title"] = args.window_title
         if args.active_window:
             payload["active_window"] = args.active_window
+        try:
+            apply_window_selector_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         if args.uia_text:
             payload["uia_text"] = args.uia_text
             if args.role:
@@ -2196,7 +2285,17 @@ def main(argv=None) -> int:
         timeout = max(20, int(max(200, min(30000, args.timeout_ms)) / 1000.0) + 15)
         shot_dest = args.shot
     elif args.cmd == "focus":
-        payload = {"action": "focus", "query": args.query}
+        payload = {"action": "focus"}
+        if args.query.strip():
+            payload["query"] = args.query
+        try:
+            has_sel = apply_window_selector_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
+        if not (args.query.strip() or has_sel):
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "focus requires query, --process, --title-regex, or --hwnd"}, ensure_ascii=False))
+            return 2
         if args.state != "focus":
             payload["state"] = args.state
         if args.rect:
@@ -2239,8 +2338,11 @@ def main(argv=None) -> int:
             }
             if args.middle:
                 payload["middle"] = True
-        if args.expect_process.strip():
-            payload["expect_process"] = args.expect_process.strip()
+        try:
+            apply_expect_target_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = calc_action_timeout(args.wait_ms)
@@ -2254,6 +2356,8 @@ def main(argv=None) -> int:
             double=args.double,
             middle=args.middle,
             expect_process=args.expect_process,
+            expect_pid=args.expect_pid,
+            expect_hwnd=args.expect_hwnd,
             wait_ms=args.wait_ms,
             max_items=args.max,
             depth=args.depth,
@@ -2279,6 +2383,11 @@ def main(argv=None) -> int:
         return 0 if click_resp.get("ok") else 1
     elif args.cmd == "drag":
         payload = {"action": "drag", "x1": args.x1, "y1": args.y1, "x2": args.x2, "y2": args.y2, "steps": args.steps, "step_ms": args.step_ms, "right": args.right, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        try:
+            apply_expect_target_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         drag_ms = min(100, max(2, int(args.steps))) * min(200, max(5, int(args.step_ms))) + 250
@@ -2289,6 +2398,11 @@ def main(argv=None) -> int:
         payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": s_delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         if args.delta_x:
             payload["delta_x"] = args.delta_x
+        try:
+            apply_expect_target_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = calc_action_timeout(args.wait_ms)
@@ -2321,6 +2435,11 @@ def main(argv=None) -> int:
                 payload["paste_delay_ms"] = args.paste_delay_ms
         if args.press_enter:
             payload["press_enter"] = True
+        try:
+            apply_expect_target_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         if args.paste:
@@ -2330,6 +2449,11 @@ def main(argv=None) -> int:
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        try:
+            apply_expect_target_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = calc_action_timeout(args.wait_ms)
@@ -2363,6 +2487,11 @@ def main(argv=None) -> int:
             print(json.dumps({"ok": False, "error": f"Invalid batch JSON: {exc}"}, ensure_ascii=False))
             return 2
         payload = {"action": "batch", "steps": steps}
+        try:
+            apply_expect_target_fields(payload, args)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": str(exc)}, ensure_ascii=False))
+            return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = estimate_batch_timeout(steps)

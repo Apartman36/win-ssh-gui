@@ -226,7 +226,7 @@ namespace WinSshGuiE2EOracle
             {
                 Name = "OracleBtn",
                 AccessibleName = "OracleBtn",
-                Text = "OracleBtn",
+                Text = "&OracleBtn",
                 Location = new Point(20, 46),
                 Size = new Size(165, 42),
                 UseVisualStyleBackColor = true
@@ -368,6 +368,13 @@ namespace WinSshGuiE2EOracle
             Controls.Add(_lblSlider);
             Controls.Add(_slider);
             Controls.Add(_listBox);
+
+            ContextMenu ctxMenu = new ContextMenu(new MenuItem[]
+            {
+                new MenuItem("&Open", delegate { }, Shortcut.CtrlO),
+                new MenuItem("&Save", delegate { }, Shortcut.CtrlS)
+            });
+            _btnClick.ContextMenu = ctxMenu;
 
             _pulseTimer = new Timer { Interval = 450 };
             _pulseTimer.Tick += OnPulseTimerTick;
@@ -2296,6 +2303,148 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             "v25_cli_text_file_and_stdin", "cli", tf_ok, dt_tf1 + dt_tf2,
             {"typed_match": st_tf.get("input_text") == tf_val, "stdin_clip_match": tf_cb_meta.get("text") == stdin_clip},
             "" if tf_ok else f"tf1={tf1_data} oracle={st_tf.get('input_text')!r} tf2={tf2_data} cb={tf_cb_meta}",
+        )
+
+        # =====================================================================
+        # v2.6.0 LIVE CHECKS (global target guards, batch wait_for, selectors, clipboard verified, UIA accel/access)
+        # =====================================================================
+        _, _, st_v26, _, _ = mcp.call_tool("win_gui_status")
+        scr_v26 = st_v26.get("screen") or {}
+        oracle_pid_live = int(scr_v26.get("active_pid") or oracle_pid or 0)
+        oracle_hwnd_live = int(scr_v26.get("active_hwnd") or 0)
+
+        # V26-1. Global expect_process / expect_pid / expect_hwnd on type, key, scroll, drag, and top-level batch
+        t0_g = time.perf_counter()
+        _, ok_gt, gt_meta, _, _ = mcp.call_tool("win_gui_type", {"text": "SHOULD_NOT_TYPE", "expect_process": "NoSuchProc_26", "wait_ms": 40})
+        _, ok_gk, gk_meta, _, _ = mcp.call_tool("win_gui_key", {"combo": "Backspace", "expect_pid": oracle_pid_live + 99999, "wait_ms": 40})
+        _, ok_gs, gs_meta, _, _ = mcp.call_tool("win_gui_scroll", {"x": scr_x, "y": scr_y, "delta": -120, "expect_hwnd": oracle_hwnd_live + 12345, "wait_ms": 40})
+        _, ok_gd, gd_meta, _, _ = mcp.call_tool("win_gui_drag", {"x1": drag_x1, "y1": drag_y, "x2": drag_x2, "y2": drag_y, "expect_process": "NoSuchProc_26", "wait_ms": 40})
+        _, ok_gb_bad, gb_bad_meta, _, _ = mcp.call_tool("win_gui_batch", {
+            "expect_process": "NoSuchProc_26",
+            "steps": [{"action": "type", "text": "BLOCKED_BATCH"}],
+        })
+        _, ok_gb_ok, gb_ok_meta, _, _ = mcp.call_tool("win_gui_batch", {
+            "expect_process": "OracleApp",
+            "expect_pid": oracle_pid_live,
+            "expect_hwnd": oracle_hwnd_live,
+            "steps": [
+                {"action": "click", "x": inp_cx, "y": inp_cy, "wait_ms": 40},
+                {"action": "type", "text": "v26_guarded_ok", "clear": True, "wait_ms": 60},
+            ],
+        })
+        st_v26_g = _wait_oracle_cond(oracle_state_file, lambda s: s.get("input_text") == "v26_guarded_ok", timeout_s=1.5)
+        dt_g = round((time.perf_counter() - t0_g) * 1000.0, 2)
+        g_ok = (
+            oracle_hwnd_live > 0
+            and (not ok_gt) and gt_meta.get("error_code") == "wrong_target" and bool((gt_meta.get("hit") or {}).get("pid"))
+            and (not ok_gk) and gk_meta.get("error_code") == "wrong_target" and gk_meta.get("expected_pid") == oracle_pid_live + 99999
+            and (not ok_gs) and gs_meta.get("error_code") == "wrong_target" and gs_meta.get("expected_hwnd") == oracle_hwnd_live + 12345
+            and (not ok_gd) and gd_meta.get("error_code") == "wrong_target"
+            and (not ok_gb_bad) and gb_bad_meta.get("error_code") == "wrong_target" and gb_bad_meta.get("failed_step_index") == 0
+            and ok_gb_ok and st_v26_g.get("input_text") == "v26_guarded_ok"
+        )
+        rec.record(
+            "v26_global_expect_target_type_key_scroll_drag_batch", "security", g_ok, dt_g,
+            {
+                "oracle_pid": oracle_pid_live, "oracle_hwnd": oracle_hwnd_live,
+                "type_err": gt_meta.get("error_code"), "key_err": gk_meta.get("error_code"),
+                "scroll_err": gs_meta.get("error_code"), "drag_err": gd_meta.get("error_code"),
+                "batch_bad_err": gb_bad_meta.get("error_code"), "batch_ok": ok_gb_ok,
+            },
+            "" if g_ok else f"gt={gt_meta} gk={gk_meta} gs={gs_meta} gd={gd_meta} gb_bad={gb_bad_meta} gb_ok={gb_ok_meta}",
+        )
+
+        # V26-2. Conditional wait_for inside batch + structured selectors + long quoted path paste in batch
+        quoted_path = '"C:\\Program Files\\AnyLogic 8.9 Personal Learning Edition\\AnyLogic.exe" "C:\\Users\\demo\\TagankaClean_v17.alp"'
+        el_twin2 = next((e for e in elems if e.get("id") == "OracleTwinBtn" or e.get("name") == "OracleTwinBtn"), None)
+        t0_bw = time.perf_counter()
+        if el_twin2 is not None:
+            tw_x, tw_y = el_twin2["center"]
+            _, ok_bw, bw_meta, _, _ = mcp.call_tool("win_gui_batch", {
+                "expect_process": "OracleApp",
+                "steps": [
+                    {"action": "click", "x": tw_x, "y": tw_y, "wait_ms": 80},
+                    {"action": "wait_for", "process": "OracleApp", "title_regex": "Duplicate$", "timeout_ms": 4000, "poll_ms": 80},
+                    {"action": "focus", "process": "OracleApp", "title_regex": "Duplicate$", "state": "close"},
+                    {"action": "focus", "process": "OracleApp", "exclude_title": "Duplicate", "state": "focus"},
+                    {"action": "click", "x": inp_cx, "y": inp_cy, "wait_ms": 50},
+                    {"action": "type", "text": quoted_path, "clear": True, "paste": True, "paste_delay_ms": 180, "wait_ms": 80},
+                ],
+            })
+            st_qp = _wait_oracle_cond(oracle_state_file, lambda s: s.get("input_text") == quoted_path, timeout_s=1.5)
+            dt_bw = round((time.perf_counter() - t0_bw) * 1000.0, 2)
+            bw_ok = ok_bw and bw_meta.get("steps_done") == 6 and st_qp.get("input_text") == quoted_path
+            rec.record(
+                "v26_batch_wait_for_selectors_and_quoted_path_paste", "win_gui_batch", bw_ok, dt_bw,
+                {"steps_done": bw_meta.get("steps_done"), "quoted_path_len": len(quoted_path), "exact_match": st_qp.get("input_text") == quoted_path},
+                "" if bw_ok else f"bw={bw_meta} got={st_qp.get('input_text')!r}",
+            )
+        else:
+            rec.record("v26_batch_wait_for_selectors_and_quoted_path_paste", "win_gui_batch", False, 0.0, {}, "OracleTwinBtn not found")
+
+        # V26-3. Structured window selectors on focus, shot, wait_for + invalid regex & ReDoS guard
+        t0_sel = time.perf_counter()
+        _, ok_sf, sf_meta, _, _ = mcp.call_tool("win_gui_focus", {"process": "OracleApp", "title_regex": "^WinSshGui.*Oracle$", "exclude_title": "Duplicate"})
+        _, ok_ss, ss_meta, ss_img, _ = mcp.call_tool("win_gui_shot", {"process": "OracleApp", "title_regex": "E2E-Oracle", "exclude_title": "Duplicate", "max_width": 640})
+        _, ok_sw, sw_meta, _, _ = mcp.call_tool("win_gui_wait_for", {"process": "OracleApp", "hwnd": oracle_hwnd_live, "title_regex": "Oracle$", "timeout_ms": 2000})
+        _, ok_srx_bad, srx_bad_meta, _, _ = mcp.call_tool("win_gui_focus", {"title_regex": "[unclosed"})
+        dt_sel = round((time.perf_counter() - t0_sel) * 1000.0, 2)
+        sel_ok = (
+            ok_sf and (sf_meta.get("focused") or {}).get("hwnd") == oracle_hwnd_live
+            and ok_ss and ss_img is not None and (ss_meta.get("captured_window") or {}).get("hwnd") == oracle_hwnd_live
+            and ok_sw and sw_meta.get("matched") is True
+            and (not ok_srx_bad) and srx_bad_meta.get("error_code") == "invalid_argument"
+        )
+        rec.record(
+            "v26_structured_selectors_focus_shot_wait_for_and_regex", "selectors", sel_ok, dt_sel,
+            {"focus_hwnd": (sf_meta.get("focused") or {}).get("hwnd"), "shot_bg": (ss_meta.get("captured_window") or {}).get("background"), "wait_matched": sw_meta.get("matched"), "bad_regex_err": srx_bad_meta.get("error_code")},
+            "" if sel_ok else f"sf={sf_meta} ss={ss_meta} sw={sw_meta} bad_rx={srx_bad_meta}",
+        )
+
+        # V26-4. clipboard mode='set' returns clipboard_len & verified=True (direct and inside batch, no empty clipboard_text)
+        t0_cbv = time.perf_counter()
+        cb_str1 = "v26_direct_clip_verify_2026"
+        cb_str2 = "v26_batch_clip_verify"
+        _, ok_cbd, cbd_meta, _, _ = mcp.call_tool("win_gui_clipboard", {"mode": "set", "text": cb_str1})
+        _, ok_cbb, cbb_meta, _, _ = mcp.call_tool("win_gui_batch", {"steps": [{"action": "clipboard", "mode": "set", "text": cb_str2}]})
+        _, ok_cbg, cbg_meta, _, _ = mcp.call_tool("win_gui_clipboard", {"mode": "get"})
+        dt_cbv = round((time.perf_counter() - t0_cbv) * 1000.0, 2)
+        cbv_ok = (
+            ok_cbd and cbd_meta.get("clipboard_len") == len(cb_str1) and cbd_meta.get("verified") is True and "text" not in cbd_meta
+            and ok_cbb and cbb_meta.get("clipboard_len") == len(cb_str2) and cbb_meta.get("verified") is True and "clipboard_text" not in cbb_meta
+            and ok_cbg and cbg_meta.get("text") == cb_str2 and cbg_meta.get("clipboard_len") == len(cb_str2)
+        )
+        rec.record(
+            "v26_clipboard_set_verified_and_len_direct_and_batch", "win_gui_clipboard", cbv_ok, dt_cbv,
+            {"direct_len": cbd_meta.get("clipboard_len"), "direct_verified": cbd_meta.get("verified"), "batch_len": cbb_meta.get("clipboard_len"), "batch_verified": cbb_meta.get("verified"), "batch_has_empty_text": "clipboard_text" in cbb_meta},
+            "" if cbv_ok else f"cbd={cbd_meta} cbb={cbb_meta} cbg={cbg_meta}",
+        )
+
+        # V26-5. UIA accelerator_key & access_key extraction (omitted when empty)
+        t0_ak = time.perf_counter()
+        _, ok_ak1, ak1_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 80, "depth": 8, "timeout_ms": 2500})
+        ak1_elems = ak1_meta.get("elements") or []
+        el_btn_ak = next((e for e in ak1_elems if e.get("id") == "OracleBtn" or e.get("name") == "OracleBtn"), None)
+        el_inp_ak = next((e for e in ak1_elems if e.get("id") == "OracleInput"), None)
+        # Right-click OracleBtn to open native Win32 #32768 ContextMenu with Shortcut.CtrlO / CtrlS
+        open_accel = ""
+        open_access = ""
+        mcp.call_tool("win_gui_click", {"x": btn_cx, "y": btn_cy, "right": True, "wait_ms": 180})
+        _, ok_ak2, ak2_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 80, "depth": 8, "timeout_ms": 2500})
+        mcp.call_tool("win_gui_key", {"combo": "Esc", "wait_ms": 80})
+        if ok_ak2:
+            el_open = next((e for e in (ak2_meta.get("elements") or []) if e.get("role") == "MenuItem" and "Open" in str(e.get("name", ""))), None)
+            if el_open:
+                open_accel = str(el_open.get("accelerator_key") or "")
+                open_access = str(el_open.get("access_key") or "")
+        dt_ak = round((time.perf_counter() - t0_ak) * 1000.0, 2)
+        btn_access = str((el_btn_ak or {}).get("access_key") or "")
+        inp_omits_empty = (el_inp_ak is not None) and ("accelerator_key" not in el_inp_ak) and ("access_key" not in el_inp_ak)
+        ak_ok = ok_ak1 and bool(btn_access) and ("ctrl+o" in open_accel.lower()) and inp_omits_empty
+        rec.record(
+            "v26_uia_accelerator_key_and_access_key", "win_gui_uia", ak_ok, dt_ak,
+            {"btn_access_key": btn_access, "open_accelerator_key": open_accel, "open_access_key": open_access, "inp_omits_empty": inp_omits_empty},
+            "" if ak_ok else f"btn={el_btn_ak} open_accel={open_accel!r} open_access={open_access!r} inp={el_inp_ak}",
         )
 
         # =====================================================================

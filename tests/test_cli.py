@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v2.5.0 keep-alive, mutual HMAC auth, req_id dedup, --text-file, SoM, wait_for & PrintWindow)."""
+"""Unit tests for cli/win-ssh-gui (v2.6.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors & batch wait_for)."""
 import base64
 import hashlib
 import hmac
@@ -126,7 +126,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "2.5.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "2.6.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -159,7 +159,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "2.5.0",
+                        "version": "2.6.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -187,15 +187,15 @@ class TestCliV20(unittest.TestCase):
     def tearDown(self):
         self.cli.close_persistent_connection()
 
-    def test_version_is_2_5_0(self):
-        self.assertEqual(self.cli.VERSION, "2.5.0")
+    def test_version_is_2_6_0(self):
+        self.assertEqual(self.cli.VERSION, "2.6.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("2.5.0", p.stdout)
+        self.assertIn("2.6.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -489,7 +489,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "2.5.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "2.6.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -1108,6 +1108,87 @@ class TestCliV20(unittest.TestCase):
         rc3, sent3, _ = self._run_cli_with_mock(["click-uia", "Save", "--expect-process", "notepad"])
         self.assertEqual(rc3, 0)
         self.assertEqual(sent3[0]["expect_process"], "notepad")
+
+    def test_v260_global_expect_target_flags_on_all_input_cmds_and_batch(self):
+        cases = [
+            (["click", "10", "20"], "click"),
+            (["click-uia", "OK"], "click_uia"),
+            (["drag", "10", "20", "30", "40"], "drag"),
+            (["scroll", "100", "200", "-120"], "scroll"),
+            (["type", "hello"], "type"),
+            (["key", "Ctrl+S"], "key"),
+            (["batch", '[{"action":"key","combo":"Enter"}]'], "batch"),
+        ]
+        for base_argv, expected_act in cases:
+            with self.subTest(cmd=expected_act):
+                rc, sent, _ = self._run_cli_with_mock(
+                    base_argv + ["--expect-process", "AnyLogic", "--expect-pid", "4242", "--expect-hwnd", "65536"]
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(sent[0]["action"], expected_act)
+                self.assertEqual(sent[0]["expect_process"], "AnyLogic")
+                self.assertEqual(sent[0]["expect_pid"], 4242)
+                self.assertEqual(sent[0]["expect_hwnd"], 65536)
+
+        for bad_argv in (
+            ["type", "hi", "--expect-pid", "-1"],
+            ["key", "Enter", "--expect-hwnd", "-5"],
+            ["batch", '[{"action":"sleep","ms":10}]', "--expect-pid", "-2"],
+        ):
+            with self.subTest(bad=bad_argv):
+                rc_b, sent_b, out_b = self._run_cli_with_mock(bad_argv)
+                self.assertEqual(rc_b, 2)
+                self.assertEqual(sent_b, [])
+                self.assertEqual(out_b.get("error_code"), "invalid_argument")
+
+    def test_v260_structured_window_selectors_on_focus_shot_and_wait_for(self):
+        rc_f, sent_f, _ = self._run_cli_with_mock([
+            "focus", "--process", "AnyLogic", "--title-regex", "^AnyLogic.*8\\.9", "--exclude-title", "Errors", "--hwnd", "12345"
+        ])
+        self.assertEqual(rc_f, 0)
+        self.assertNotIn("query", sent_f[0])
+        self.assertEqual(sent_f[0]["process"], "AnyLogic")
+        self.assertEqual(sent_f[0]["title_regex"], r"^AnyLogic.*8\.9")
+        self.assertEqual(sent_f[0]["exclude_title"], "Errors")
+        self.assertEqual(sent_f[0]["hwnd"], 12345)
+
+        rc_f_empty, sent_f_empty, out_f_empty = self._run_cli_with_mock(["focus"])
+        self.assertEqual(rc_f_empty, 2)
+        self.assertEqual(sent_f_empty, [])
+        self.assertEqual(out_f_empty.get("error_code"), "invalid_argument")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = Path(tmpdir) / "sel.jpg"
+            rc_s, sent_s, _ = self._run_cli_with_mock([
+                "shot", "-o", str(out_file), "--process", "AnyLogic", "--exclude-title", "Open model"
+            ])
+            self.assertEqual(rc_s, 0)
+            self.assertEqual(sent_s[0]["process"], "AnyLogic")
+            self.assertEqual(sent_s[0]["exclude_title"], "Open model")
+
+            rc_s_bad, sent_s_bad, out_s_bad = self._run_cli_with_mock([
+                "shot", "-o", str(out_file), "--exclude-title", "Errors"
+            ])
+            self.assertEqual(rc_s_bad, 2)
+            self.assertEqual(sent_s_bad, [])
+            self.assertEqual(out_s_bad.get("error_code"), "invalid_argument")
+
+        rc_w, sent_w, _ = self._run_cli_with_mock([
+            "wait-for", "--process", "explorer", "--title-regex", "^Run$", "--exclude-title", "Error", "--hwnd", "777"
+        ])
+        self.assertEqual(rc_w, 0)
+        self.assertEqual(sent_w[0]["process"], "explorer")
+        self.assertEqual(sent_w[0]["title_regex"], "^Run$")
+        self.assertEqual(sent_w[0]["exclude_title"], "Error")
+        self.assertEqual(sent_w[0]["hwnd"], 777)
+
+    def test_v260_estimate_batch_timeout_clamps_wait_for_and_total_budget(self):
+        # Single wait_for clamped to 15000 ms (+500 ms overhead + 15s buffer = 30s)
+        t_one = self.cli.estimate_batch_timeout([{"action": "wait_for", "window_title": "Run", "timeout_ms": 99999}])
+        self.assertEqual(t_one, 30)
+        # 10 x 15000ms wait_for steps capped at 60000ms total wait budget (+ 10*500ms + 15s = 80s)
+        t_many = self.cli.estimate_batch_timeout([{"action": "wait_for", "window_title": "Run", "timeout_ms": 15000} for _ in range(10)])
+        self.assertEqual(t_many, 80)
 
 
 if __name__ == "__main__":
