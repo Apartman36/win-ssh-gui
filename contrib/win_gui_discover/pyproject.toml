@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "win-gui-discover"
+version = "0.1.0"
+description = "MVP App Capability Map layer (win_gui_discover, versioned app profiles, win_gui_run_macro) built on top of win-ssh-gui"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{name = "win-ssh-gui-discover MVP"}]
+dependencies = []
+
+[project.optional-dependencies]
+schema = ["jsonschema>=4.18"]
+dev = ["pytest>=7.0", "jsonschema>=4.18"]
+
+[project.scripts]
+win-gui-discover = "win_gui_discover.cli:main"
+win-gui-discover-mcp = "win_gui_discover.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
