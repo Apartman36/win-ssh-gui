@@ -194,3 +194,22 @@ Each web target ran a **6-step `batch`** over reverse-SSH: `Ctrl+L -> type URL -
 | 8 | **Hugging Face Models** | Web SPA | PASS | 6.92 s | 4,862 ms | 288.5 KB | 4 | Heavy SPA model hub |
 | 9 | **Windows Calculator** | Native UWP | PASS | 2.34 s | 754 ms | 175.5 KB | **40** | Full UIA button tree extracted |
 | 10 | **Windows Notepad** | Native WinUI | FAIL* | 0.30 s | 28 ms | - | 0 | *WinUI cold-start took >1s before `focus` fired (solved by v2.0 `wait_for`) |
+
+---
+
+## Local VLM Computer Use Benchmark (RTX 5060 Ti 16 GB, 8K Context)
+
+Live end-to-end agent loop against `win-ssh-gui v3.1.0` (`--local`, WinForms state-oracle verification, `temperature=0`, max 6 turns per task) running locally on **NVIDIA GeForce RTX 5060 Ti 16 GB** via `llama-server.exe 2.84.0` (CUDA 12, `-c 8192`, zero cloud APIs, zero telemetry):
+
+| Model (GGUF + mmproj) | MCP Profile | Tasks Passed (Oracle) | Turn-1 Prompt Tokens | 8K Context Overflows | Avg Turns | Gen Speed | Peak VRAM |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`Qwen3.5-4B-Q8_0`** (4B, thinking) | **`--profile core` (7 tools)** | **3 / 4 (75%)** | **2,314** | **0** | 3.50 | **76.6 tok/s** | **7.1 GiB** |
+| `Qwen3.5-4B-Q8_0` (4B, thinking) | `--profile full` (14 tools) | 2 / 4 (50%) | 3,977 (+72%) | 2 (HTTP 400) | 3.50 | 75.8 tok/s | 7.1 GiB |
+| **`Qwen3VL-8B-Instruct-Q8_0`** (8B) | **`--profile core` (7 tools)** | **2 / 4 (50%)** | **2,193** | **0** | 4.50 | **45.1 tok/s** | **11.4 GiB** |
+| `Qwen3VL-8B-Instruct-Q8_0` (8B) | `--profile full` (14 tools) | 1 / 4 (25%) | 3,856 (+76%) | 1 (HTTP 400) | 4.75 | 44.0 tok/s | 11.4 GiB |
+
+Key takeaways:
+- **`--profile core` beat `--profile full` on both models**, cutting Turn-1 prompt tokens by **~42%** (`-1,663` tokens) and eliminating 8K context overflows (`0/8` vs `3/8`).
+- **Set-of-Marks (`T4`: `shot --annotate` -> `uia_index` click):** **4 / 4 (100%)** across all runs in exactly 3 turns (`3.56-7.99 s` wall clock, of which MCP tool calls took `< 2.3 s` total across all 4 tasks).
+- **Single-batch Cyrillic + click (`T3`):** **2 / 2 (100%)** in `--profile core` on both models.
+- **4B thinking beat 8B non-thinking** on accuracy (`75%` vs `50%`), throughput (`1.7x` faster), and VRAM (`-4.3 GiB`).
