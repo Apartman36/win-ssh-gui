@@ -1,6 +1,7 @@
 # win-ssh-gui
 
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/win-ssh-gui?color=blue)](https://pypi.org/project/win-ssh-gui/)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui/badges/score.svg)](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-apartman36-win-ssh-gui-fde194cb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
@@ -18,9 +19,10 @@
 
 **2-command local quickstart (Windows / Windows VM, zero SSH):**
 ```powershell
-uvx --from git+https://github.com/Apartman36/win-ssh-gui win-ssh-gui init --local
-uvx --from git+https://github.com/Apartman36/win-ssh-gui win-ssh-gui mcp-config --local --client claude
+uvx win-ssh-gui init --local
+uvx win-ssh-gui mcp-config --local --client claude
 ```
+*(Or `pip install win-ssh-gui` — zero runtime dependencies.)*
 
 ## Why `win-ssh-gui`?
 
