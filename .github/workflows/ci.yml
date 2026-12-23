@@ -29,7 +29,7 @@ jobs:
           $sz = (Get-Item win-ssh-gui.exe).Length
           Write-Host "Compiled win-ssh-gui.exe successfully ($sz bytes)"
           if ($sz -gt 88000) { throw "Unexpected binary size: $sz bytes (limit 88000)" }
-      - name: Run live Windows --local E2E smoke test (v3.0.0)
+      - name: Run live Windows --local E2E smoke test (v3.1.0)
         shell: pwsh
         run: |
           $tmpDir = Join-Path $env:RUNNER_TEMP 'win-ssh-gui-ci-local'
@@ -48,7 +48,7 @@ jobs:
 
             $pingJson = python cli/win-ssh-gui ping --local --gui-port $port --local-dir $tmpDir | Out-String
             $ping = $pingJson | ConvertFrom-Json
-            if (-not $ping.ok -or $ping.version -ne '3.0.0') { throw "ping failed: $pingJson" }
+            if (-not $ping.ok -or $ping.version -ne '3.1.0') { throw "ping failed: $pingJson" }
 
             $statusJson = python cli/win-ssh-gui status --local --gui-port $port --local-dir $tmpDir | Out-String
             $status = $statusJson | ConvertFrom-Json
@@ -113,7 +113,7 @@ jobs:
               assert chal["ok"] and hmac.compare_digest(chal["proof"], exp_srv), chal
               cli_proof = hmac.new(tok.encode(), ("wsg-cli:" + chal["server_nonce"]).encode(), hashlib.sha256).hexdigest()
               auth = send_one({"action": "auth", "proof": cli_proof, "keep_alive": True})
-              assert auth["ok"] and auth.get("version") == "3.0.0", auth
+              assert auth["ok"] and auth.get("version") == "3.1.0", auth
               rid = secrets.token_hex(16)
               p1 = send_one({"action": "ping", "req_id": rid, "keep_alive": True})
               p2 = send_one({"action": "ping", "req_id": rid, "keep_alive": True})
@@ -144,7 +144,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Syntax & CLI checks
         run: |
-          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py win_ssh_gui/entry.py
+          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py win_ssh_gui/entry.py win_ssh_gui/recipes.py
           python3 cli/win-ssh-gui --version
           python3 cli/win-ssh-gui --help >/dev/null
           python3 cli/win-ssh-gui init --help >/dev/null
@@ -162,7 +162,7 @@ jobs:
           whl = glob.glob("dist-wheel/*.whl")[0]
           with zipfile.ZipFile(whl) as zf:
               names = set(zf.namelist())
-          for req in ("win_ssh_gui/data/win-ssh-gui", "win_ssh_gui/data/win_ssh_gui_mcp.py", "win_ssh_gui/data/win-ssh-gui.cs"):
+          for req in ("win_ssh_gui/recipes.py", "win_ssh_gui/data/win-ssh-gui", "win_ssh_gui/data/win_ssh_gui_mcp.py", "win_ssh_gui/data/win-ssh-gui.cs"):
               assert req in names, f"Missing {req} in built wheel: {sorted(names)}"
           print("sdist -> wheel packaging check passed:", whl)
           EOF
@@ -194,7 +194,7 @@ jobs:
           lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
           assert len(lines) == 6, lines
           assert lines[0]["result"]["serverInfo"]["name"] == "win-ssh-gui"
-          assert lines[0]["result"]["serverInfo"]["version"] == "3.0.0"
+          assert lines[0]["result"]["serverInfo"]["version"] == "3.1.0"
           assert lines[0]["result"]["protocolVersion"] == "2025-11-25"
           instr = lines[0]["result"]["instructions"]
           assert isinstance(instr, str) and len(instr) > 50
@@ -216,7 +216,11 @@ jobs:
           core_lines = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
           core_tools = core_lines[2]["result"]["tools"]
           assert len(core_tools) == 7, [t["name"] for t in core_tools]
-          print(f"MCP JSON-RPC checks passed (14 tools={ctx_chars} chars, 7 core, 4 outputSchemas, 5 read-only)")
+          p_rec = subprocess.run([sys.executable, "mcp/win_ssh_gui_mcp.py", "--local", "--recipes"], input=reqs, capture_output=True, text=True, check=True)
+          rec_lines = [json.loads(l) for l in p_rec.stdout.strip().splitlines()]
+          rec_tools = rec_lines[2]["result"]["tools"]
+          assert len(rec_tools) == 15 and any(t["name"] == "win_gui_recipe" for t in rec_tools), [t["name"] for t in rec_tools]
+          print(f"MCP JSON-RPC checks passed (14 tools={ctx_chars} chars, 7 core, 15 --recipes, 4 outputSchemas, 5 read-only)")
           EOF
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests -v

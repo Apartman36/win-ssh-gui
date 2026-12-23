@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v3.0.0`)
+# Security Model & OS Boundaries (`v3.1.0`)
 
 ## Threat Model
 
@@ -39,6 +39,7 @@
    - `--disable-tools` hides & rejects named tools (`tool_disabled`), including per-step enforcement inside `win_gui_batch` and blocking `win_gui_type(uia_index>0)` when `win_gui_click` is disabled; `--require-active-console` enforces active-console checks on all 9 mutating tools (including `win_gui_clipboard`).
    - `--auto-init` in `--local` mode is strictly locked to once per endpoint and refuses to trigger on `untrusted_listener`, `unauthorized`, `locked`, `read_timeout`, or `user_interrupted`.
    - `FocusWindowPreserveState` guarantees `AttachThreadInput` detachment in `finally`, skips hung threads, and uses checked unassigned VK `0xE8` (never Alt `0x12`) only when required; it remains strictly non-elevated (`RunLevel Limited`) and never bypasses UIPI or UAC.
+   - `--recipes` (`win_gui_recipe`, default off) confines all JSON files strictly inside `recipes_dir` via regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` + `commonpath`, symlink/junction/`O_NOFOLLOW` refusal, atomic temp writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, and per-step `--disable-tools`/`--read-only` checks.
    - Strict type validation rejects `bool("false") -> True`, `str(None) -> "None"`, and invalid clipboard modes; unknown MCP tool names return JSON-RPC `-32602`.
 10. **Zero third-party binaries, zero telemetry & automated supply-chain checks:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**85.0 KB / `87,040` B**, zero WPF/external deps), launched as `Interactive` / `Limited`, with **zero** outbound network calls. Repository verified continuously by GitHub Actions CI, **CodeQL** (Python SAST), and **OpenSSF Scorecard**.
 

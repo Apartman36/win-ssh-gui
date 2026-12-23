@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.1.0 — 2026-12-23
+Official MCP Registry publishing, OpenSSF Best Practices badge, and opt-in safe parameterized recipe layer (`--recipes`) with **zero default token overhead** and **zero C# `.exe` bloat** (**`87,040` bytes / `85.0 KB`**, `0` warnings under `csc.exe /warn:4 /warnaserror /optimize`, **136 unit tests**, **63/63 live Windows 11 local state-oracle checks PASS**):
+
+- **Official MCP Registry & OpenSSF Best Practices (`server.json`, `.github/workflows/publish-pypi.yml`, `README.md`):**
+  - Added root [`server.json`](server.json) conforming to schema `https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json` (`io.github.Apartman36/win-ssh-gui`, PyPI `uvx` stdio package, verified with `mcp-publisher validate server.json`).
+  - Added PyPI ownership verification marker `<!-- mcp-name: io.github.Apartman36/win-ssh-gui -->` and **OpenSSF Best Practices** badge (`bestpractices.dev/projects/18632`) to `README.md`.
+  - Extended `.github/workflows/publish-pypi.yml` with a least-privilege `publish-mcp-registry` job (`needs: publish`, `id-token: write`, `contents: read`) that downloads `mcp-publisher`, validates `server.json`, authenticates via `github-oidc`, and publishes automatically on release / manual dispatch.
+- **Opt-In Safe Recipe Layer (`--recipes`, `win_ssh_gui/recipes.py`, `mcp/win_ssh_gui_mcp.py`):**
+  - Added zero-dependency `win_ssh_gui/recipes.py` (bundled automatically in sdist & wheel and importable both from repo checkouts and installed wheels).
+  - Disabled by default (`--recipes` / `WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir` / `WIN_SSH_GUI_RECIPES_DIR`), keeping default `--profile full` (14 tools, `15,249` chars) and `--profile core` (7 tools, `7,898` chars) at **+0 extra tokens**.
+  - When enabled, exposes 1 compact Glama-A tool **`win_gui_recipe`** (`mode`: `list|get|save|delete|run`, `name`, `process`, `description`, `steps`, `params`, `want_shot`, `dry_run`) with strict regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` containment + symlink/junction/`O_NOFOLLOW` refusal, atomic temp-file writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, recipe `process` -> `expect_process` propagation, `dry_run` compiled batch preview, strict `_as_bool` typing, and full `--disable-tools` / `--read-only` step enforcement via `win_gui_batch`.
+
 ## 3.0.0 — 2026-12-23
 Final reference release: 2.6x-5x MCP context diet + `--profile core`, zero-WPF **85.0 KB (`87,040` bytes)** C# `.exe`, physical user kill-switch (`user_interrupted`), 1-command `--auto-init` start, official `SKILL.md`, and CodeQL + OpenSSF Scorecard security automation (**`0` warnings** under `csc.exe /warn:4 /warnaserror /optimize`, **128 unit tests**, **63/63 live Windows 11 local state-oracle checks PASS**, **`+0` GDI / `+0` USER / `+0` Handles / `+0` Threads** across 50-op stress burst):
 

@@ -3,7 +3,7 @@ name: win-ssh-gui
 description: Control a Windows 10/11 desktop locally (--local --auto-init) or remotely over SSH via the win-ssh-gui CLI or MCP server. Use when the user asks to inspect windows, take screenshots, click/type/drag/scroll in Windows apps, read UIA trees, or automate Windows GUI workflows.
 ---
 
-# win-ssh-gui (v3.0.0)
+# win-ssh-gui (v3.1.0)
 
 Zero-dependency Windows 10/11 GUI bridge (~85 KB single-file C# `.exe`, ~7 MB idle RAM, native `CUIAutomation8`, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, physical user kill-switch).
 
@@ -36,6 +36,7 @@ Zero-dependency Windows 10/11 GUI bridge (~85 KB single-file C# `.exe`, ~7 MB id
 
 - `--profile full` (default): all **14 tools** (~3.8K tokens) — read-only (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`) + mutating (`win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`).
 - `--profile core`: **7 main tools** (~2.0K tokens) — `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain usable as steps inside `win_gui_batch`).
+- `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir <dir>`): opt-in **15th tool** `win_gui_recipe` (`list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for zero context overhead.
 - Safety flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.
 
 ## Safety & Error Recovery

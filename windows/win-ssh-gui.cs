@@ -1463,7 +1463,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "3.0.0";
+        private const string VERSION = "3.1.0";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
