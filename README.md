@@ -221,6 +221,7 @@ Full `v3.0.0` state-oracle + multi-app benchmarks (**63/63 local PASS** + SSH co
 - **Agent Skills:** Start with [`SKILL.md`](SKILL.md) (compatible with Claude Code, Cursor, Codex, OpenClaw, and Antigravity).
 - **OCR / Vision / VLM Grounding:** Pair `win_gui_shot` / `win_gui_uia` with local OCR or grounding models in a separate tool server without inflating the core `.exe`.
 - **App-Specific Workflows:** Build reusable `win_gui_batch` recipes (Excel, 1C, CAD/IDEs, legacy ERP) as standalone skills or wrapper libraries.
+- **[`win-gui-discover`](https://github.com/fdmvivolet/win-gui-discover)** *(by `@fdmvivolet`)*: Standalone App Capability Map, cached JSON profiles, and parameterized macro compiler built on top of `win-ssh-gui` for repetitive legacy desktop workflows.
 
 ---
 
