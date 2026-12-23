@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Windows Listener Correctness & Clipboard Privacy (`windows/win-ssh-gui.cs`):**
+  - Updated `SetClipboardTextNoHistory(text, excludeMonitor)` to attach `ExcludeClipboardContentFromMonitorProcessing` during `type --paste` (matching `docs/SECURITY.md`) and switched `OP_CLIP_SET` (`clipboard set`) to `SetClipboardTextNoHistory(toSet, false)` so clipboard writes skip Windows `Win+V` history and Cloud Clipboard without breaking subsequent `clipboard get`.
+  - Disposed `ClipboardSnapshot.ClonedImage` on exception inside `CaptureClipboardOnSta()` to prevent a GDI `Bitmap` leak if writing to the clipboard throws.
+  - Guarded foreground `_annotMap` / `_annotHwnd` cache updates in `AnnotateBitmapWithUia()` so annotated background `PrintWindow` shots (`shot --window ... --annotate`) do not overwrite the foreground click-by-index cache.
+  - Normalized `action` (`Trim().ToLowerInvariant()`) in `HandleClientWorker()` so uppercase/whitespace `"SHUTDOWN"` properly skips `ReqDedupCache` and closes the connection.
 - **Head-to-Head Windows 11 Benchmarks & Docs (`README.md`, `docs/BENCHMARKS.md`):**
   - Replaced the preliminary comparison table in `README.md` with reproducible same-hardware Windows 11 (`2560x1440`, `ru-RU` layout, WinForms TCP oracle) head-to-head measurements (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`) and added the full methodology, RSS/Private memory breakdown, telemetry audit, and honest trade-offs section to `docs/BENCHMARKS.md`.
   - Temporarily removed the `PyPI Downloads` badge from `README.md` while pypistats indexes the newly published package.
