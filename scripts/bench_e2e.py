@@ -14,16 +14,20 @@ Modes:
 import argparse
 import base64
 import ctypes
+import hashlib
+import hmac
 import json
 import os
 import platform
 import re
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -77,6 +81,7 @@ namespace WinSshGuiE2EOracle
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
         [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, ref RECT lParam);
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetProcessHandleCount(IntPtr hProcess, out uint pdwHandleCount);
@@ -158,6 +163,9 @@ namespace WinSshGuiE2EOracle
         private readonly Label _lblClicks;
         private readonly Button _btnClick;
         private readonly Button _btnPulse;
+        private readonly Button _btnHang;
+        private readonly Button _btnTwin;
+        private Form _twinForm;
         private readonly Label _lblPulse;
         private readonly Panel _pulsePanel;
         private readonly TextBox _txtInput;
@@ -235,6 +243,28 @@ namespace WinSshGuiE2EOracle
                 UseVisualStyleBackColor = true
             };
             _btnPulse.Click += OnPulseBtnClick;
+
+            _btnHang = new Button
+            {
+                Name = "OracleHangBtn",
+                AccessibleName = "OracleHangBtn",
+                Text = "OracleHangBtn",
+                Location = new Point(400, 276),
+                Size = new Size(165, 36),
+                UseVisualStyleBackColor = true
+            };
+            _btnHang.Click += OnHangBtnClick;
+
+            _btnTwin = new Button
+            {
+                Name = "OracleTwinBtn",
+                AccessibleName = "OracleTwinBtn",
+                Text = "OracleTwinBtn",
+                Location = new Point(575, 276),
+                Size = new Size(135, 36),
+                UseVisualStyleBackColor = true
+            };
+            _btnTwin.Click += OnTwinBtnClick;
 
             _pulsePanel = new Panel
             {
@@ -328,6 +358,8 @@ namespace WinSshGuiE2EOracle
             Controls.Add(_lblPulse);
             Controls.Add(_btnClick);
             Controls.Add(_btnPulse);
+            Controls.Add(_btnHang);
+            Controls.Add(_btnTwin);
             Controls.Add(_pulsePanel);
             Controls.Add(lblInput);
             Controls.Add(_txtInput);
@@ -371,6 +403,33 @@ namespace WinSshGuiE2EOracle
         {
             _pulseTimer.Stop();
             _pulseTimer.Start();
+            WriteState();
+        }
+
+        private void OnHangBtnClick(object sender, EventArgs e)
+        {
+            // Intentionally freeze UI thread for 1800ms to test CUIAutomation8 TransactionTimeout=500ms
+            System.Threading.Thread.Sleep(1800);
+            WriteState();
+        }
+
+        private void OnTwinBtnClick(object sender, EventArgs e)
+        {
+            if (_twinForm == null || _twinForm.IsDisposed)
+            {
+                _twinForm = new Form
+                {
+                    Text = "WinSshGui-E2E-Oracle-Duplicate",
+                    Name = "WinSshGuiE2EOracleTwinForm",
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new Point(Location.X + 40, Location.Y + 40),
+                    Size = new Size(460, 320),
+                    BackColor = Color.SteelBlue,
+                    ShowInTaskbar = true
+                };
+                _twinForm.Show();
+                _twinForm.Activate();
+            }
             WriteState();
         }
 
@@ -429,6 +488,10 @@ namespace WinSshGuiE2EOracle
             _closing = true;
             _pollTimer.Stop();
             _pulseTimer.Stop();
+            if (_twinForm != null && !_twinForm.IsDisposed)
+            {
+                try { _twinForm.Close(); } catch (Exception) { }
+            }
             WriteClosedMarker();
         }
 
@@ -540,6 +603,61 @@ namespace WinSshGuiE2EOracle
         }
     }
 
+    internal sealed class HungForm : Form
+    {
+        private readonly string _stateFile;
+        private readonly Timer _freezeTimer;
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private readonly UTF8Encoding _utf8 = new UTF8Encoding(false);
+
+        public HungForm(string stateFile)
+        {
+            _stateFile = stateFile;
+            Text = "WinSshGui-E2E-HungWindow";
+            Name = "WinSshGuiE2EHungForm";
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            Location = new Point(260, 180);
+            Size = new Size(420, 240);
+            BackColor = Color.DarkRed;
+            _freezeTimer = new Timer { Interval = 1800 };
+            _freezeTimer.Tick += OnFreezeTick;
+            Shown += OnHungShown;
+        }
+
+        private void OnHungShown(object sender, EventArgs e)
+        {
+            Activate();
+            BringToFront();
+            if (!string.IsNullOrEmpty(_stateFile))
+            {
+                try
+                {
+                    var st = new Dictionary<string, object>
+                    {
+                        {"pid", Process.GetCurrentProcess().Id},
+                        {"hwnd", Handle.ToInt64()},
+                        {"title", Text},
+                        {"ready", true}
+                    };
+                    string tmp = _stateFile + ".tmp";
+                    File.WriteAllText(tmp, _json.Serialize(st), _utf8);
+                    File.Copy(tmp, _stateFile, true);
+                }
+                catch (Exception) { }
+            }
+            _freezeTimer.Start();
+        }
+
+        private void OnFreezeTick(object sender, EventArgs e)
+        {
+            _freezeTimer.Stop();
+            // Queue an unretrieved message so Windows marks IsHungAppWindow(hwnd) == true after 5s
+            Native.PostMessage(Handle, 0u, IntPtr.Zero, IntPtr.Zero);
+            System.Threading.Thread.Sleep(60000);
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
@@ -551,10 +669,17 @@ namespace WinSshGuiE2EOracle
 
             string stateFile = "";
             int watchPid = 0;
+            bool hangForever = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--state-file" && i + 1 < args.Length) stateFile = args[++i];
                 else if (args[i] == "--watch-pid" && i + 1 < args.Length) int.TryParse(args[++i], out watchPid);
+                else if (args[i] == "--hang-forever") hangForever = true;
+            }
+            if (hangForever)
+            {
+                Application.Run(new HungForm(stateFile));
+                return;
             }
             Application.Run(new OracleForm(stateFile, watchPid));
         }
@@ -630,9 +755,10 @@ def _start_interactive_windows_process(exe_path: Path, arg_str: str, task_name: 
     exe_ps = str(exe_path).replace("'", "''")
     arg_ps = arg_str.replace("'", "''")
     task_ps = task_name.replace("'", "''")
+    act_cmd = f"New-ScheduledTaskAction -Execute '{exe_ps}' -Argument '{arg_ps}'" if arg_ps else f"New-ScheduledTaskAction -Execute '{exe_ps}'"
     ps = f"""
 $ErrorActionPreference = 'Stop'
-$act = New-ScheduledTaskAction -Execute '{exe_ps}' -Argument '{arg_ps}'
+$act = {act_cmd}
 $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $prn = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -737,6 +863,61 @@ def _tcp_raw_exchange(port: int, lines: list, timeout: float = 5.0) -> list:
     return out
 
 
+def _hmac_hex(secret: str, message: str) -> str:
+    return hmac.new(secret.encode("utf-8"), message.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _tcp_v2_exchange(port: int, token: str, lines: list, timeout: float = 5.0) -> list:
+    """Authenticate via v2 mutual HMAC-SHA256 and exchange NDJSON requests on one keep-alive TCP socket."""
+    out = []
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        buf = bytearray()
+
+        def _send_recv(obj: dict) -> dict:
+            raw = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+            sock.sendall(raw)
+            while True:
+                nl = buf.find(b"\n")
+                if nl >= 0:
+                    line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                    del buf[:nl + 1]
+                    return json.loads(line)
+                chunk = sock.recv(65536)
+                if not chunk:
+                    if buf:
+                        return json.loads(buf.decode("utf-8", errors="replace").strip())
+                    raise EOFError("Unexpected EOF from listener")
+                buf.extend(chunk)
+
+        nonce = secrets.token_hex(16)
+        chal = _send_recv({"action": "auth_challenge", "nonce": nonce, "keep_alive": True})
+        if not (chal.get("ok") and chal.get("proof") and chal.get("server_nonce")):
+            raise RuntimeError(f"v2 auth_challenge failed: {chal}")
+        exp_srv = _hmac_hex(token, "wsg-srv:" + nonce)
+        if not hmac.compare_digest(str(chal["proof"]).lower(), exp_srv):
+            raise RuntimeError("v2 server HMAC proof mismatch")
+        cli_proof = _hmac_hex(token, "wsg-cli:" + str(chal["server_nonce"]))
+        auth = _send_recv({"action": "auth", "proof": cli_proof, "keep_alive": True})
+        if not auth.get("ok"):
+            raise RuntimeError(f"v2 auth failed: {auth}")
+
+        for obj in lines:
+            req = dict(obj)
+            req.setdefault("keep_alive", True)
+            out.append(_send_recv(req))
+    return out
+
+
+STRUCTURED_OUTPUT_TOOLS = frozenset({
+    "win_gui_ping",
+    "win_gui_status",
+    "win_gui_uia",
+    "win_gui_clipboard",
+})
+
+
 class McpJsonRpcClient:
     """Real persistent stdio JSON-RPC 2.0 client for mcp/win_ssh_gui_mcp.py."""
 
@@ -792,8 +973,6 @@ class McpJsonRpcClient:
         res = rpc.get("result")
         if not isinstance(res, dict):
             return dt_ms, False, {"ok": False, "rpc_error": rpc.get("error")}, None, rpc
-        if "structuredContent" in res:
-            raise AssertionError(f"Tool {name} unexpectedly returned structuredContent")
         content = res.get("content") or []
         meta = {}
         img = None
@@ -807,6 +986,14 @@ class McpJsonRpcClient:
                 img = blk
                 break
         ok = not bool(res.get("isError"))
+        if ok and name in STRUCTURED_OUTPUT_TOOLS:
+            if not isinstance(res.get("structuredContent"), dict):
+                raise AssertionError(f"Non-image tool {name} missing structuredContent")
+            if img is not None:
+                raise AssertionError(f"Structured-output tool {name} must never return image blocks")
+        else:
+            if "structuredContent" in res:
+                raise AssertionError(f"Tool {name} unexpectedly returned structuredContent (ok={ok})")
         return dt_ms, ok, meta, img, rpc
 
     def close(self) -> None:
@@ -860,10 +1047,11 @@ class BenchRecorder:
         return passed
 
 
-def run_cli_cmd(cli_path: Path, args: list, timeout: int = 25) -> tuple:
+def run_cli_cmd(cli_path: Path, args: list, timeout: int = 25, stdin_text: str = None) -> tuple:
     t0 = time.perf_counter()
     p = subprocess.run(
         [sys.executable, str(cli_path)] + args,
+        input=stdin_text,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -898,15 +1086,24 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
     oracle_cs = tmpdir / "OracleApp.cs"
     oracle_exe = tmpdir / "OracleApp.exe"
     oracle_state_file = tmpdir / "oracle_state.json"
+    hung_state_file = tmpdir / "hung_state.json"
 
     listener_task = f"WinSshGuiE2EBenchListener{gui_port}"
     oracle_task = f"WinSshGuiE2EBenchOracle{gui_port}"
+    hung_task = f"WinSshGuiE2EBenchHung{gui_port}"
+    calc_task = f"WinSshGuiE2EBenchCalc{gui_port}"
     created_listener_task = False
     created_oracle_task = False
+    created_hung_task = False
+    created_calc_task = False
     listener_proc = None
     oracle_proc = None
+    hung_proc = None
+    calc_proc = None
     listener_pid = 0
     oracle_pid = 0
+    hung_pid = 0
+    calc_launched = False
     orig_clipboard = None
     mcp = None
     mcp_policy = None
@@ -926,12 +1123,12 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
     }
 
     try:
-        # 1. Compile C# listener with /warn:4
+        # 1. Compile C# listener with /warn:4 /warnaserror
         csc, wpf = _find_csc()
         t0 = time.perf_counter()
         c1 = subprocess.run(
             [
-                str(csc), "/nologo", "/warn:4", "/optimize", "/target:winexe",
+                str(csc), "/nologo", "/warn:4", "/warnaserror", "/optimize", "/target:winexe",
                 f"/out:{listener_exe}",
                 "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll",
                 f"/r:{wpf / 'UIAutomationClient.dll'}",
@@ -952,10 +1149,10 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         }
         rec.record(
             "build_listener", "build",
-            c1.returncode == 0 and c1_out == "" and 0 < exe_bytes < 65536,
+            c1.returncode == 0 and c1_out == "" and 0 < exe_bytes <= 102400,
             build_ms,
             {"exe_bytes": exe_bytes, "output": c1_out},
-            "" if (c1.returncode == 0 and c1_out == "" and exe_bytes < 65536) else f"rc={c1.returncode} bytes={exe_bytes} out={c1_out}",
+            "" if (c1.returncode == 0 and c1_out == "" and exe_bytes <= 102400) else f"rc={c1.returncode} bytes={exe_bytes} out={c1_out}",
         )
         if c1.returncode != 0:
             raise RuntimeError(f"Listener build failed: {c1_out}")
@@ -965,7 +1162,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         t0 = time.perf_counter()
         c2 = subprocess.run(
             [
-                str(csc), "/nologo", "/warn:4", "/optimize", "/target:winexe",
+                str(csc), "/nologo", "/warn:4", "/warnaserror", "/optimize", "/target:winexe",
                 f"/out:{oracle_exe}",
                 "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll",
                 str(oracle_cs),
@@ -1033,10 +1230,11 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             "mcp_handshake_14_tools", "mcp_protocol",
             (init_resp.get("result") or {}).get("serverInfo", {}).get("version") == expected_version
             and (init_resp.get("result") or {}).get("protocolVersion") == "2025-03-26"
+            and bool((init_resp.get("result") or {}).get("instructions"))
             and len(tools_list) == 14
             and all(isinstance(t.get("annotations"), dict) for t in tools_list),
             init_ms + list_ms,
-            {"tool_count": len(tools_list), "tools": tool_names, "serverInfo": (init_resp.get("result") or {}).get("serverInfo")},
+            {"tool_count": len(tools_list), "has_instructions": bool((init_resp.get("result") or {}).get("instructions")), "tools": tool_names, "serverInfo": (init_resp.get("result") or {}).get("serverInfo")},
         )
 
         # Initial ping to get listener PID and save original clipboard
@@ -1293,6 +1491,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             results["latencies"]["win_gui_uia"]["p50_ms"],
             {
                 "latency": results["latencies"]["win_gui_uia"],
+                "uia_backend": uia_meta.get("uia_backend"),
                 "element_count": len(elems),
                 "found_btn": bool(el_btn), "found_input": bool(el_inp), "found_slider": bool(el_sld),
                 "found_password_control": bool(el_pwd), "found_list_item": bool(el_itm),
@@ -1300,6 +1499,13 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
                 "password_value_field_present": pwd_has_value,
             },
             "" if uia_pass else f"btn={bool(el_btn)} inp={bool(el_inp)} sld={bool(el_sld)} secret_leaked={secret_leaked} pwd_val={pwd_has_value}",
+        )
+        rec.record(
+            "v21_uia_com_uia8_backend", "win_gui_uia",
+            uia_meta.get("uia_backend") == "com_uia8",
+            results["latencies"]["win_gui_uia"]["p50_ms"],
+            {"uia_backend": uia_meta.get("uia_backend")},
+            "" if uia_meta.get("uia_backend") == "com_uia8" else f"Expected com_uia8, got {uia_meta.get('uia_backend')}",
         )
 
         # =====================================================================
@@ -1605,7 +1811,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
 
         # 14b. shutdown blocked inside batch (both MCP layer AND C# listener layer!)
         dt_b2, ok_b2, b2_meta, _, _ = mcp.call_tool("win_gui_batch", {"steps": [{"action": "shutdown"}]})
-        raw_shut = _tcp_raw_exchange(gui_port, [{"token": token_str, "action": "batch", "steps": [{"action": "shutdown"}]}])[0]
+        raw_shut = _tcp_v2_exchange(gui_port, token_str, [{"action": "batch", "steps": [{"action": "shutdown"}]}])[0]
         _, ok_alive, _, _, _ = mcp.call_tool("win_gui_ping")
         b2_ok = (
             (not ok_b2) and b2_meta.get("error_code") == "tool_disabled"
@@ -1654,9 +1860,10 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             {"error_code": n1_meta.get("error_code"), "error": n1_meta.get("error")},
         )
 
-        # S2. Unauthorized (legacy bad token, v2 bad HMAC proof, and CLI mutual-auth untrusted_listener)
+        # S2. Unauthorized (plaintext v1 rejected EVEN with valid token by default, v2 bad HMAC proof, and CLI mutual-auth untrusted_listener)
         t0 = time.perf_counter()
-        unauth_v1 = _tcp_raw_exchange(gui_port, [{"action": "ping", "token": "bad_token_0000000000000000000000"}])[0]
+        unauth_v1_valid = _tcp_raw_exchange(gui_port, [{"action": "ping", "token": token_str}])[0]
+        unauth_v1_bad = _tcp_raw_exchange(gui_port, [{"action": "ping", "token": "bad_token_0000000000000000000000"}])[0]
         unauth_v2 = _tcp_raw_exchange(gui_port, [
             {"action": "auth_challenge", "nonce": "0123456789abcdef0123456789abcdef", "keep_alive": True},
             {"action": "auth", "proof": "0" * 64, "keep_alive": True},
@@ -1666,19 +1873,25 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         _, _, cli_untrusted = run_cli_cmd(cli_path, ["--local", "--gui-port", str(gui_port), "--token-file", str(wrong_tok_file), "ping"])
         dt_n2 = round((time.perf_counter() - t0) * 1000.0, 2)
         unauth_ok = (
-            (not unauth_v1.get("ok")) and unauth_v1.get("error") == "Unauthorized"
-            and len(unauth_v2) == 2 and (not unauth_v2[1].get("ok")) and unauth_v2[1].get("error") == "Unauthorized"
+            (not unauth_v1_valid.get("ok")) and unauth_v1_valid.get("error_code") == "unauthorized"
+            and (not unauth_v1_bad.get("ok")) and unauth_v1_bad.get("error_code") == "unauthorized"
+            and len(unauth_v2) == 2 and (not unauth_v2[1].get("ok")) and unauth_v2[1].get("error_code") == "unauthorized"
             and (not cli_untrusted.get("ok")) and cli_untrusted.get("error_code") == "untrusted_listener"
         )
         rec.record(
             "sec_02_unauthorized_and_mutual_hmac", "security", unauth_ok, dt_n2,
-            {"v1_bad_token": unauth_v1.get("error"), "v2_bad_proof": unauth_v2[1].get("error") if len(unauth_v2) > 1 else None, "cli_wrong_tok_code": cli_untrusted.get("error_code")},
-            "" if unauth_ok else f"v1={unauth_v1} v2={unauth_v2} cli={cli_untrusted}",
+            {
+                "v1_valid_token_rejected": unauth_v1_valid.get("error_code"),
+                "v1_bad_token_rejected": unauth_v1_bad.get("error_code"),
+                "v2_bad_proof": unauth_v2[1].get("error_code") if len(unauth_v2) > 1 else None,
+                "cli_wrong_tok_code": cli_untrusted.get("error_code"),
+            },
+            "" if unauth_ok else f"v1_valid={unauth_v1_valid} v1_bad={unauth_v1_bad} v2={unauth_v2} cli={cli_untrusted}",
         )
 
-        # S3. nested_batch (MCP + C# listener)
+        # S3. nested_batch (MCP + C# listener over v2 HMAC)
         dt_n3, ok_n3, n3_meta, _, _ = mcp.call_tool("win_gui_batch", {"steps": [{"action": "batch", "steps": [{"action": "ping"}]}]})
-        raw_nest = _tcp_raw_exchange(gui_port, [{"token": token_str, "action": "batch", "steps": [{"action": "batch", "steps": [{"action": "ping"}]}]}])[0]
+        raw_nest = _tcp_v2_exchange(gui_port, token_str, [{"action": "batch", "steps": [{"action": "batch", "steps": [{"action": "ping"}]}]}])[0]
         rec.record(
             "sec_03_nested_batch", "security",
             (not ok_n3) and n3_meta.get("error_code") == "nested_batch" and (not raw_nest.get("ok")) and raw_nest.get("error_code") == "nested_batch",
@@ -1705,13 +1918,348 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         st_n5 = _read_oracle_state(oracle_state_file)
         rec.record(
             "sec_05_stale_layout_guard", "security",
-            (not ok_n5) and n5_meta.get("error_code") == "stale_layout" and st_n5.get("clicks") == 4,
+            (not ok_n5) and n5_meta.get("error_code") == "stale_layout" and bool(n5_meta.get("hint")) and st_n5.get("clicks") == 4,
             dt_n5,
-            {"error_code": n5_meta.get("error_code"), "oracle_clicks_unchanged": st_n5.get("clicks") == 4},
+            {"error_code": n5_meta.get("error_code"), "hint": n5_meta.get("hint"), "oracle_clicks_unchanged": st_n5.get("clicks") == 4},
         )
 
         # =====================================================================
-        # DIRECT CLI VERIFICATION (--local --gui-port 18803)
+        # v2.1.0 KERNEL & ERGONOMICS CHECKS
+        # =====================================================================
+        # V1. GetGUIThreadInfo caret telemetry + 1-character dense frame_hash sensitivity
+        mcp.call_tool("win_gui_click", {"x": inp_cx, "y": inp_cy, "wait_ms": 80})
+        dt_gti, ok_gti, gti_meta, _, _ = mcp.call_tool("win_gui_status")
+        gti_scr = gti_meta.get("screen") or {}
+        caret_ok = (
+            ok_gti
+            and isinstance(gti_scr.get("caret_rect"), list) and len(gti_scr["caret_rect"]) == 4
+            and gti_scr.get("in_menu_mode") is False
+        )
+        rec.record(
+            "v21_get_gui_thread_info_caret", "win_gui_status", caret_ok, dt_gti,
+            {"caret_rect": gti_scr.get("caret_rect"), "caret_blinking": gti_scr.get("caret_blinking"), "in_menu_mode": gti_scr.get("in_menu_mode")},
+            "" if caret_ok else f"Missing caret_rect in screen: {gti_scr}",
+        )
+
+        _, ok_fh0, fh0_meta, _, _ = mcp.call_tool("win_gui_shot", {"active_window": True})
+        fh0 = fh0_meta.get("frame_hash", "")
+        dt_fh1, ok_fh1, _, _, _ = mcp.call_tool("win_gui_type", {"text": "Z", "wait_ms": 80})
+        dt_fh2, ok_fh2, fh2_meta, fh2_img, _ = mcp.call_tool("win_gui_shot", {"active_window": True, "if_changed_from": fh0})
+        fh1_ok = ok_fh0 and ok_fh1 and ok_fh2 and (fh2_meta.get("unchanged") is not True) and (fh2_meta.get("frame_hash") != fh0) and (fh2_img is not None)
+        rec.record(
+            "v21_single_char_frame_hash_detect", "win_gui_shot", fh1_ok, dt_fh1 + dt_fh2,
+            {"hash_before": fh0, "hash_after": fh2_meta.get("frame_hash"), "unchanged": fh2_meta.get("unchanged")},
+            "" if fh1_ok else f"Single char edit missed: before={fh0} after={fh2_meta}",
+        )
+
+        # V2. Horizontal scroll (MOUSEEVENTF_HWHEEL) & middle-click (MOUSEEVENTF_MIDDLEDOWN/UP)
+        dt_hw, ok_hw, hw_meta, _, _ = mcp.call_tool("win_gui_scroll", {"x": scr_x, "y": scr_y, "delta": 0, "delta_x": 120, "wait_ms": 60})
+        dt_mc, ok_mc, mc_meta, _, _ = mcp.call_tool("win_gui_click", {"x": scr_x, "y": scr_y, "middle": True, "wait_ms": 60})
+        rec.record(
+            "v21_hwheel_and_middle_click", "win_gui_scroll", ok_hw and ok_mc, dt_hw + dt_mc,
+            {"hwheel_ok": ok_hw, "middle_ok": ok_mc},
+            "" if (ok_hw and ok_mc) else f"hw={hw_meta} mc={mc_meta}",
+        )
+
+        # V3. PrintWindow background capture (minimized -> window_minimized; non-minimized -> PrintWindow succeeds)
+        mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "minimize"})
+        dt_pw1, ok_pw1, pw1_meta, _, _ = mcp.call_tool("win_gui_shot", {"window": "WinSshGui-E2E-Oracle"})
+        mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "restore"})
+        dt_pw2, ok_pw2, pw2_meta, pw2_img, _ = mcp.call_tool("win_gui_shot", {"window": "WinSshGui-E2E-Oracle", "max_width": 640})
+        pw2_raw = base64.b64decode(pw2_img["data"]) if pw2_img else b""
+        pw_ok = (
+            (not ok_pw1) and pw1_meta.get("error_code") == "window_minimized"
+            and ok_pw2 and pw2_img is not None and pw2_raw.startswith(b"\xff\xd8\xff")
+            and (pw2_meta.get("captured_window") or {}).get("background") is True
+        )
+        rec.record(
+            "v21_print_window_background_and_minimized", "win_gui_shot", pw_ok, dt_pw1 + dt_pw2,
+            {"min_error_code": pw1_meta.get("error_code"), "bg_bytes": len(pw2_raw), "captured_window": pw2_meta.get("captured_window")},
+            "" if pw_ok else f"pw1={pw1_meta} pw2={pw2_meta}",
+        )
+
+        # V4. Hung UI thread -> CUIAutomation8 TransactionTimeout=500ms aborts cleanly & recovers!
+        el_hang = next((e for e in elems if e.get("id") == "OracleHangBtn" or e.get("name") == "OracleHangBtn"), None)
+        if el_hang is not None:
+            hx, hy = el_hang["center"]
+            mcp.call_tool("win_gui_click", {"x": hx, "y": hy, "wait_ms": 0})
+            time.sleep(0.15)
+            dt_hu, ok_hu, hu_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 40, "depth": 6, "timeout_ms": 1500})
+            # Wait for 1800ms sleep to finish, then confirm UIA recovers cleanly with 0 stuck slots!
+            time.sleep(2.1)
+            dt_hr, ok_hr, hr_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 40, "depth": 6, "timeout_ms": 2000})
+            hung_ok = (
+                dt_hu < 1700
+                and ((not ok_hu and hu_meta.get("error_code") == "target_hung") or (ok_hu and hu_meta.get("timed_out") is True))
+                and ok_hr and (not hr_meta.get("timed_out")) and len(hr_meta.get("elements") or []) >= 5
+            )
+            rec.record(
+                "v21_hung_app_uia_timeout_and_recovery", "win_gui_uia", hung_ok, dt_hu,
+                {"hung_wall_ms": dt_hu, "hung_timed_out": hu_meta.get("timed_out"), "hung_err": hu_meta.get("error_code"), "recovery_ms": dt_hr, "recovery_nodes": len(hr_meta.get("elements") or [])},
+                "" if hung_ok else f"hung={hu_meta} (dt={dt_hu}) recovery={hr_meta}",
+            )
+
+        # V5. Oversized >1 MB request fails with request_too_large and closes stream cleanly
+        t0_big = time.perf_counter()
+        try:
+            with socket.create_connection(("127.0.0.1", gui_port), timeout=5.0) as sbig:
+                sbig.settimeout(5.0)
+                sbig.sendall(b'{"token":"' + token_str.encode() + b'","action":"ping","pad":"' + (b"A" * (1024 * 1024 + 128)) + b'"}\n')
+                raw_big = sbig.recv(8192)
+                big_resp = json.loads(raw_big.decode("utf-8", errors="replace").splitlines()[0]) if raw_big else {}
+                # Confirm socket closed by server (no stream desync)
+                eof_after = (sbig.recv(1024) == b"")
+        except Exception as exc:
+            big_resp = {"ok": False, "exc": str(exc)}
+            eof_after = True
+        dt_big = round((time.perf_counter() - t0_big) * 1000.0, 2)
+        big_ok = (not big_resp.get("ok")) and big_resp.get("error_code") == "request_too_large" and eof_after
+        rec.record(
+            "sec_06_oversized_request_closes_stream", "security", big_ok, dt_big,
+            {"error_code": big_resp.get("error_code"), "eof_after": eof_after},
+            "" if big_ok else f"big_resp={big_resp} eof_after={eof_after}",
+        )
+
+        # =====================================================================
+        # v2.5.0 LIVE HARDENING & MULTI-APP STRESS CHECKS
+        # =====================================================================
+        # V6. req_id deduplication: replay exact same req_id click -> deduplicated=true, clicks +1 (NOT +2)
+        st_pre_dedup = _read_oracle_state(oracle_state_file)
+        clicks_before_dedup = int(st_pre_dedup.get("clicks", 0))
+        dedup_req_id = uuid.uuid4().hex
+        t0_dd = time.perf_counter()
+        dd_resps = _tcp_v2_exchange(gui_port, token_str, [
+            {"action": "click", "x": btn_cx, "y": btn_cy, "wait_ms": 80, "req_id": dedup_req_id},
+            {"action": "click", "x": btn_cx, "y": btn_cy, "wait_ms": 80, "req_id": dedup_req_id},
+        ])
+        dt_dd = round((time.perf_counter() - t0_dd) * 1000.0, 2)
+        st_after_dedup = _wait_oracle_cond(oracle_state_file, lambda s: s.get("clicks") == clicks_before_dedup + 1, timeout_s=1.5)
+        time.sleep(0.15)
+        st_after_dedup2 = _read_oracle_state(oracle_state_file)
+        dedup_ok = (
+            len(dd_resps) == 2
+            and dd_resps[0].get("ok") is True and dd_resps[0].get("deduplicated") is not True
+            and dd_resps[1].get("ok") is True and dd_resps[1].get("deduplicated") is True
+            and dd_resps[1].get("req_id") == dedup_req_id
+            and st_after_dedup.get("clicks") == clicks_before_dedup + 1
+            and st_after_dedup2.get("clicks") == clicks_before_dedup + 1
+        )
+        rec.record(
+            "v25_req_id_dedup_click", "reliability", dedup_ok, dt_dd,
+            {
+                "req_id": dedup_req_id,
+                "first_dedup": dd_resps[0].get("deduplicated"),
+                "second_dedup": dd_resps[1].get("deduplicated"),
+                "clicks_before": clicks_before_dedup,
+                "clicks_after": st_after_dedup2.get("clicks"),
+            },
+            "" if dedup_ok else f"resps={dd_resps} clicks={clicks_before_dedup}->{st_after_dedup2.get('clicks')}",
+        )
+
+        # V7. expect_process guardrail: wrong_target blocks click, matching process clicks cleanly
+        clicks_before_ep = int(st_after_dedup2.get("clicks", 0))
+        dt_ep1, ok_ep1, ep1_meta, _, _ = mcp.call_tool("win_gui_click", {
+            "x": btn_cx, "y": btn_cy, "expect_process": "NoSuchProcess_XYZ", "wait_ms": 60,
+        })
+        st_ep1 = _read_oracle_state(oracle_state_file)
+        dt_ep2, ok_ep2, ep2_meta, _, _ = mcp.call_tool("win_gui_click", {
+            "x": btn_cx, "y": btn_cy, "expect_process": "OracleApp", "wait_ms": 80,
+        })
+        st_ep2 = _wait_oracle_cond(oracle_state_file, lambda s: s.get("clicks") == clicks_before_ep + 1, timeout_s=1.5)
+        ep_ok = (
+            (not ok_ep1) and ep1_meta.get("error_code") == "wrong_target"
+            and st_ep1.get("clicks") == clicks_before_ep
+            and ok_ep2 and st_ep2.get("clicks") == clicks_before_ep + 1
+        )
+        rec.record(
+            "v25_expect_process_wrong_target_and_match", "win_gui_click", ep_ok, dt_ep1 + dt_ep2,
+            {
+                "wrong_error_code": ep1_meta.get("error_code"),
+                "hit": ep1_meta.get("hit"),
+                "clicks_before": clicks_before_ep,
+                "clicks_after_wrong": st_ep1.get("clicks"),
+                "clicks_after_match": st_ep2.get("clicks"),
+            },
+            "" if ep_ok else f"ep1={ep1_meta} ep2={ep2_meta} clicks={clicks_before_ep}->{st_ep1.get('clicks')}->{st_ep2.get('clicks')}",
+        )
+
+        # V8. focus(state='close') ambiguous_match + PrintWindow genuinely occluded background capture
+        el_twin = next((e for e in elems if e.get("id") == "OracleTwinBtn" or e.get("name") == "OracleTwinBtn"), None)
+        if el_twin is None:
+            _, _, u_ref, _, _ = mcp.call_tool("win_gui_uia", {"max": 100, "depth": 8})
+            el_twin = next((e for e in (u_ref.get("elements") or []) if e.get("id") == "OracleTwinBtn" or e.get("name") == "OracleTwinBtn"), None)
+        if el_twin is not None:
+            tx, ty = el_twin["center"]
+            mcp.call_tool("win_gui_click", {"x": tx, "y": ty, "wait_ms": 150})
+            dt_tw, ok_tw, _, _, _ = mcp.call_tool("win_gui_wait_for", {"window_title": "WinSshGui-E2E-Oracle-Duplicate", "timeout_ms": 3000, "poll_ms": 80})
+            mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle-Duplicate", "state": "focus"})
+            # 8a. Ambiguous close must refuse when 2 windows match "WinSshGui-E2E-Oracle"
+            dt_amb, ok_amb, amb_meta, _, _ = mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "close"})
+            amb_ok = (
+                ok_tw
+                and (not ok_amb) and amb_meta.get("error_code") == "ambiguous_match"
+                and int(amb_meta.get("matched_count", 0)) >= 2
+                and len(amb_meta.get("candidates") or []) >= 2
+            )
+            rec.record(
+                "v25_focus_close_ambiguous_match", "win_gui_focus", amb_ok, dt_amb,
+                {"error_code": amb_meta.get("error_code"), "matched_count": amb_meta.get("matched_count"), "candidates": amb_meta.get("candidates")},
+                "" if amb_ok else f"amb={amb_meta}",
+            )
+            # Close the duplicate twin window cleanly and restore Oracle focus
+            mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle-Duplicate", "state": "close"})
+            time.sleep(0.2)
+            mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "focus"})
+        else:
+            rec.record("v25_focus_close_ambiguous_match", "win_gui_focus", False, 0.0, {}, "OracleTwinBtn not found in UIA")
+
+        # V9. Intentionally hung Win32 window (>5s IsHungAppWindow) -> target_hung in <300ms with 0 leaked threads!
+        st_pre_hung = _read_oracle_state(oracle_state_file)
+        threads_before_hung = int((st_pre_hung.get("listener_stats") or {}).get("threads") or 0)
+        hung_proc, created_hung_task = _start_interactive_windows_process(
+            oracle_exe,
+            f'--hang-forever --state-file "{hung_state_file}"',
+            hung_task,
+            session_id,
+        )
+        hung_info = _read_oracle_state(hung_state_file, min_seq=0, wait_s=12.0)
+        hung_pid = int(hung_info.get("pid", 0))
+        # Focus the window while still alive (before its 1800ms freeze timer fires), then wait until Windows marks it hung (>5s)
+        mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-HungWindow", "state": "focus"})
+        time.sleep(7.2)
+        dt_hf, ok_hf, hf_meta, _, _ = mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-HungWindow"})
+        dt_hs, ok_hs, hs_meta, _, _ = mcp.call_tool("win_gui_shot", {"window": "WinSshGui-E2E-HungWindow"})
+        dt_hu2, ok_hu2, hu2_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 30, "depth": 4, "timeout_ms": 1500})
+        _stop_process_by_pid(hung_pid)
+        hung_pid = 0
+        if created_hung_task:
+            _unregister_task(hung_task)
+            created_hung_task = False
+        time.sleep(0.3)
+        mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "focus"})
+        time.sleep(0.2)
+        st_post_hung = _read_oracle_state(oracle_state_file)
+        threads_after_hung = int((st_post_hung.get("listener_stats") or {}).get("threads") or 0)
+        thread_delta_hung = threads_after_hung - threads_before_hung
+        hung_fast_ok = (
+            (not ok_hf) and hf_meta.get("error_code") == "target_hung" and dt_hf < 300.0
+            and (not ok_hs) and hs_meta.get("error_code") == "target_hung" and dt_hs < 300.0
+            and (not ok_hu2) and hu2_meta.get("error_code") == "target_hung" and dt_hu2 < 300.0
+            and thread_delta_hung <= 1
+        )
+        rec.record(
+            "v25_hung_window_target_hung_fast_0_thread_leak", "reliability", hung_fast_ok, max(dt_hf, dt_hs, dt_hu2),
+            {
+                "focus_ms": dt_hf, "focus_err": hf_meta.get("error_code"),
+                "shot_ms": dt_hs, "shot_err": hs_meta.get("error_code"),
+                "uia_ms": dt_hu2, "uia_err": hu2_meta.get("error_code"),
+                "threads_before": threads_before_hung, "threads_after": threads_after_hung, "thread_delta": thread_delta_hung,
+            },
+            "" if hung_fast_ok else f"focus={hf_meta}({dt_hf}ms) shot={hs_meta}({dt_hs}ms) uia={hu2_meta}({dt_hu2}ms) threads={threads_before_hung}->{threads_after_hung}",
+        )
+
+        # V10. Real Windows 11 Calculator (WinUI 3 / UWP) UIA + Set-of-Marks + 7 + 5 = 12 live check!
+        calc_exe = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "calc.exe"
+        calc_proc, created_calc_task = _start_interactive_windows_process(calc_exe, "", calc_task, session_id)
+        calc_launched = True
+        calc_win_title = ""
+        t0_calc = time.perf_counter()
+        deadline_calc = time.monotonic() + 10.0
+        while time.monotonic() < deadline_calc:
+            _, ok_st_c, st_c_meta, _, _ = mcp.call_tool("win_gui_status")
+            if ok_st_c:
+                for w in st_c_meta.get("windows") or []:
+                    wt = str(w.get("title", ""))
+                    wp = str(w.get("process", "")).lower()
+                    if ("calculator" in wt.lower() or "калькулятор" in wt.lower() or "calculatorapp" in wp):
+                        calc_win_title = wt or wp
+                        break
+            if calc_win_title:
+                break
+            time.sleep(0.25)
+
+        if calc_win_title:
+            mcp.call_tool("win_gui_focus", {"query": calc_win_title, "state": "focus", "rect": [180, 120, 860, 640]})
+            time.sleep(0.3)
+            # 10a. PrintWindow capture of WinSshGui-E2E-Oracle WHILE genuinely occluded behind Calculator (no focus steal!)
+            dt_occ, ok_occ, occ_meta, occ_img, _ = mcp.call_tool("win_gui_shot", {"window": "WinSshGui-E2E-Oracle", "max_width": 640})
+            occ_raw = base64.b64decode(occ_img["data"]) if occ_img else b""
+            _, _, st_after_occ, _, _ = mcp.call_tool("win_gui_status")
+            fg_after_occ = (st_after_occ.get("screen") or {}).get("active_window", "")
+            occ_ok = (
+                ok_occ and occ_img is not None and occ_raw.startswith(b"\xff\xd8\xff") and len(occ_raw) > 2000
+                and (occ_meta.get("captured_window") or {}).get("background") is True
+                and (occ_meta.get("captured_window") or {}).get("title") == "WinSshGui-E2E-Oracle"
+                and "WinSshGui-E2E-Oracle" not in fg_after_occ
+            )
+            results["latencies"]["win_gui_shot_print_window_occluded"] = {"wall_ms": dt_occ, "win_exec_ms": occ_meta.get("exec_ms"), "bytes": len(occ_raw)}
+            rec.record(
+                "v25_print_window_occluded_background", "win_gui_shot", occ_ok, dt_occ,
+                {"bytes": len(occ_raw), "captured_window": occ_meta.get("captured_window"), "fg_preserved": fg_after_occ},
+                "" if occ_ok else f"occ={occ_meta} fg={fg_after_occ!r}",
+            )
+
+            dt_cu, ok_cu, cu_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 120, "depth": 10, "timeout_ms": 3000})
+            dt_csom, ok_csom, csom_meta, csom_img, _ = mcp.call_tool("win_gui_shot", {"active_window": True, "annotate": True, "annotate_max": 80})
+            csom_raw = base64.b64decode(csom_img["data"]) if csom_img else b""
+            calc_elems = csom_meta.get("elements") or []
+            calc_aid = str(csom_meta.get("annotation_id") or "")
+            btn_7 = next((e for e in calc_elems if e.get("id") == "num7Button"), None)
+            btn_plus = next((e for e in calc_elems if e.get("id") == "plusButton"), None)
+            btn_5 = next((e for e in calc_elems if e.get("id") == "num5Button"), None)
+            btn_eq = next((e for e in calc_elems if e.get("id") == "equalButton"), None)
+            btn_clr = next((e for e in calc_elems if e.get("id") in ("clearButton", "clearEntryButton")), None)
+            calc_result_ok = False
+            calc_display = ""
+            if btn_7 and btn_plus and btn_5 and btn_eq:
+                if btn_clr:
+                    mcp.call_tool("win_gui_click", {"uia_index": int(btn_clr["index"]), "annotation_id": calc_aid, "wait_ms": 80})
+                mcp.call_tool("win_gui_click", {"uia_index": int(btn_7["index"]), "annotation_id": calc_aid, "wait_ms": 80})
+                mcp.call_tool("win_gui_click", {"uia_index": int(btn_plus["index"]), "annotation_id": calc_aid, "wait_ms": 80})
+                mcp.call_tool("win_gui_click", {"uia_index": int(btn_5["index"]), "annotation_id": calc_aid, "wait_ms": 80})
+                mcp.call_tool("win_gui_click", {"uia_index": int(btn_eq["index"]), "annotation_id": calc_aid, "wait_ms": 150})
+                _, _, cu_after, _, _ = mcp.call_tool("win_gui_uia", {"max": 80, "depth": 10, "timeout_ms": 2500})
+                for el in cu_after.get("elements") or []:
+                    if el.get("id") == "CalculatorResults" or "12" in str(el.get("name", "")):
+                        if el.get("id") == "CalculatorResults":
+                            calc_display = str(el.get("name", ""))
+                            if "12" in calc_display:
+                                calc_result_ok = True
+                            break
+                if not calc_result_ok:
+                    all_names = " | ".join(str(e.get("name", "")) for e in (cu_after.get("elements") or []))
+                    if "12" in all_names:
+                        calc_result_ok = True
+                        calc_display = calc_display or "matched_in_uia_tree"
+            mcp.call_tool("win_gui_focus", {"query": calc_win_title, "state": "close"})
+            time.sleep(0.25)
+            mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle", "state": "focus"})
+            dt_calc = round((time.perf_counter() - t0_calc) * 1000.0, 2)
+            calc_ok = (
+                ok_cu and cu_meta.get("uia_backend") == "com_uia8" and len(cu_meta.get("elements") or []) >= 15
+                and ok_csom and csom_meta.get("annotated") is True and csom_raw.startswith(b"\xff\xd8\xff")
+                and len(calc_elems) >= 15
+                and calc_result_ok
+            )
+            results["latencies"]["win11_calculator_uia"] = {"wall_ms": dt_cu, "win_exec_ms": cu_meta.get("exec_ms"), "elements": len(cu_meta.get("elements") or [])}
+            results["latencies"]["win11_calculator_som"] = {"wall_ms": dt_csom, "win_exec_ms": csom_meta.get("exec_ms"), "badges": len(calc_elems), "bytes": len(csom_raw)}
+            rec.record(
+                "v25_real_win11_calculator_uia_and_som", "multi_app", calc_ok, dt_calc,
+                {
+                    "title": calc_win_title,
+                    "uia_backend": cu_meta.get("uia_backend"),
+                    "uia_nodes": len(cu_meta.get("elements") or []),
+                    "som_badges": len(calc_elems),
+                    "calc_7_plus_5": calc_display,
+                    "calc_result_ok": calc_result_ok,
+                },
+                "" if calc_ok else f"uia_ok={ok_cu} nodes={len(cu_meta.get('elements') or [])} som_ok={ok_csom} badges={len(calc_elems)} res={calc_display!r}",
+            )
+        else:
+            rec.record("v25_real_win11_calculator_uia_and_som", "multi_app", False, 0.0, {}, "Windows 11 Calculator window did not appear within 10s")
+
+        # =====================================================================
+        # DIRECT CLI VERIFICATION (--local --gui-port 18803 + --text-file / stdin)
         # =====================================================================
         cli_shot_file = tmpdir / "cli_shot.jpg"
         cli_base = ["--local", "--gui-port", str(gui_port), "--token-file", str(token_file), "--local-dir", str(tmpdir), "--exe-name", listener_exe.name]
@@ -1730,17 +2278,44 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             "" if cli_ok else f"doc={doc_data} ping={cp_data} shot={cs_data}",
         )
 
+        # CLI --text-file (file + stdin '-') live test
+        tf_path = tmpdir / "secret_type.txt"
+        tf_val = "TextFileSecret_v250_Привет!"
+        tf_path.write_text(tf_val, encoding="utf-8")
+        mcp.call_tool("win_gui_click", {"x": inp_cx, "y": inp_cy, "wait_ms": 60})
+        dt_tf1, rc_tf1, tf1_data = run_cli_cmd(cli_path, cli_base + ["type", "--text-file", str(tf_path), "--clear", "--wait-ms", "100"])
+        st_tf = _wait_oracle_cond(oracle_state_file, lambda s: s.get("input_text") == tf_val, timeout_s=1.5)
+        stdin_clip = "StdinClipSecret_v250_🚀"
+        dt_tf2, rc_tf2, tf2_data = run_cli_cmd(cli_path, cli_base + ["clipboard", "set", "--text-file", "-"], stdin_text=stdin_clip)
+        _, ok_tf_cb, tf_cb_meta, _, _ = mcp.call_tool("win_gui_clipboard", {"mode": "get"})
+        tf_ok = (
+            rc_tf1 == 0 and tf1_data.get("ok") is True and st_tf.get("input_text") == tf_val
+            and rc_tf2 == 0 and tf2_data.get("ok") is True and ok_tf_cb and tf_cb_meta.get("text") == stdin_clip
+        )
+        rec.record(
+            "v25_cli_text_file_and_stdin", "cli", tf_ok, dt_tf1 + dt_tf2,
+            {"typed_match": st_tf.get("input_text") == tf_val, "stdin_clip_match": tf_cb_meta.get("text") == stdin_clip},
+            "" if tf_ok else f"tf1={tf1_data} oracle={st_tf.get('input_text')!r} tf2={tf2_data} cb={tf_cb_meta}",
+        )
+
         # =====================================================================
-        # RESOURCE / HANDLE LEAK STRESS BURST (10x shot+annotate + uia + clipboard + status)
+        # RESOURCE / HANDLE LEAK STRESS BURST (50 ops: 10x shot+annotate, PrintWindow, uia, clipboard, status)
         # =====================================================================
+        time.sleep(0.2)
+        st_pre_burst = _read_oracle_state(oracle_state_file)
+        _, _, pb_meta, _, _ = mcp.call_tool("win_gui_ping")
+        results["resources"]["before_burst"] = dict(st_pre_burst.get("listener_stats") or {})
+        results["resources"]["before_burst"]["ping_ram_mb"] = pb_meta.get("ram_mb")
+
         t0_burst = time.perf_counter()
         burst_ok = True
         for i in range(10):
             _, ok_a, _, _, _ = mcp.call_tool("win_gui_shot", {"active_window": True, "annotate": True})
+            _, ok_pw, _, _, _ = mcp.call_tool("win_gui_shot", {"window": "WinSshGui-E2E-Oracle", "max_width": 640})
             _, ok_b, _, _, _ = mcp.call_tool("win_gui_uia", {"max": 60, "depth": 8})
             _, ok_c, _, _, _ = mcp.call_tool("win_gui_clipboard", {"mode": "get"})
             _, ok_d, _, _, _ = mcp.call_tool("win_gui_status")
-            if not (ok_a and ok_b and ok_c and ok_d):
+            if not (ok_a and ok_pw and ok_b and ok_c and ok_d):
                 burst_ok = False
         burst_ms = round((time.perf_counter() - t0_burst) * 1000.0, 2)
         time.sleep(0.25)
@@ -1750,8 +2325,17 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         results["resources"]["after_all"]["ping_ram_mb"] = pa_meta.get("ram_mb")
 
         warm = results["resources"]["after_warmup"]
+        pre_b = results["resources"]["before_burst"]
         aft = results["resources"]["after_all"]
         bef = results["resources"]["before_all"]
+        delta_burst = {
+            "ram_mb": round((aft.get("ping_ram_mb") or 0) - (pre_b.get("ping_ram_mb") or 0), 2),
+            "private_mb": round((aft.get("private_mb") or 0) - (pre_b.get("private_mb") or 0), 2),
+            "handles": int((aft.get("handles") or 0) - (pre_b.get("handles") or 0)),
+            "gdi_objects": int((aft.get("gdi_objects") or 0) - (pre_b.get("gdi_objects") or 0)),
+            "user_objects": int((aft.get("user_objects") or 0) - (pre_b.get("user_objects") or 0)),
+            "threads": int((aft.get("threads") or 0) - (pre_b.get("threads") or 0)),
+        }
         delta_warm = {
             "ram_mb": round((aft.get("ping_ram_mb") or 0) - (warm.get("ping_ram_mb") or 0), 2),
             "private_mb": round((aft.get("private_mb") or 0) - (warm.get("private_mb") or 0), 2),
@@ -1766,19 +2350,20 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             "gdi_objects": int((aft.get("gdi_objects") or 0) - (bef.get("gdi_objects") or 0)),
             "user_objects": int((aft.get("user_objects") or 0) - (bef.get("user_objects") or 0)),
         }
+        results["resources"]["delta_burst"] = delta_burst
         results["resources"]["delta_after_warmup"] = delta_warm
         results["resources"]["delta_from_start"] = delta_total
         leak_ok = (
             burst_ok
-            and delta_warm["gdi_objects"] <= 5
-            and delta_warm["user_objects"] <= 5
-            and delta_warm["handles"] <= 50
+            and delta_burst["gdi_objects"] <= 0
+            and delta_burst["user_objects"] <= 2
+            and delta_burst["handles"] <= 30
             and delta_warm["ram_mb"] <= 35.0
         )
         rec.record(
-            "resource_leak_stability_40ops", "resources", leak_ok, burst_ms,
-            {"before_all": bef, "after_warmup": warm, "after_all": aft, "delta_after_warmup": delta_warm, "delta_from_start": delta_total},
-            "" if leak_ok else f"Resource growth exceeded threshold: {delta_warm}",
+            "resource_leak_stability_50ops", "resources", leak_ok, burst_ms,
+            {"before_all": bef, "after_warmup": warm, "before_burst": pre_b, "after_all": aft, "delta_burst": delta_burst, "delta_after_warmup": delta_warm, "delta_from_start": delta_total},
+            "" if leak_ok else f"Resource growth exceeded threshold: burst={delta_burst} warm={delta_warm}",
         )
 
         # =====================================================================
@@ -1809,37 +2394,42 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         if mcp is not None:
             mcp.close()
 
-        # Gracefully shut down isolated 18803 listener
+        # Gracefully shut down isolated listener via v2 mutual HMAC
         if token_file.is_file():
             try:
                 tok = token_file.read_text(encoding="utf-8-sig").strip()
-                _tcp_raw_exchange(gui_port, [{"token": tok, "action": "shutdown"}], timeout=2.0)
+                _tcp_v2_exchange(gui_port, tok, [{"action": "shutdown"}], timeout=2.0)
                 time.sleep(0.3)
             except Exception:
                 pass
 
-        if listener_proc is not None:
-            try:
-                listener_proc.terminate()
-                listener_proc.wait(timeout=2.0)
-            except Exception:
-                pass
-        if oracle_proc is not None:
-            try:
-                oracle_proc.terminate()
-                oracle_proc.wait(timeout=2.0)
-            except Exception:
-                pass
+        for proc in (listener_proc, oracle_proc, hung_proc, calc_proc):
+            if proc is not None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    pass
 
+        _stop_process_by_pid(hung_pid)
         _stop_process_by_pid(oracle_pid)
         _stop_process_by_pid(listener_pid)
         _stop_process_by_path(oracle_exe)
         _stop_process_by_path(listener_exe)
+        if calc_launched:
+            try:
+                _run_powershell("Get-Process -Name CalculatorApp -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue", timeout=8)
+            except Exception:
+                pass
 
         if created_listener_task:
             _unregister_task(listener_task)
         if created_oracle_task:
             _unregister_task(oracle_task)
+        if created_hung_task:
+            _unregister_task(hung_task)
+        if created_calc_task:
+            _unregister_task(calc_task)
 
         for _ in range(5):
             try:
@@ -2076,6 +2666,8 @@ exit $LASTEXITCODE
 $ErrorActionPreference = 'SilentlyContinue'
 Unregister-ScheduledTask -TaskName 'WinSshGuiE2EBenchListener{gui_port}' -Confirm:$false
 Unregister-ScheduledTask -TaskName 'WinSshGuiE2EBenchOracle{gui_port}' -Confirm:$false
+Unregister-ScheduledTask -TaskName 'WinSshGuiE2EBenchHung{gui_port}' -Confirm:$false
+Unregister-ScheduledTask -TaskName 'WinSshGuiE2EBenchCalc{gui_port}' -Confirm:$false
 Get-Process | Where-Object {{ $_.Path -like '*wsg-e2e*' }} | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 Remove-Item -LiteralPath '{remote_win_base}' -Recurse -Force

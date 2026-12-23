@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.5.0 — 2026-12-22
+Major Win32 perception/reliability upgrade, strict v2-only mutual HMAC security default, exactly-once `req_id` deduplication, MCP `2025-11-25` ergonomics, and multi-app live Windows 11 stress verification (**`97.0 KB` / `99,328` bytes `< 100 KB`** single-file C# `.exe`, `0` warnings under `csc.exe /warn:4 /warnaserror`, **112 unit tests**, **55/55 live Windows 11 local checks + 4/4 live SSH checks PASS**, **`+0` GDI / `+0` USER / `+0` threads** across 50-op stress burst):
+
+- **Native Win32 Capture, `CUIAutomation8`, Caret & Event-Driven `wait_for` (`windows/win-ssh-gui.cs`):**
+  - Replaced GDI+ `CopyFromScreen`/`Graphics` capture with two reusable 32bpp **`CreateDIBSection` + `StretchBlt(STRETCH_HALFTONE)`** surfaces (`_capSurface`, `_winSurface`, disposed cleanly on shutdown) and exact full-frame BGR `ComputeFrameHash` (reliably detects single-character edits, replacing the sparse 16x16 luma grid).
+  - Added occluded background window capture (`shot --window "<query>"`) via **`PrintWindow(PW_RENDERFULLCONTENT)`** without stealing focus (`25.7 ms` live behind Windows 11 Calculator; fails explicitly with `window_minimized` if minimized).
+  - Upgraded UIA engine to native COM **`CUIAutomation8` (`IUIAutomation2`)** with `put_ConnectionTimeout(500)` and `put_TransactionTimeout(500)` (plus managed fallback), popup/menu-aware UIA & Set-of-Marks traversal (`FindVisiblePopupMenuWindows`), and `uia_backend` telemetry (`44.8 ms` for 40 Win11 Calculator controls; `40.9 ms` for 40 Set-of-Marks badges).
+  - Added **`GetGUIThreadInfo`** caret & menu telemetry (`caret_rect`, `caret_blinking`, `in_menu_mode`, `in_popup_menu`, `focused_control_hwnd`) to `status`/`screen`, **`EnumDisplayMonitors`** multi-monitor enumeration, and **`SetWinEventHook`** (`EVENT_SYSTEM_FOREGROUND`, `EVENT_OBJECT_NAMECHANGE`) for low-CPU event-driven `wait_for`.
+  - Added horizontal mouse wheel scrolling (**`delta_x`**, `MOUSEEVENTF_HWHEEL`) and middle-click (**`middle`**, `MOUSEEVENTF_MIDDLEDOWN`/`UP`) on `click`/`click_uia`.
+  - Switched `FocusWindowPreserveState` foreground-lock fallback from Alt (`0x12`) to unassigned VK **`0xE8`** so Win32 menu bars are never accidentally activated.
+
+- **Security, Exactly-Once & Target Guardrails (`windows/win-ssh-gui.cs`, `cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`):**
+  - **Strict v2-only mutual HMAC-SHA256 default:** listener (`_allowV1 = false`) rejects plaintext v1 `"token"` requests with `error_code: "unauthorized"` even when the token is valid (opt-in `--allow-v1`), and both `--local` and SSH clients (including local shutdown) block v1 downgrade by default (opt-in `--allow-v1-fallback` / `WIN_SSH_GUI_ALLOW_V1_FALLBACK=1`).
+  - **Exactly-once `req_id` deduplication & non-retry timeouts:** CLI/MCP attach a UUID4 `req_id` to every request; listener `ReqDedupCache` deduplicates in-flight & completed replays (`"deduplicated": true`), and `PersistentClient` never retries on `TimeoutError` (`error_code: "read_timeout"`).
+  - **Hung & elevation detection:** `IsHungAppWindow` fails fast with **`target_hung`** (`2.6-5.8 ms` live, `0` leaked threads) and `GetProcessIntegrityRid` fails closed with **`target_elevated`** on Admin/UIPI targets.
+  - **Target & close safety:** `WindowFromPoint` hit-check + optional **`expect_process`** guardrail (`wrong_target`) on `click`/`click_uia`, and `focus(state="close")` multi-match refusal (**`ambiguous_match`** + `candidates`).
+  - **Clipboard privacy & secret hygiene:** `clipboard get` refuses password-manager private formats (`ExcludeClipboardContentFromMonitorProcessing` -> **`clipboard_private`**); `type --paste` writes via `SetClipboardTextNoHistory` (excluded from `Win+V` / Cloud Clipboard) and preserves private markers on restore; CLI `type` and `clipboard set` add **`--text-file <path|->`** (`stdin`) so secrets stay out of `argv`/`ps`.
+
+- **MCP `2025-11-25`, Schemas, Community Files & Verification (`mcp/win_ssh_gui_mcp.py`, `tests/`, `scripts/bench_e2e.py`, `.github/`):**
+  - Upgraded MCP server to **`2025-11-25`** newest-first negotiation, added `InitializeResult.instructions`, tool `title`, 100% parameter descriptions (including `win_gui_batch` step properties), actionable `hint`/`retryable` error catalog, JSON-RPC `-32602` on unknown tools, and **`outputSchema` + `structuredContent` strictly on the 4 non-image tools** (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) while omitting `structuredContent` on image/`want_shot` tools for Codex CLI compatibility. Enforced disabled `win_gui_click` policy on `win_gui_type(uia_index>0)`.
+  - Added `llms.txt`, `CONTRIBUTING.md`, `.github/SECURITY.md`, `.github/dependabot.yml`, and `.github/ISSUE_TEMPLATE/*`.
+  - Expanded unit test suite to **112 tests** and live `scripts/bench_e2e.py` to **55 local + 4 SSH checks** (including real Windows 11 Calculator `7+5=12`, Calculator-occluded `PrintWindow`, hung window `target_hung`, `req_id` dedup, `expect_process`, `ambiguous_match`, `--text-file`/stdin, and 50-op `GDI +0` burst). Updated CI to `/warn:4 /warnaserror`, `<100 KB` binary cap, live v2 HMAC + dedup check, and Python `3.9` + `3.12` matrix.
+
 ## 2.0.1 — 2026-12-22
 Windows 11 foreground-focus reliability fix, reusable state-oracle E2E benchmark suite, and expanded test coverage (**`63.5 KB` / `65,024` bytes** single-file C# `.exe`, `0` warnings under `csc.exe /warn:4`, **79 unit tests** + **41/41 live Windows 11 state-oracle E2E checks**):
 

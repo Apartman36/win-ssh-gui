@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v2.0.1 — Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v2.5.0 — Lightweight native Windows GUI automation (local or over SSH).
 
-Zero-dependency Python 3 client that speaks newline-delimited JSON to a <64 KB
+Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
 interactive session — either directly over loopback TCP (`--local`, zero SSH)
 or tunneled over persistent `ssh -W 127.0.0.1:<gui_port>` with OpenSSH ControlMaster.
@@ -26,9 +26,10 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
-VERSION = "2.0.1"
+VERSION = "2.5.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -240,6 +241,18 @@ def load_config(args) -> dict:
     else:
         auto_init = _parse_bool(file_cfg.get("auto_init"), False)
 
+    cli_allow_v1 = getattr(args, "allow_v1_fallback", None)
+    if cli_allow_v1 is not None:
+        allow_v1_fallback = bool(cli_allow_v1)
+    elif os.environ.get("WIN_SSH_GUI_ALLOW_V1_FALLBACK", "") != "":
+        allow_v1_fallback = _parse_bool(os.environ.get("WIN_SSH_GUI_ALLOW_V1_FALLBACK"))
+    elif os.environ.get("WIN_SSH_GUI_LEGACY_AUTH", "") != "":
+        allow_v1_fallback = _parse_bool(os.environ.get("WIN_SSH_GUI_LEGACY_AUTH"))
+    elif "allow_v1_fallback" in file_cfg and file_cfg["allow_v1_fallback"] is not None:
+        allow_v1_fallback = _parse_bool(file_cfg["allow_v1_fallback"])
+    else:
+        allow_v1_fallback = False
+
     host = pick(getattr(args, "host", ""), "WIN_SSH_GUI_HOST", "host", "user@127.0.0.1")
     ssh_port = str(pick(getattr(args, "ssh_port", ""), "WIN_SSH_GUI_SSH_PORT", "ssh_port", "22"))
     gui_port = int(pick(getattr(args, "gui_port", None), "WIN_SSH_GUI_PORT", "gui_port", 18799))
@@ -254,6 +267,7 @@ def load_config(args) -> dict:
     return validate_config({
         "local": is_local,
         "auto_init": auto_init,
+        "allow_v1_fallback": allow_v1_fallback,
         "local_dir": str(pick(getattr(args, "local_dir", ""), "WIN_SSH_GUI_LOCAL_DIR", "local_dir", default_local_dir())),
         "token_file": str(pick(getattr(args, "token_file", ""), "WIN_SSH_GUI_TOKEN_FILE", "token_file", "")),
         "host": host,
@@ -273,6 +287,7 @@ def load_default_config(config_path: str = "", **overrides) -> dict:
     ns = argparse.Namespace(
         config=config_path,
         local=overrides.get("local", None),
+        allow_v1_fallback=overrides.get("allow_v1_fallback", None),
         local_dir=overrides.get("local_dir", ""),
         token_file=overrides.get("token_file", ""),
         host=overrides.get("host", ""),
@@ -531,31 +546,66 @@ def estimate_batch_timeout(steps: list) -> int:
 
 
 class _PipeStreamReader:
-    """Cross-platform non-blocking bounded line reader for subprocess stdout pipes."""
+    """Cross-platform non-blocking bounded line reader for subprocess stdout pipes.
+
+    Supports cooperative cancellation (`close()`) so abandoned timeouts never
+    deadlock the background pump thread on a full queue.
+    """
 
     def __init__(self, stream):
         self._stream = stream
         self._q = queue.Queue(maxsize=64)
         self._buf = bytearray()
         self._eof = False
+        self._closed = threading.Event()
         self._thread = threading.Thread(target=self._pump, daemon=True)
         self._thread.start()
 
     def _pump(self) -> None:
-        fd = self._stream.fileno()
         try:
-            while True:
+            fd = self._stream.fileno()
+        except Exception:
+            self._put_eof()
+            return
+        try:
+            while not self._closed.is_set():
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
-                self._q.put(chunk)
-        except OSError:
+                while not self._closed.is_set():
+                    try:
+                        self._q.put(chunk, timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+        except (OSError, ValueError):
             pass
         finally:
+            self._put_eof()
+
+    def _put_eof(self) -> None:
+        while not self._closed.is_set():
             try:
-                self._q.put(None)
-            except Exception:
-                pass
+                self._q.put(None, timeout=0.1)
+                return
+            except queue.Full:
+                try:
+                    self._q.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def close(self, join_timeout: float = 0.0) -> None:
+        self._closed.set()
+        while True:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                break
+        if join_timeout > 0 and self._thread.is_alive():
+            self._thread.join(timeout=join_timeout)
+
+    def has_partial_bytes(self) -> bool:
+        return len(self._buf) > 0
 
     def readline(self, timeout: float, max_bytes: int) -> bytes:
         deadline = time.monotonic() + float(timeout)
@@ -565,7 +615,7 @@ class _PipeStreamReader:
                 line = bytes(self._buf[:nl + 1])
                 del self._buf[:nl + 1]
                 return line
-            if self._eof:
+            if self._eof or self._closed.is_set():
                 rest = bytes(self._buf)
                 self._buf.clear()
                 return rest
@@ -573,9 +623,11 @@ class _PipeStreamReader:
             if remaining <= 0:
                 raise TimeoutError(f"Request timed out after {timeout:.0f}s")
             try:
-                chunk = self._q.get(timeout=remaining)
+                chunk = self._q.get(timeout=min(remaining, 0.25))
             except queue.Empty:
-                raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Request timed out after {timeout:.0f}s")
+                continue
             if chunk is None:
                 self._eof = True
                 rest = bytes(self._buf)
@@ -584,6 +636,47 @@ class _PipeStreamReader:
             self._buf.extend(chunk)
             if len(self._buf) > max_bytes:
                 raise ValueError(f"Response exceeds {max_bytes // (1024 * 1024)} MB limit")
+
+
+class _StderrDrainer:
+    """Continuously drains subprocess stderr into a bounded buffer so ssh never deadlocks."""
+
+    def __init__(self, stream, max_bytes: int = 65536):
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def _drain(self) -> None:
+        try:
+            fd = self._stream.fileno()
+        except Exception:
+            return
+        try:
+            while not self._closed.is_set():
+                chunk = os.read(fd, 8192)
+                if not chunk:
+                    break
+                with self._lock:
+                    self._buf.extend(chunk)
+                    if len(self._buf) > self._max_bytes:
+                        del self._buf[:-self._max_bytes]
+        except (OSError, ValueError):
+            pass
+
+    def close(self, join_timeout: float = 0.0) -> None:
+        self._closed.set()
+        if join_timeout > 0 and self._thread.is_alive():
+            self._thread.join(timeout=join_timeout)
+
+    def collect(self, join_timeout: float = 0.5) -> str:
+        if join_timeout > 0 and self._thread.is_alive():
+            self._thread.join(timeout=join_timeout)
+        with self._lock:
+            return bytes(self._buf).decode("utf-8", errors="replace").strip()
 
 
 class PersistentClient:
@@ -597,9 +690,17 @@ class PersistentClient:
         self._sock_buf = bytearray()
         self._proc = None
         self._proc_reader = None
-        self._proc_stderr = bytearray()
+        self._stderr_drainer = None
         self._authed = False
         self._legacy_v1 = False
+
+    @staticmethod
+    def _v1_fallback_allowed(cfg: dict) -> bool:
+        return (
+            bool(cfg.get("allow_v1_fallback"))
+            or _parse_bool(os.environ.get("WIN_SSH_GUI_ALLOW_V1_FALLBACK"))
+            or _parse_bool(os.environ.get("WIN_SSH_GUI_LEGACY_AUTH"))
+        )
 
     @staticmethod
     def _make_endpoint_key(cfg: dict) -> tuple:
@@ -628,6 +729,14 @@ class PersistentClient:
             self._sock = None
         self._sock_buf.clear()
 
+        reader = self._proc_reader
+        self._proc_reader = None
+        drainer = self._stderr_drainer
+        self._stderr_drainer = None
+
+        if reader is not None:
+            reader.close()
+
         if self._proc is not None:
             proc = self._proc
             self._proc = None
@@ -645,16 +754,22 @@ class PersistentClient:
             except Exception:
                 try:
                     proc.kill()
-                except OSError:
+                    proc.wait(timeout=0.5)
+                except Exception:
                     pass
+            if reader is not None:
+                reader.close(join_timeout=0.2)
+            if drainer is not None:
+                drainer.close(join_timeout=0.2)
             for strm in (proc.stdout, proc.stderr):
                 if strm is not None:
                     try:
                         strm.close()
                     except OSError:
                         pass
-        self._proc_reader = None
-        self._proc_stderr.clear()
+        else:
+            if drainer is not None:
+                drainer.close()
         self._authed = False
         self._legacy_v1 = False
         self._endpoint_key = None
@@ -699,6 +814,11 @@ class PersistentClient:
             assert self._proc_reader is not None
             return self._proc_reader.readline(timeout=float(timeout), max_bytes=max_bytes)
 
+    def _has_partial_response_bytes(self) -> bool:
+        if self._mode == "local":
+            return len(self._sock_buf) > 0
+        return self._proc_reader is not None and self._proc_reader.has_partial_bytes()
+
     @staticmethod
     def _first_line(raw: bytes) -> str:
         lines = raw.decode("utf-8", errors="replace").strip().splitlines()
@@ -720,6 +840,8 @@ class PersistentClient:
                     proc.wait(timeout=0.5)
                 except Exception:
                     pass
+        if self._stderr_drainer is not None:
+            return self._stderr_drainer.collect(join_timeout=0.5)
         if proc.poll() is None:
             return ""
         try:
@@ -752,6 +874,7 @@ class PersistentClient:
             )
             self._proc = proc
             self._proc_reader = _PipeStreamReader(proc.stdout)
+            self._stderr_drainer = _StderrDrainer(proc.stderr)
             self._mode = "ssh"
         self._endpoint_key = self._make_endpoint_key(cfg)
 
@@ -761,6 +884,9 @@ class PersistentClient:
         try:
             self._write_raw(chal)
             raw_chal = self._read_line(timeout=min(10.0, float(timeout)))
+        except (TimeoutError, socket.timeout):
+            self._close_unlocked()
+            raise
         except (BrokenPipeError, ConnectionResetError, OSError) as exc:
             err_detail = self._collect_ssh_stderr() if self._mode == "ssh" else str(exc)
             self._close_unlocked()
@@ -813,17 +939,16 @@ class PersistentClient:
             self._legacy_v1 = False
             return
 
-        # Listener rejected auth_challenge (e.g. legacy v1.x listener)
+        # Listener rejected auth_challenge (e.g. legacy v1.x listener or port-squatter)
         err_msg = str(chal_resp.get("error") or "")
         if err_msg == "Unauthorized":
-            allow_legacy = _parse_bool(os.environ.get("WIN_SSH_GUI_LEGACY_AUTH"))
-            if cfg.get("local") and not allow_legacy:
+            if not self._v1_fallback_allowed(cfg):
                 self._close_unlocked()
+                mode_hint = "'win-ssh-gui init --local'" if cfg.get("local") else "'win-ssh-gui init'"
                 raise UntrustedListenerError(
-                    "Local listener rejected v2 mutual auth (upgrade via 'win-ssh-gui init --local' "
-                    "or set WIN_SSH_GUI_LEGACY_AUTH=1)"
+                    f"Listener rejected v2 mutual auth (upgrade via {mode_hint} "
+                    "or pass --allow-v1-fallback / WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)"
                 )
-            # SSH transport is already host/user authenticated -> allow v1 fallback
             self._close_unlocked()
             self._legacy_v1 = True
             return
@@ -854,6 +979,8 @@ class PersistentClient:
             creationflags=_win_creationflags(),
         )
         reader = _PipeStreamReader(proc.stdout)
+        drainer = _StderrDrainer(proc.stderr)
+        raw_line = b""
         try:
             assert proc.stdin is not None
             proc.stdin.write(raw_req)
@@ -861,38 +988,38 @@ class PersistentClient:
             proc.stdin.close()
             raw_line = reader.readline(timeout=float(timeout), max_bytes=MAX_RESP_BYTES)
         finally:
+            reader.close()
             try:
                 proc.wait(timeout=1.5)
             except Exception:
                 try:
                     proc.kill()
-                except OSError:
+                    proc.wait(timeout=0.5)
+                except Exception:
                     pass
-        err = ""
-        if proc.stderr is not None:
-            try:
-                err = proc.stderr.read().decode("utf-8", errors="replace").strip()
-            except Exception:
-                pass
-            try:
-                proc.stderr.close()
-            except OSError:
-                pass
-        if proc.stdout is not None:
-            try:
-                proc.stdout.close()
-            except OSError:
-                pass
+            reader.close(join_timeout=0.2)
+            err = drainer.collect(join_timeout=0.5)
+            drainer.close()
+            for strm in (proc.stdout, proc.stderr):
+                if strm is not None:
+                    try:
+                        strm.close()
+                    except OSError:
+                        pass
         return raw_line, err, proc.returncode
 
     def send(self, cfg: dict, payload: dict, token: str, timeout: float) -> dict:
         key = self._make_endpoint_key(cfg)
+        req_id = str(payload.get("req_id") or uuid.uuid4().hex)
         with self._lock:
             if self._endpoint_key != key:
+                self._close_unlocked()
+            if self._legacy_v1 and not self._v1_fallback_allowed(cfg):
                 self._close_unlocked()
 
             if self._legacy_v1:
                 req_v1 = dict(payload)
+                req_v1["req_id"] = req_id
                 req_v1["token"] = token
                 if cfg.get("local"):
                     return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
@@ -910,6 +1037,7 @@ class PersistentClient:
                 self._authenticate(cfg, token, timeout)
                 if self._legacy_v1:
                     req_v1 = dict(payload)
+                    req_v1["req_id"] = req_id
                     req_v1["token"] = token
                     if cfg.get("local"):
                         return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
@@ -920,6 +1048,7 @@ class PersistentClient:
                     return json.loads(line_v1)
 
             req = dict(payload)
+            req["req_id"] = req_id
             req["keep_alive"] = True
             raw_req = (json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8")
 
@@ -928,16 +1057,22 @@ class PersistentClient:
                 raw_resp = self._read_line(timeout=float(timeout))
                 if not raw_resp:
                     raise EOFError("Connection closed by listener")
+            except (TimeoutError, socket.timeout):
+                # Never retry after a read timeout: the action may still be running under _inputLock
+                self._close_unlocked()
+                raise
             except (BrokenPipeError, ConnectionResetError, EOFError, OSError):
-                if not reused:
+                # Only reconnect & retry once on write failure or EOF/reset BEFORE the first response byte
+                had_partial = self._has_partial_response_bytes()
+                if not reused or had_partial:
                     self._close_unlocked()
                     raise
-                # Connection was idle-closed by listener -> reconnect cleanly once
                 try:
                     self._open_transport(cfg, timeout)
                     self._authenticate(cfg, token, timeout)
                     if self._legacy_v1:
                         req_v1 = dict(payload)
+                        req_v1["req_id"] = req_id
                         req_v1["token"] = token
                         if cfg.get("local"):
                             return self.send_local_oneshot_v1(cfg["gui_port"], req_v1, timeout)
@@ -970,6 +1105,8 @@ class PersistentClient:
             if payload.get("action") == "shutdown":
                 self._close_unlocked()
             return resp
+
+    request = send
 
 
 _PERSISTENT_CLIENT = PersistentClient()
@@ -1007,6 +1144,9 @@ def _send_local_tcp_raw(port: int, raw_req: bytes, timeout: float) -> bytes:
 
 
 def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20) -> dict:
+    if "req_id" not in payload:
+        payload = dict(payload)
+        payload["req_id"] = uuid.uuid4().hex
     try:
         token = fetch_local_token(cfg)
     except FileNotFoundError:
@@ -1053,7 +1193,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
             return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
         return {"ok": False, "error": "Unauthorized"}
     except (socket.timeout, TimeoutError):
-        return {"ok": False, "error": f"Request timed out after {timeout}s"}
+        return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     except ConnectionRefusedError as exc:
@@ -1090,6 +1230,10 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
     if cfg.get("local"):
         return send_request_local(cfg, payload, retry_autostart=retry_autostart, timeout=timeout)
 
+    if "req_id" not in payload:
+        payload = dict(payload)
+        payload["req_id"] = uuid.uuid4().hex
+
     try:
         token = fetch_token(cfg)
     except Exception as exc:
@@ -1114,7 +1258,7 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
             return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
         return {"ok": False, "error": "Unauthorized"}
     except (socket.timeout, TimeoutError, subprocess.TimeoutExpired):
-        return {"ok": False, "error": f"Request timed out after {timeout}s"}
+        return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     except (ConnectionRefusedError, EOFError, OSError) as exc:
@@ -1183,22 +1327,60 @@ def find_local_csc() -> tuple:
     return None, None
 
 
+def _send_local_v2_shutdown(port: int, token: str, timeout: float = 2.0) -> bool:
+    """Authenticate via v2 mutual HMAC before requesting local listener shutdown (never sends raw token)."""
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout) as sock:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            sock.settimeout(timeout)
+            buf = bytearray()
+
+            def _exchange(obj: dict) -> dict:
+                sock.sendall((json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8"))
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl >= 0:
+                        line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip()
+                        del buf[:nl + 1]
+                        return json.loads(line) if line else {}
+                    chunk = sock.recv(8192)
+                    if not chunk:
+                        return {}
+                    buf.extend(chunk)
+                    if len(buf) > 65536:
+                        return {}
+
+            nonce = secrets.token_hex(16)
+            chal = _exchange({"action": "auth_challenge", "nonce": nonce, "keep_alive": True})
+            if not (chal.get("ok") and chal.get("proof") and chal.get("server_nonce")):
+                return False
+            expected_srv = _hmac_hex(token, "wsg-srv:" + nonce)
+            if not hmac.compare_digest(str(chal["proof"]).lower(), expected_srv):
+                return False
+            cli_proof = _hmac_hex(token, "wsg-cli:" + str(chal["server_nonce"]))
+            auth_r = _exchange({"action": "auth", "proof": cli_proof, "keep_alive": True})
+            if not auth_r.get("ok"):
+                return False
+            shut_r = _exchange({"action": "shutdown", "req_id": uuid.uuid4().hex, "keep_alive": True})
+            return bool(shut_r.get("ok"))
+    except Exception:
+        return False
+
+
 def _try_shutdown_existing_local_listener(cfg: dict) -> None:
     _PERSISTENT_CLIENT.close()
     port = int(cfg["gui_port"])
     if not _tcp_port_open(port, timeout=0.2):
         return
-    tok_candidates = [local_token_path(cfg)]
-    if not cfg.get("token_file"):
-        tok_candidates.append(Path.home() / ".ssh" / cfg["token_name"])
-    for cand in tok_candidates:
-        try:
-            tok = _read_regular_token_file(cand)
-            raw = (json.dumps({"token": tok, "action": "shutdown"}) + "\n").encode("utf-8")
-            _send_local_tcp_raw(port, raw, timeout=2.0)
-            break
-        except Exception:
-            continue
+    cand = local_token_path(cfg)
+    try:
+        tok = _read_regular_token_file(cand)
+        _send_local_v2_shutdown(port, tok, timeout=2.0)
+    except Exception:
+        pass
     deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:
         if not _tcp_port_open(port, timeout=0.15):
@@ -1317,7 +1499,14 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
             time.sleep(0.2)
         except Exception:
             pass
-    os.replace(str(tmp_exe), str(exe_path))
+    for _attempt in range(5):
+        try:
+            os.replace(str(tmp_exe), str(exe_path))
+            break
+        except PermissionError:
+            if _attempt == 4:
+                raise
+            time.sleep(0.2)
 
     try:
         if tok_path.exists() and not _is_reparse_or_symlink(tok_path):
@@ -1389,18 +1578,23 @@ $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:USERPROFILE '{rdir}'
 $cs = Join-Path $base 'win-ssh-gui-src.cs'
 $exe = Join-Path $base '{exe_name}'
+$exeNew = Join-Path $base '{exe_name}.new'
 $tok = Join-Path $base '{tok_name}'
-Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Framework\\v4.0.30319\\csc.exe' }}
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
 $wpf = Join-Path (Split-Path $csc) 'WPF'
-& $csc /nologo /warn:4 /optimize /target:winexe "/out:$exe" `
+& $csc /nologo /warn:4 /optimize /target:winexe "/out:$exeNew" `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
   "/r:$wpf\\UIAutomationClient.dll" "/r:$wpf\\UIAutomationTypes.dll" "/r:$wpf\\WindowsBase.dll" `
   $cs
-if ($LASTEXITCODE -ne 0) {{ throw "csc.exe failed with exit code $LASTEXITCODE" }}
+if ($LASTEXITCODE -ne 0) {{ Remove-Item $exeNew -Force -ErrorAction SilentlyContinue; Remove-Item $cs -Force -ErrorAction SilentlyContinue; throw "csc.exe failed with exit code $LASTEXITCODE" }}
+Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+for ($i = 0; $i -lt 5; $i++) {{
+    try {{ Move-Item -Path $exeNew -Destination $exe -Force; break }}
+    catch {{ if ($i -eq 4) {{ throw }}; Start-Sleep -Milliseconds 200 }}
+}}
 Remove-Item $cs -Force -ErrorAction SilentlyContinue
 Remove-Item $tok -Force -ErrorAction SilentlyContinue
 $act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`""
@@ -1609,12 +1803,22 @@ def apply_guard_fields(payload: dict, expected_layout_hash: str = "", require_ac
     return payload
 
 
+def read_text_file_arg(path_str: str) -> str:
+    """Read UTF-8 text from a file path or '-' (stdin) so secrets stay out of argv/ps."""
+    if path_str == "-":
+        return sys.stdin.read()
+    p = Path(os.path.expanduser(path_str))
+    return p.read_text(encoding="utf-8-sig")
+
+
 def execute_click_uia(
     cfg: dict,
     query: str,
     role: str = "",
     right: bool = False,
     double: bool = False,
+    middle: bool = False,
+    expect_process: str = "",
     wait_ms: int = 350,
     max_items: int = 80,
     depth: int = 8,
@@ -1652,6 +1856,11 @@ def execute_click_uia(
         "want_shot": bool(want_shot),
         "format": fmt,
     }
+    if middle:
+        payload["middle"] = True
+    exp_proc = str(expect_process or "").strip()
+    if exp_proc:
+        payload["expect_process"] = exp_proc
     if want_shot:
         if quality != 82:
             payload["quality"] = int(quality)
@@ -1713,6 +1922,10 @@ def execute_click_uia(
             "want_shot": bool(want_shot),
             "format": fmt,
         }
+        if middle:
+            click_payload["middle"] = True
+        if exp_proc:
+            click_payload["expect_process"] = exp_proc
         apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
         click_resp = send_request(cfg, click_payload, timeout=timeout)
         click_resp["action"] = "click_uia"
@@ -1729,6 +1942,7 @@ def _build_shared_conn_parser() -> argparse.ArgumentParser:
     shared.add_argument("--gui-port", type=int, default=argparse.SUPPRESS, help="Loopback listener port (default 18799)")
     shared.add_argument("--local-dir", default=argparse.SUPPRESS, help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     shared.add_argument("--token-file", default=argparse.SUPPRESS, help="Explicit local token file path in --local mode")
+    shared.add_argument("--allow-v1-fallback", action="store_true", default=argparse.SUPPRESS, help="Explicitly allow legacy v1 plaintext token fallback (unsafe; default off)")
     return shared
 
 
@@ -1738,6 +1952,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH; or set WIN_SSH_GUI_LOCAL=1)")
     parser.add_argument("--local-dir", default="", help="Local install dir in --local mode (default %%LOCALAPPDATA%%\\win-ssh-gui)")
     parser.add_argument("--token-file", default="", help="Explicit local token file path in --local mode")
+    parser.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (or set WIN_SSH_GUI_ALLOW_V1_FALLBACK=1)")
     parser.add_argument("--config", default="", help="Path to JSON config (default ~/.config/win-ssh-gui/config.json)")
     parser.add_argument("--host", default="", help="SSH target, e.g. user@127.0.0.1")
     parser.add_argument("--ssh-port", default="", help="SSH port (default 22)")
@@ -1771,6 +1986,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_shot.add_argument("--monitor", type=int, default=-1)
     p_shot.add_argument("--virtual-screen", action="store_true")
     p_shot.add_argument("--active-window", action="store_true", help="Capture only the foreground window bounds")
+    p_shot.add_argument("--window", default="", help="Capture a background/occluded window by process/title substring via PrintWindow (no focus change)")
     p_shot.add_argument("--region", default="", help="Capture explicit physical rect 'x,y,width,height'")
     p_shot.add_argument("--max-width", type=int, default=0, help="Downscale screenshot to max width in px (e.g. 1280 for faster LLM vision; 0 = native)")
     p_shot.add_argument("--annotate", action="store_true", help="Overlay high-contrast Set-of-Marks UIA badges [1..N] and return clickable element indices")
@@ -1811,6 +2027,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_click.add_argument("--annotation-id", default="", help="Optional annotation_id guard from shot --annotate")
     p_click.add_argument("--right", action="store_true")
     p_click.add_argument("--double", action="store_true")
+    p_click.add_argument("--middle", action="store_true", help="Middle mouse button click")
+    p_click.add_argument("--expect-process", default="", help="Fail closed if target window process does not match this name/substring")
     p_click.add_argument("--wait-ms", type=int, default=350)
     add_post_shot_args(p_click)
     add_guard_args(p_click)
@@ -1820,6 +2038,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cuia.add_argument("--role", default="", help="Optional UIA role filter (e.g. Button, Edit, MenuItem)")
     p_cuia.add_argument("--right", action="store_true")
     p_cuia.add_argument("--double", action="store_true")
+    p_cuia.add_argument("--middle", action="store_true", help="Middle mouse button click")
+    p_cuia.add_argument("--expect-process", default="", help="Fail closed if target window process does not match this name/substring")
     p_cuia.add_argument("--wait-ms", type=int, default=350)
     p_cuia.add_argument("--max", type=int, default=80)
     p_cuia.add_argument("--depth", type=int, default=8)
@@ -1839,16 +2059,18 @@ def build_parser() -> argparse.ArgumentParser:
     add_post_shot_args(p_drag)
     add_guard_args(p_drag)
 
-    p_scroll = sub.add_parser("scroll", parents=[shared], help="Scroll mouse wheel at (x, y)")
+    p_scroll = sub.add_parser("scroll", parents=[shared], help="Scroll mouse wheel vertically and/or horizontally at (x, y)")
     p_scroll.add_argument("x", type=int)
     p_scroll.add_argument("y", type=int)
-    p_scroll.add_argument("delta", type=int)
+    p_scroll.add_argument("delta", nargs="?", type=int, default=None, help="Vertical wheel delta (positive=up, negative=down)")
+    p_scroll.add_argument("--delta-x", type=int, default=0, help="Horizontal wheel delta (positive=right, negative=left)")
     p_scroll.add_argument("--wait-ms", type=int, default=300)
     add_post_shot_args(p_scroll)
     add_guard_args(p_scroll)
 
     p_type = sub.add_parser("type", parents=[shared], help="Type Unicode text via batched SendInput (layout-independent) or fast clipboard paste")
-    p_type.add_argument("text")
+    p_type.add_argument("text", nargs="?", default=None, help="Unicode text to type (omit when using --text-file)")
+    p_type.add_argument("--text-file", default="", help="Read Unicode text from file path or '-' for stdin (keeps secrets out of argv/ps)")
     p_type.add_argument("--uia-index", type=int, default=0, help="Click annotated element [N] first before typing")
     p_type.add_argument("--annotation-id", default="", help="Optional annotation_id guard from shot --annotate")
     p_type.add_argument("--clear", action="store_true", help="Select all (Ctrl+A) and delete before typing")
@@ -1867,7 +2089,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_clip = sub.add_parser("clipboard", parents=[shared], help="Read or write Windows clipboard (Unicode)")
     p_clip.add_argument("mode", choices=["get", "set"])
-    p_clip.add_argument("text", nargs="?", default="")
+    p_clip.add_argument("text", nargs="?", default=None)
+    p_clip.add_argument("--text-file", default="", help="Read clipboard text for 'set' from file path or '-' for stdin (keeps secrets out of argv/ps)")
     add_guard_args(p_clip)
 
     p_batch = sub.add_parser("batch", parents=[shared], help="Run JSON array of steps in a single round-trip with auto-timeout")
@@ -1921,6 +2144,8 @@ def main(argv=None) -> int:
         }
         if args.active_window:
             payload["active_window"] = True
+        if args.window:
+            payload["window"] = args.window
         if args.annotate:
             payload["annotate"] = True
             payload["annotate_max"] = args.annotate_max
@@ -1955,6 +2180,8 @@ def main(argv=None) -> int:
             payload["monitor"] = args.monitor
             if args.from_frame_hash:
                 payload["from_frame_hash"] = args.from_frame_hash
+            if getattr(args, "max_width", 0) > 0:
+                payload["max_width"] = int(args.max_width)
             if args.virtual_screen:
                 payload["virtual_screen"] = True
             if args.capture_active_window:
@@ -1992,6 +2219,8 @@ def main(argv=None) -> int:
                 "want_shot": bool(args.shot),
                 "format": fmt,
             }
+            if args.middle:
+                payload["middle"] = True
             if args.annotation_id:
                 payload["annotation_id"] = args.annotation_id
         else:
@@ -2008,6 +2237,10 @@ def main(argv=None) -> int:
                 "want_shot": bool(args.shot),
                 "format": fmt,
             }
+            if args.middle:
+                payload["middle"] = True
+        if args.expect_process.strip():
+            payload["expect_process"] = args.expect_process.strip()
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = calc_action_timeout(args.wait_ms)
@@ -2019,6 +2252,8 @@ def main(argv=None) -> int:
             role=args.role,
             right=args.right,
             double=args.double,
+            middle=args.middle,
+            expect_process=args.expect_process,
             wait_ms=args.wait_ms,
             max_items=args.max,
             depth=args.depth,
@@ -2050,13 +2285,30 @@ def main(argv=None) -> int:
         timeout = calc_action_timeout(args.wait_ms, extra_ms=drag_ms)
         shot_dest = args.shot
     elif args.cmd == "scroll":
-        payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": args.delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        s_delta = args.delta if args.delta is not None else (0 if args.delta_x else -600)
+        payload = {"action": "scroll", "x": args.x, "y": args.y, "delta": s_delta, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        if args.delta_x:
+            payload["delta_x"] = args.delta_x
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
         timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "type":
-        payload = {"action": "type", "text": args.text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
+        if args.text_file and args.text is not None:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "Cannot specify both positional text and --text-file"}, ensure_ascii=False))
+            return 2
+        if args.text_file:
+            try:
+                type_text = read_text_file_arg(args.text_file)
+            except OSError as exc:
+                print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": f"Failed to read --text-file: {exc}"}, ensure_ascii=False))
+                return 2
+        elif args.text is not None:
+            type_text = args.text
+        else:
+            print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "type requires text argument or --text-file"}, ensure_ascii=False))
+            return 2
+        payload = {"action": "type", "text": type_text, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
         if args.uia_index > 0:
             payload["uia_index"] = args.uia_index
             if args.annotation_id:
@@ -2074,7 +2326,7 @@ def main(argv=None) -> int:
         if args.paste:
             timeout = calc_action_timeout(args.wait_ms, extra_ms=min(1000, max(50, int(args.paste_delay_ms))) + 200)
         else:
-            timeout = calc_action_timeout(args.wait_ms, extra_ms=len(args.text) * 5 + 200)
+            timeout = calc_action_timeout(args.wait_ms, extra_ms=len(type_text) * 5 + 200)
         shot_dest = args.shot
     elif args.cmd == "key":
         payload = {"action": "key", "combo": args.combo, "wait_ms": args.wait_ms, "want_shot": bool(args.shot), "format": fmt}
@@ -2083,7 +2335,24 @@ def main(argv=None) -> int:
         timeout = calc_action_timeout(args.wait_ms)
         shot_dest = args.shot
     elif args.cmd == "clipboard":
-        payload = {"action": "clipboard", "mode": args.mode, "text": args.text}
+        if args.mode == "get":
+            if args.text_file:
+                print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "--text-file is only valid with clipboard set"}, ensure_ascii=False))
+                return 2
+            clip_text = args.text or ""
+        else:
+            if args.text_file and args.text is not None:
+                print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": "Cannot specify both positional text and --text-file"}, ensure_ascii=False))
+                return 2
+            if args.text_file:
+                try:
+                    clip_text = read_text_file_arg(args.text_file)
+                except OSError as exc:
+                    print(json.dumps({"ok": False, "error_code": "invalid_argument", "error": f"Failed to read --text-file: {exc}"}, ensure_ascii=False))
+                    return 2
+            else:
+                clip_text = args.text if args.text is not None else ""
+        payload = {"action": "clipboard", "mode": args.mode, "text": clip_text}
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
     elif args.cmd == "batch":
         try:

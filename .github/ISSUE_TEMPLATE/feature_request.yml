@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new capability, CLI flag, or MCP enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What Windows automation or MCP workflow is currently difficult or unsupported?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired CLI flag, MCP tool parameter, or C# listener behavior.
+    validations:
+      required: true
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Design Invariants
+      options:
+        - label: Compatible with zero external dependencies (Python stdlib + .NET Framework 4.x csc.exe)
+        - label: Respects fail-closed Windows security boundaries (127.0.0.1, non-elevated UIPI, lock screen)

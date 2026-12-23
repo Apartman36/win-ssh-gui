@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability
+    url: https://github.com/Apartman36/win-ssh-gui/security/advisories/new
+    about: Privately report security issues via GitHub Security Advisories instead of opening a public issue.

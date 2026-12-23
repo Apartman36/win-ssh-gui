@@ -1,0 +1,34 @@
+name: Bug Report
+description: Report a bug, regression, or compatibility issue in win-ssh-gui
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Connection Mode
+      options:
+        - Local Windows / VM (--local)
+        - Remote SSH (Linux/macOS -> Windows)
+        - MCP Server (win-ssh-gui-mcp)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: win-ssh-gui Version & Environment
+      placeholder: "e.g. v2.5.0, Windows 11 24H2, Python 3.12, Claude Code / Codex"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe expected vs actual behavior, reproduction steps, and any JSON error_code or hint returned.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `win-ssh-gui doctor` (redact host/paths if needed)
+      render: json

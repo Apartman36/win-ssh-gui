@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v2.0.1 14 tools, annotations, strict validation & keep-alive)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v2.5.0 14 tools, outputSchema/structuredContent, Glama TDQS schemas & hints)."""
 import base64
 import importlib.util
 import json
@@ -69,17 +69,32 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "2.0.1")
+        self.assertEqual(self.mcp.VERSION, "2.5.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
         for t in self.mcp.TOOLS:
             with self.subTest(annotations=t["name"]):
+                self.assertTrue(t.get("title"), f"Tool {t['name']} missing title")
                 ann = t.get("annotations")
                 self.assertIsInstance(ann, dict)
                 for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
                     self.assertIn(hint, ann)
                     self.assertIsInstance(ann[hint], bool)
+                # Glama TDQS: 100% of schema parameters must have non-empty descriptions
+                for p_name, p_schema in t["inputSchema"].get("properties", {}).items():
+                    self.assertTrue(p_schema.get("description"), f"{t['name']}.{p_name} missing description")
+
+        # Corrected annotations (focus supports close -> destructive; scroll is cumulative -> non-idempotent)
+        self.assertTrue(tools_by_name["win_gui_focus"]["annotations"]["destructiveHint"])
+        self.assertFalse(tools_by_name["win_gui_focus"]["annotations"]["idempotentHint"])
+        self.assertFalse(tools_by_name["win_gui_scroll"]["annotations"]["idempotentHint"])
+
+        # Typed batch steps with action enum (and no oneOf)
+        steps_items = tools_by_name["win_gui_batch"]["inputSchema"]["properties"]["steps"]["items"]
+        self.assertIn("action", steps_items["properties"])
+        self.assertIn("enum", steps_items["properties"]["action"])
+        self.assertNotIn("oneOf", json.dumps(tools_by_name["win_gui_batch"]))
 
         for tool_name in MUTATING_TOOLS:
             with self.subTest(guards=tool_name):
@@ -97,8 +112,11 @@ class TestMcpServerV20(unittest.TestCase):
         shot_props = tools_by_name["win_gui_shot"]["inputSchema"]["properties"]
         self.assertIn("annotate", shot_props)
         self.assertIn("if_changed_from", shot_props)
+        self.assertIn("window", shot_props)
         self.assertIn("win_gui_wait_for", tools_by_name)
         self.assertIn("uia_index", tools_by_name["win_gui_click"]["inputSchema"]["properties"])
+        self.assertIn("middle", tools_by_name["win_gui_click"]["inputSchema"]["properties"])
+        self.assertIn("delta_x", tools_by_name["win_gui_scroll"]["inputSchema"]["properties"])
         self.assertIn("uia_index", tools_by_name["win_gui_type"]["inputSchema"]["properties"])
 
     def test_strict_type_validation_rejects_bool_false_str_and_none(self):
@@ -292,10 +310,16 @@ class TestMcpServerV20(unittest.TestCase):
                 lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
                 self.assertEqual(len(lines), 7)
                 self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.0.1")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.5.0")
+                self.assertIn("instructions", lines[0]["result"])
+                self.assertIn("shot_rect", lines[0]["result"]["instructions"])
                 self.assertEqual(lines[1]["result"], {})
                 self.assertEqual(len(lines[2]["result"]["tools"]), 14)
-                self.assertNotIn("structuredContent", lines[3]["result"])
+                # Non-image tools (win_gui_ping, win_gui_status) emit structuredContent
+                self.assertIsInstance(lines[3]["result"].get("structuredContent"), dict)
+                self.assertEqual(lines[3]["result"]["structuredContent"]["action"], "ping")
+                self.assertIsInstance(lines[4]["result"].get("structuredContent"), dict)
+                self.assertEqual(lines[4]["result"]["structuredContent"]["action"], "status")
                 self.assertFalse(lines[3]["result"]["isError"])
                 self.assertFalse(lines[4]["result"]["isError"])
                 # Single persistent TCP connection reused across win_gui_ping + win_gui_status!
@@ -319,7 +343,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.0.1")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.5.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -524,12 +548,184 @@ class TestMcpServerV20(unittest.TestCase):
         p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs, capture_output=True, text=True, check=True)
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 6)
-        self.assertEqual(lines[0]["result"]["protocolVersion"], "2024-11-05")
+        # MCP spec: unsupported client version negotiates to server's newest supported protocol
+        self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-11-25")
         self.assertEqual(lines[1]["error"]["code"], -32600)
         self.assertEqual(lines[2]["error"]["code"], -32602)
         self.assertEqual(lines[3]["error"]["code"], -32602)
-        self.assertTrue(lines[4]["result"]["isError"])
+        # Unknown tool name must return JSON-RPC -32602 (Invalid params) per MCP spec
+        self.assertIn("error", lines[4])
+        self.assertEqual(lines[4]["error"]["code"], -32602)
         self.assertEqual(lines[5]["error"]["code"], -32700)
+
+    def test_v21_new_params_forwarding_window_middle_delta_x_and_error_hints(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_shot", {"window": "Calculator"})
+            ok2, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 100, "y": 200, "middle": True})
+            ok3, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "Tab", "middle": True})
+            ok4, _ = self.mcp.dispatch_tool("win_gui_scroll", {"x": 300, "y": 400, "delta_x": 120})
+        self.assertTrue(all((ok1, ok2, ok3, ok4)))
+        self.assertEqual(sent[0]["window"], "Calculator")
+        self.assertIs(sent[1]["middle"], True)
+        self.assertIs(sent[2]["middle"], True)
+        self.assertEqual(sent[3]["delta"], 0)
+        self.assertEqual(sent[3]["delta_x"], 120)
+
+        # Error hints & retryable attached cleanly
+        for code, exp_retry in (("stale_element", True), ("target_elevated", False), ("window_minimized", True), ("wait_timeout", True)):
+            with self.subTest(code=code):
+                with mock.patch.object(cli, "send_request", return_value={"ok": False, "error_code": code, "error": "boom"}):
+                    ok, blocks = self.mcp.dispatch_tool("win_gui_ping", {})
+                self.assertFalse(ok)
+                meta = json.loads(blocks[0]["text"])
+                self.assertTrue(meta.get("hint"))
+                self.assertIs(meta.get("retryable"), exp_retry)
+
+    def test_v21_type_with_uia_index_respects_disabled_click_policy(self):
+        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_click")
+        cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("must not invoke send_request")):
+            ok1, b1 = self.mcp.dispatch_tool("win_gui_type", {"text": "abc", "uia_index": 3})
+            ok2, b2 = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "type", "text": "abc", "uia_index": 3}]})
+        self.assertFalse(ok1)
+        self.assertFalse(ok2)
+        self.assertEqual(json.loads(b1[0]["text"])["error_code"], "tool_disabled")
+        self.assertEqual(json.loads(b2[0]["text"])["error_code"], "tool_disabled")
+
+    def test_v21_initialize_instructions_and_protocol_2025_11_25(self):
+        req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}) + "\n"
+        p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=req, capture_output=True, text=True, check=True)
+        res = json.loads(p.stdout.strip())["result"]
+        self.assertEqual(res["protocolVersion"], "2025-11-25")
+        instr = res["instructions"]
+        for tok in ("shot_rect", "expected_layout_hash", "win_gui_wait_for", "stale_layout", "target_elevated"):
+            self.assertIn(tok, instr)
+
+    def test_v21_all_tools_have_bounds_enums_and_concise_descriptions(self):
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        for t in self.mcp.TOOLS:
+            dlen = len(t["description"])
+            self.assertTrue(150 <= dlen <= 650, f"{t['name']} description length {dlen} out of range")
+        self.assertEqual(tools_by_name["win_gui_uia"]["inputSchema"]["properties"]["max"]["maximum"], 300)
+        self.assertEqual(tools_by_name["win_gui_uia"]["inputSchema"]["properties"]["depth"]["maximum"], 16)
+        self.assertEqual(tools_by_name["win_gui_shot"]["inputSchema"]["properties"]["quality"]["maximum"], 100)
+        self.assertIn("Button", tools_by_name["win_gui_click_uia"]["inputSchema"]["properties"]["role"]["enum"])
+        self.assertIn("Edit", tools_by_name["win_gui_wait_for"]["inputSchema"]["properties"]["role"]["enum"])
+
+    def test_v21_error_catalog_covers_all_critical_codes(self):
+        expected = (
+            "locked", "target_elevated", "input_blocked", "target_hung",
+            "stale_layout", "stale_element", "window_minimized", "wait_timeout",
+            "not_initialized", "untrusted_listener", "tool_disabled", "invalid_argument", "nested_batch",
+        )
+        for code in expected:
+            self.assertIn(code, self.mcp.ERROR_HINTS)
+            hint, retryable = self.mcp.ERROR_HINTS[code]
+            self.assertTrue(isinstance(hint, str) and len(hint) > 10)
+            self.assertIsInstance(retryable, bool)
+
+    def test_v21_wait_for_max_width_and_strict_type_checks_for_new_params(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok, _ = self.mcp.dispatch_tool("win_gui_wait_for", {"frame_change": True, "max_width": 1280})
+        self.assertTrue(ok)
+        self.assertEqual(sent[0]["max_width"], 1280)
+
+        for tool_name, bad_args in (
+            ("win_gui_click", {"x": 10, "y": 20, "middle": "false"}),
+            ("win_gui_scroll", {"x": 10, "y": 20, "delta_x": True}),
+            ("win_gui_shot", {"window": 123}),
+            ("win_gui_click", {"x": 10, "y": 20, "expect_process": 42}),
+        ):
+            with self.subTest(tool=tool_name, args=bad_args):
+                ok_bad, blocks = self.mcp.dispatch_tool(tool_name, bad_args)
+                self.assertFalse(ok_bad)
+                meta = json.loads(blocks[0]["text"])
+                self.assertEqual(meta["error_code"], "invalid_argument")
+                self.assertTrue(meta.get("hint"))
+
+    def test_v250_output_schema_and_structured_content_strictly_on_4_non_image_tools(self):
+        expected_structured = {"win_gui_ping", "win_gui_status", "win_gui_uia", "win_gui_clipboard"}
+        self.assertEqual(set(self.mcp.STRUCTURED_OUTPUT_TOOLS), expected_structured)
+
+        for t in self.mcp.TOOLS:
+            name = t["name"]
+            if name in expected_structured:
+                self.assertIn("outputSchema", t, f"{name} missing outputSchema")
+                self.assertEqual(t["outputSchema"]["type"], "object")
+                for prop_name, prop_def in t["outputSchema"]["properties"].items():
+                    self.assertTrue(prop_def.get("description"), f"{name}.outputSchema.{prop_name} missing description")
+            else:
+                self.assertNotIn("outputSchema", t, f"Image/want_shot tool {name} must NOT declare outputSchema")
+
+        # structuredContent emitted ONLY on ok=True non-image tools, NEVER on errors or image tools
+        text_only = [{"type": "text", "text": json.dumps({"ok": True, "action": "ping"})}]
+        with_image = [
+            {"type": "text", "text": json.dumps({"ok": True, "action": "shot"})},
+            {"type": "image", "data": "AAAA", "mimeType": "image/jpeg"},
+        ]
+        for tool_name in expected_structured:
+            res_ok = self.mcp.build_tool_call_result(tool_name, True, text_only)
+            self.assertIn("structuredContent", res_ok)
+            self.assertEqual(res_ok["structuredContent"]["ok"], True)
+            res_err = self.mcp.build_tool_call_result(tool_name, False, text_only)
+            self.assertNotIn("structuredContent", res_err)
+            res_img = self.mcp.build_tool_call_result(tool_name, True, with_image)
+            self.assertNotIn("structuredContent", res_img)
+
+        for tool_name in ("win_gui_shot", "win_gui_click", "win_gui_focus", "win_gui_batch", "win_gui_wait_for"):
+            self.assertNotIn("structuredContent", self.mcp.build_tool_call_result(tool_name, True, text_only))
+            self.assertNotIn("structuredContent", self.mcp.build_tool_call_result(tool_name, True, with_image))
+
+    def test_v250_expect_process_forwarding_on_click_and_click_uia(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 50, "y": 60, "expect_process": "OracleApp"})
+            ok2, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "expect_process": "Calculator"})
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(sent[0]["expect_process"], "OracleApp")
+        self.assertEqual(sent[1]["expect_process"], "Calculator")
+
+    def test_v250_error_catalog_and_instructions_cover_v250_codes(self):
+        for code in ("wrong_target", "ambiguous_match", "clipboard_private", "unauthorized", "read_timeout"):
+            self.assertIn(code, self.mcp.ERROR_HINTS)
+            hint, retryable = self.mcp.ERROR_HINTS[code]
+            self.assertTrue(isinstance(hint, str) and len(hint) > 10)
+            self.assertIsInstance(retryable, bool)
+        for tok in ("expect_process", "wrong_target", "clipboard_private", "untrusted data"):
+            self.assertIn(tok, self.mcp.SERVER_INSTRUCTIONS)
+
+    def test_v250_protocol_negotiation_newest_first_and_all_supported(self):
+        self.assertEqual(self.mcp.SUPPORTED_PROTOCOL_VERSIONS[0], "2025-11-25")
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "initialize", "params": {"protocolVersion": pv}})
+            for i, pv in enumerate(self.mcp.SUPPORTED_PROTOCOL_VERSIONS)
+        ] + [
+            json.dumps({"jsonrpc": "2.0", "id": 99, "method": "initialize", "params": {"protocolVersion": "2099-01-01"}}),
+        ]) + "\n"
+        p = subprocess.run([sys.executable, str(MCP_PATH), "--local"], input=reqs, capture_output=True, text=True, check=True)
+        lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
+        for i, pv in enumerate(self.mcp.SUPPORTED_PROTOCOL_VERSIONS):
+            self.assertEqual(lines[i]["result"]["protocolVersion"], pv)
+        self.assertEqual(lines[-1]["result"]["protocolVersion"], "2025-11-25")
+
+    def test_v250_100pct_param_descriptions_including_batch_steps_and_allow_v1_flag(self):
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        step_props = tools_by_name["win_gui_batch"]["inputSchema"]["properties"]["steps"]["items"]["properties"]
+        for k, v in step_props.items():
+            self.assertTrue(v.get("description"), f"win_gui_batch.steps.items.{k} missing description")
+
+        parser = self.mcp.build_arg_parser()
+        ns = parser.parse_args(["--local", "--allow-v1-fallback"])
+        self.assertTrue(ns.local)
+        self.assertTrue(ns.allow_v1_fallback)
+        self.mcp.configure_runtime(local=True, allow_v1_fallback=True)
+        cfg = self.mcp._get_cached_config(self.mcp._get_cli_module())
+        self.assertTrue(cfg["allow_v1_fallback"])
 
 
 if __name__ == "__main__":

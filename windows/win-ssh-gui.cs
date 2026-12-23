@@ -34,6 +34,145 @@ namespace WinSshGui
         int MoveWindowToDesktop(IntPtr topLevelWindow, [In] ref Guid desktopId);
     }
 
+    // Verified COM vtable slots against C:\Windows\System32\UIAutomationCore.dll type library
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("352ffba8-0973-437c-a61f-f64cafd81df9")]
+    internal interface IUIAutomationCondition { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("14314595-b4bc-4055-95f2-58f2e42c9855")]
+    internal interface IUIAutomationElementArray
+    {
+        [PreserveSig] int get_Length(out int length);
+        [PreserveSig] int GetElement(int index, out IUIAutomationElement element);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03")]
+    internal interface IUIAutomationCacheRequest
+    {
+        [PreserveSig] int AddProperty(int propertyId);
+        [PreserveSig] int AddPattern(int patternId);
+        [PreserveSig] int Clone(out IUIAutomationCacheRequest clonedRequest);
+        [PreserveSig] int get_TreeScope(out int scope);
+        [PreserveSig] int put_TreeScope(int scope);
+        [PreserveSig] int get_TreeFilter(out IUIAutomationCondition filter);
+        [PreserveSig] int put_TreeFilter(IUIAutomationCondition filter);
+        [PreserveSig] int get_AutomationElementMode(out int mode);
+        [PreserveSig] int put_AutomationElementMode(int mode);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e")]
+    internal interface IUIAutomationElement
+    {
+        void _S03(); void _S04(); void _S05(); void _S06(); void _S07();
+        [PreserveSig] int FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray found);
+        [PreserveSig] int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement updatedElement);
+        void _S10(); void _S11(); void _S12();
+        [PreserveSig] int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, [MarshalAs(UnmanagedType.Struct)] out object retVal);
+        void _S14(); void _S15(); void _S16(); void _S17(); void _S18();
+        [PreserveSig] int GetCachedChildren(out IUIAutomationElementArray children);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a")]
+    internal interface IUIAutomation2
+    {
+        void _S03(); void _S04(); void _S05(); void _S06(); void _S07(); void _S08(); void _S09();
+        [PreserveSig] int ElementFromHandleBuildCache(IntPtr hwnd, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement element);
+        void _S11(); void _S12(); void _S13(); void _S14(); void _S15(); void _S16(); void _S17();
+        [PreserveSig] int get_ControlViewCondition(out IUIAutomationCondition condition);
+        void _S19();
+        [PreserveSig] int CreateCacheRequest(out IUIAutomationCacheRequest cacheRequest);
+        void _S21(); void _S22(); void _S23(); void _S24(); void _S25(); void _S26(); void _S27(); void _S28();
+        void _S29(); void _S30(); void _S31(); void _S32(); void _S33(); void _S34(); void _S35(); void _S36();
+        void _S37(); void _S38(); void _S39(); void _S40(); void _S41(); void _S42(); void _S43(); void _S44();
+        void _S45(); void _S46(); void _S47(); void _S48(); void _S49(); void _S50(); void _S51(); void _S52();
+        [PreserveSig] int CheckNotSupported([MarshalAs(UnmanagedType.Struct)] object value, out int isNotSupported);
+        void _S54(); void _S55(); void _S56(); void _S57(); void _S58(); void _S59();
+        [PreserveSig] int get_ConnectionTimeout(out uint timeout);
+        [PreserveSig] int put_ConnectionTimeout(uint timeout);
+        [PreserveSig] int get_TransactionTimeout(out uint timeout);
+        [PreserveSig] int put_TransactionTimeout(uint timeout);
+    }
+
+    internal sealed class DibSurface : IDisposable
+    {
+        public IntPtr Hdc;
+        public IntPtr HBitmap;
+        public IntPtr OldBitmap;
+        public IntPtr Bits;
+        public int Width;
+        public int Height;
+        public int Stride;
+        public byte[] HashBuf;
+
+        public void Ensure(int w, int h)
+        {
+            if (w <= 0 || h <= 0) throw new ArgumentException("Invalid DIB dimensions");
+            if (Hdc != IntPtr.Zero && HBitmap != IntPtr.Zero && Bits != IntPtr.Zero && Width == w && Height == h)
+                return;
+            Dispose();
+
+            IntPtr memDc = Win32.CreateCompatibleDC(IntPtr.Zero);
+            if (memDc == IntPtr.Zero) throw new InvalidOperationException("CreateCompatibleDC failed");
+
+            Win32.BITMAPINFO bmi = new Win32.BITMAPINFO();
+            bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(Win32.BITMAPINFOHEADER));
+            bmi.bmiHeader.biWidth = w;
+            bmi.bmiHeader.biHeight = -h; // top-down 32bpp BGRA
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = 0u; // BI_RGB
+
+            IntPtr bits;
+            IntPtr hBmp = Win32.CreateDIBSection(memDc, ref bmi, 0u, out bits, IntPtr.Zero, 0u);
+            if (hBmp == IntPtr.Zero || bits == IntPtr.Zero)
+            {
+                if (hBmp != IntPtr.Zero) Win32.DeleteObject(hBmp);
+                Win32.DeleteDC(memDc);
+                throw new InvalidOperationException("CreateDIBSection failed");
+            }
+
+            IntPtr old = Win32.SelectObject(memDc, hBmp);
+            if (old == IntPtr.Zero)
+            {
+                Win32.DeleteObject(hBmp);
+                Win32.DeleteDC(memDc);
+                throw new InvalidOperationException("SelectObject failed");
+            }
+
+            Hdc = memDc;
+            HBitmap = hBmp;
+            OldBitmap = old;
+            Bits = bits;
+            Width = w;
+            Height = h;
+            Stride = w * 4;
+            int totalBytes = Stride * h;
+            if (HashBuf == null || HashBuf.Length < totalBytes || (HashBuf.Length > totalBytes * 4 && HashBuf.Length > 8 * 1024 * 1024))
+                HashBuf = new byte[totalBytes];
+        }
+
+        public void Dispose()
+        {
+            if (Hdc != IntPtr.Zero)
+            {
+                if (OldBitmap != IntPtr.Zero) { try { Win32.SelectObject(Hdc, OldBitmap); } catch (Exception) { } }
+                if (HBitmap != IntPtr.Zero) { try { Win32.DeleteObject(HBitmap); } catch (Exception) { } }
+                try { Win32.DeleteDC(Hdc); } catch (Exception) { }
+            }
+            else if (HBitmap != IntPtr.Zero)
+            {
+                try { Win32.DeleteObject(HBitmap); } catch (Exception) { }
+            }
+            Hdc = IntPtr.Zero;
+            HBitmap = IntPtr.Zero;
+            OldBitmap = IntPtr.Zero;
+            Bits = IntPtr.Zero;
+            Width = 0;
+            Height = 0;
+            Stride = 0;
+            HashBuf = null;
+        }
+    }
+
     internal sealed class AgentException : Exception
     {
         public readonly string ErrorCode;
@@ -57,14 +196,155 @@ namespace WinSshGui
         public bool Cloaked;
     }
 
+    internal sealed class MonitorEntry
+    {
+        public IntPtr HMonitor;
+        public Rectangle Bounds;
+        public bool Primary;
+        public string DeviceName;
+        public uint DpiX;
+        public uint DpiY;
+    }
+
     internal sealed class ClipboardSnapshot
     {
         public bool WasEmpty;
+        public bool WasPrivate;
         public string Text;
         public string Rtf;
         public string Html;
         public Bitmap ClonedImage;
         public StringCollection FileDrop;
+    }
+
+    internal sealed class ReqDedupCache
+    {
+        internal sealed class Entry
+        {
+            public string Key;
+            public string JsonPayload;
+            public int ByteSize;
+            public DateTime ExpiresUtc;
+            public bool Completed;
+            public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
+        }
+
+        private const int MAX_ENTRIES = 64;
+        private const int TTL_SECONDS = 60;
+        private const int MAX_CACHE_BYTES = 16 * 1024 * 1024;
+        private readonly object _lock = new object();
+        private readonly LinkedList<Entry> _lru = new LinkedList<Entry>();
+        private readonly Dictionary<string, LinkedListNode<Entry>> _map = new Dictionary<string, LinkedListNode<Entry>>(StringComparer.Ordinal);
+        private int _totalBytes = 0;
+
+        private void RemoveNodeLocked(LinkedListNode<Entry> node)
+        {
+            if (node == null) return;
+            _lru.Remove(node);
+            _map.Remove(node.Value.Key);
+            _totalBytes -= node.Value.ByteSize;
+            if (_totalBytes < 0) _totalBytes = 0;
+        }
+
+        private void PurgeExpiredLocked(DateTime now)
+        {
+            LinkedListNode<Entry> cur = _lru.Last;
+            while (cur != null)
+            {
+                LinkedListNode<Entry> prev = cur.Previous;
+                if (cur.Value.Completed && now >= cur.Value.ExpiresUtc)
+                    RemoveNodeLocked(cur);
+                cur = prev;
+            }
+        }
+
+        private void EvictLocked()
+        {
+            while (_lru.Count > MAX_ENTRIES || (_lru.Count > 1 && _totalBytes > MAX_CACHE_BYTES))
+            {
+                LinkedListNode<Entry> victim = _lru.Last;
+                while (victim != null && !victim.Value.Completed) victim = victim.Previous;
+                if (victim == null) break;
+                RemoveNodeLocked(victim);
+            }
+        }
+
+        public bool TryBegin(string reqId, out Entry ownedEntry, out string cachedJson)
+        {
+            ownedEntry = null;
+            cachedJson = null;
+            while (true)
+            {
+                Entry inFlight = null;
+                lock (_lock)
+                {
+                    DateTime now = DateTime.UtcNow;
+                    PurgeExpiredLocked(now);
+                    LinkedListNode<Entry> node;
+                    if (_map.TryGetValue(reqId, out node))
+                    {
+                        _lru.Remove(node);
+                        _lru.AddFirst(node);
+                        if (node.Value.Completed)
+                        {
+                            cachedJson = node.Value.JsonPayload;
+                            return true;
+                        }
+                        inFlight = node.Value;
+                    }
+                    else
+                    {
+                        Entry fresh = new Entry { Key = reqId, ExpiresUtc = now.AddSeconds(TTL_SECONDS) };
+                        LinkedListNode<Entry> freshNode = new LinkedListNode<Entry>(fresh);
+                        _lru.AddFirst(freshNode);
+                        _map[reqId] = freshNode;
+                        EvictLocked();
+                        ownedEntry = fresh;
+                        return false;
+                    }
+                }
+                if (inFlight != null)
+                {
+                    if (!inFlight.Done.Wait(30000))
+                        throw new TimeoutException("Timed out waiting for in-flight duplicate req_id");
+                    lock (_lock)
+                    {
+                        if (inFlight.Completed && inFlight.JsonPayload != null)
+                        {
+                            cachedJson = inFlight.JsonPayload;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        public void Complete(Entry entry, string jsonPayload)
+        {
+            if (entry == null) return;
+            lock (_lock)
+            {
+                entry.JsonPayload = jsonPayload;
+                entry.ByteSize = jsonPayload != null ? jsonPayload.Length * 2 : 0;
+                entry.ExpiresUtc = DateTime.UtcNow.AddSeconds(TTL_SECONDS);
+                entry.Completed = true;
+                _totalBytes += entry.ByteSize;
+                EvictLocked();
+                entry.Done.Set();
+            }
+        }
+
+        public void Abort(Entry entry)
+        {
+            if (entry == null) return;
+            lock (_lock)
+            {
+                LinkedListNode<Entry> node;
+                if (_map.TryGetValue(entry.Key, out node) && ReferenceEquals(node.Value, entry))
+                    RemoveNodeLocked(node);
+                entry.Done.Set();
+            }
+        }
     }
 
     internal sealed class BufferedLineReader
@@ -77,6 +357,7 @@ namespace WinSshGui
         {
             using (MemoryStream ms = new MemoryStream())
             {
+                Stopwatch callSw = !returnNullOnIdleTimeout ? Stopwatch.StartNew() : null;
                 Stopwatch lineSw = null;
                 while (true)
                 {
@@ -88,20 +369,29 @@ namespace WinSshGui
                         if (nl >= 0)
                         {
                             int chunkLen = nl - _pos;
-                            if (ms.Length + chunkLen > maxBytes) throw new InvalidOperationException("Request exceeds 1 MB limit");
+                            if (ms.Length + chunkLen > maxBytes) throw new AgentException("request_too_large", "Request exceeds 1 MB limit", maxBytes, 0);
                             ms.Write(_buf, _pos, chunkLen);
                             _pos = nl + 1;
                             if (_pos >= _len) { _pos = 0; _len = 0; }
                             return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length).TrimEnd('\r');
                         }
-                        if (ms.Length + avail > maxBytes) throw new InvalidOperationException("Request exceeds 1 MB limit");
+                        if (ms.Length + avail > maxBytes) throw new AgentException("request_too_large", "Request exceeds 1 MB limit", maxBytes, 0);
                         ms.Write(_buf, _pos, avail);
                         _pos = 0;
                         _len = 0;
                     }
 
-                    int waitMs = (lineSw == null) ? idleTimeoutMs : (lineDeadlineMs - (int)lineSw.ElapsedMilliseconds);
-                    if (lineSw != null && waitMs <= 0) throw new TimeoutException("Request read timed out");
+                    int waitMs;
+                    if (callSw != null)
+                    {
+                        waitMs = lineDeadlineMs - (int)callSw.ElapsedMilliseconds;
+                        if (waitMs <= 0) throw new TimeoutException("Request read timed out");
+                    }
+                    else
+                    {
+                        waitMs = (lineSw == null) ? idleTimeoutMs : (lineDeadlineMs - (int)lineSw.ElapsedMilliseconds);
+                        if (lineSw != null && waitMs <= 0) throw new TimeoutException("Request read timed out");
+                    }
 
                     ns.ReadTimeout = waitMs;
                     int n;
@@ -110,8 +400,8 @@ namespace WinSshGui
                     {
                         SocketException sex = ex.InnerException as SocketException;
                         bool isTimeout = (sex != null && sex.SocketErrorCode == SocketError.TimedOut);
-                        if (lineSw == null && isTimeout && returnNullOnIdleTimeout) return null;
-                        if (isTimeout || (lineSw != null && lineSw.ElapsedMilliseconds >= lineDeadlineMs))
+                        if (lineSw == null && callSw == null && isTimeout && returnNullOnIdleTimeout) return null;
+                        if (isTimeout || (callSw != null && callSw.ElapsedMilliseconds >= lineDeadlineMs) || (lineSw != null && lineSw.ElapsedMilliseconds >= lineDeadlineMs))
                             throw new TimeoutException("Request read timed out");
                         throw;
                     }
@@ -149,16 +439,49 @@ namespace WinSshGui
         private const int OP_CLIP_SET = 3;
         private const int OP_CLIP_SAVE_SET = 4;
         private const int OP_CLIP_RESTORE = 5;
+        private const int OP_HOOK_ACQUIRE = 6;
+        private const int OP_HOOK_RELEASE = 7;
 
         private static readonly object _initLock = new object();
         private static readonly object _queueLock = new object();
+        private static readonly object _winEventLock = new object();
         private static readonly Queue<WorkItem> _queue = new Queue<WorkItem>();
         private static readonly AutoResetEvent _wake = new AutoResetEvent(false);
+        private static readonly Win32.WinEventDelegate _winEventCb = OnWinEvent;
         private static Thread _thread;
         private static volatile bool _stopped = false;
         private static object _vdmObj;
         private static IVirtualDesktopManager _vdm;
         private static bool _vdmUnavailable = false;
+        private static IntPtr _hookFg = IntPtr.Zero;
+        private static IntPtr _hookName = IntPtr.Zero;
+        private static int _hookRefCount = 0;
+        private static long _winEventSeq = 0;
+
+        private static void OnWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+        {
+            if (eventType == Win32.EVENT_OBJECT_NAMECHANGE && (idObject != 0 || idChild != 0 || hwnd == IntPtr.Zero))
+                return;
+            lock (_winEventLock)
+            {
+                _winEventSeq++;
+                Monitor.PulseAll(_winEventLock);
+            }
+        }
+
+        private static void EnsureWinEventsHookedOnSta()
+        {
+            if (_hookFg == IntPtr.Zero)
+                _hookFg = Win32.SetWinEventHook(Win32.EVENT_SYSTEM_FOREGROUND, Win32.EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEventCb, 0u, 0u, Win32.WINEVENT_OUTOFCONTEXT);
+            if (_hookName == IntPtr.Zero)
+                _hookName = Win32.SetWinEventHook(Win32.EVENT_OBJECT_NAMECHANGE, Win32.EVENT_OBJECT_NAMECHANGE, IntPtr.Zero, _winEventCb, 0u, 0u, Win32.WINEVENT_OUTOFCONTEXT);
+        }
+
+        private static void UnhookWinEventsOnSta()
+        {
+            if (_hookFg != IntPtr.Zero) { try { Win32.UnhookWinEvent(_hookFg); } catch (Exception) { } _hookFg = IntPtr.Zero; }
+            if (_hookName != IntPtr.Zero) { try { Win32.UnhookWinEvent(_hookName); } catch (Exception) { } _hookName = IntPtr.Zero; }
+        }
 
         private static void EnsureStarted()
         {
@@ -234,6 +557,7 @@ namespace WinSshGui
         private static ClipboardSnapshot CaptureClipboardOnSta(string textToSet, out uint seqAfter)
         {
             ClipboardSnapshot s = new ClipboardSnapshot();
+            s.WasPrivate = Win32.IsClipboardMarkedPrivate();
             try
             {
                 IDataObject curObj = Clipboard.GetDataObject();
@@ -261,7 +585,7 @@ namespace WinSshGui
             catch (Exception) { }
 
             if (string.IsNullOrEmpty(textToSet)) Clipboard.Clear();
-            else Clipboard.SetText(textToSet, TextDataFormat.UnicodeText);
+            else Win32.SetClipboardTextNoHistory(textToSet);
             seqAfter = Win32.GetClipboardSequenceNumber();
             return s;
         }
@@ -278,6 +602,12 @@ namespace WinSshGui
                 if (snap.Html != null) dobj.SetText(snap.Html, TextDataFormat.Html);
                 if (snap.ClonedImage != null) dobj.SetImage(snap.ClonedImage);
                 if (snap.FileDrop != null && snap.FileDrop.Count > 0) dobj.SetFileDropList(snap.FileDrop);
+                if (snap.WasPrivate)
+                {
+                    dobj.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
+                    dobj.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
+                    dobj.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
+                }
                 Clipboard.SetDataObject(dobj, true);
             }
             else if (snap.WasEmpty)
@@ -294,6 +624,8 @@ namespace WinSshGui
             }
             else if (item.Op == OP_CLIP_GET)
             {
+                if (Win32.IsClipboardMarkedPrivate())
+                    throw new AgentException("clipboard_private", "Clipboard content is marked private (ExcludeClipboardContentFromMonitorProcessing)", 0, 0);
                 item.Result = Clipboard.ContainsText() ? Clipboard.GetText(TextDataFormat.UnicodeText) : "";
             }
             else if (item.Op == OP_CLIP_SET)
@@ -311,6 +643,15 @@ namespace WinSshGui
             else if (item.Op == OP_CLIP_RESTORE)
             {
                 RestoreClipboardOnSta(item.Snap, item.Seq);
+            }
+            else if (item.Op == OP_HOOK_ACQUIRE)
+            {
+                EnsureWinEventsHookedOnSta();
+            }
+            else if (item.Op == OP_HOOK_RELEASE)
+            {
+                if (Interlocked.CompareExchange(ref _hookRefCount, 0, 0) <= 0)
+                    UnhookWinEventsOnSta();
             }
         }
 
@@ -336,6 +677,7 @@ namespace WinSshGui
                 if (_stopped) break;
                 Win32.MsgWaitForMultipleObjectsEx(1, handles, 200, 0x04FF, 0x0004);
             }
+            UnhookWinEventsOnSta();
             ReleaseVdm();
         }
 
@@ -381,11 +723,49 @@ namespace WinSshGui
             try { Submit(new WorkItem { Op = OP_CLIP_RESTORE, Snap = snap, Seq = expectedSeq }, 3000); }
             catch (Exception) { }
         }
+
+        public static void AcquireWindowEventWaiter()
+        {
+            Interlocked.Increment(ref _hookRefCount);
+            try { Submit(new WorkItem { Op = OP_HOOK_ACQUIRE }, 1000); }
+            catch (Exception) { }
+        }
+
+        public static void ReleaseWindowEventWaiter()
+        {
+            if (Interlocked.Decrement(ref _hookRefCount) <= 0)
+            {
+                Interlocked.CompareExchange(ref _hookRefCount, 0, -1);
+                if (_thread != null && !_stopped)
+                {
+                    lock (_queueLock) { _queue.Enqueue(new WorkItem { Op = OP_HOOK_RELEASE }); }
+                    try { _wake.Set(); } catch (Exception) { }
+                }
+            }
+        }
+
+        public static long GetWindowEventSeq()
+        {
+            lock (_winEventLock) { return _winEventSeq; }
+        }
+
+        public static bool WaitWindowEventChange(long lastSeq, int timeoutMs)
+        {
+            if (timeoutMs <= 0) return false;
+            lock (_winEventLock)
+            {
+                if (_winEventSeq != lastSeq) return true;
+                Monitor.Wait(_winEventLock, timeoutMs);
+                return _winEventSeq != lastSeq;
+            }
+        }
     }
 
     internal static class Win32
     {
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
         [DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool K32GetProcessMemoryInfo(IntPtr Process, out PROCESS_MEMORY_COUNTERS ppsmemCounters, uint cb);
@@ -394,6 +774,15 @@ namespace WinSshGui
         [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
         [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+        [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GlobalLock(IntPtr hMem);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GlobalUnlock(IntPtr hMem);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr GlobalFree(IntPtr hMem);
+        [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+        [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, IntPtr TokenInformation, uint TokenInformationLength, out uint ReturnLength);
+        [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthorityCount(IntPtr pSid);
+        [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthority(IntPtr pSid, uint nSubAuthority);
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr dpiFlag);
         [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiFlag);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -402,9 +791,40 @@ namespace WinSshGui
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool GetUserObjectInformation(IntPtr hObj, int nIndex, byte[] pvInfo, uint nLength, out uint lpnLengthNeeded);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT pt);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
+        [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr ho);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, [In] ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+        [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr hdc, int x, int y, int cx, int cy, IntPtr hdcSrc, int x1, int y1, uint rop);
+        [DllImport("gdi32.dll")] public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+        [DllImport("gdi32.dll")] public static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
+        [DllImport("gdi32.dll")] public static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, uint rop);
+        [DllImport("gdi32.dll")] public static extern bool GdiFlush();
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+        [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool EmptyClipboard();
+        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+        [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern uint RegisterClipboardFormat(string lpszFormat);
+        [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -449,6 +869,10 @@ namespace WinSshGui
         [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
         [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public POINT pt; }
         [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct MONITORINFOEX { public uint cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice; }
+        [StructLayout(LayoutKind.Sequential)] public struct GUITHREADINFO { public uint cbSize; public uint flags; public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture; public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret; public RECT rcCaret; }
+        [StructLayout(LayoutKind.Sequential)] public struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
+        [StructLayout(LayoutKind.Sequential)] public struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public uint bmiColors; }
         [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
         [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; [FieldOffset(0)] public HARDWAREINPUT hi; }
         [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
@@ -457,9 +881,162 @@ namespace WinSshGui
 
         public const int DWMWA_CLOAKED = 14;
         public const uint MONITOR_DEFAULTTONULL = 0;
-        public const uint GW_ENABLEDPOPUP = 6;
+        public const uint GA_ROOT = 2u;
+        public const uint GW_OWNER = 4u;
+        public const uint GW_ENABLEDPOPUP = 6u;
+        public const uint SRCCOPY = 0x00CC0020u;
+        public const int STRETCH_HALFTONE = 4;
+        public const uint PW_RENDERFULLCONTENT = 0x00000002u;
+        public const uint ES_SYSTEM_REQUIRED = 0x00000001u;
+        public const uint ES_DISPLAY_REQUIRED = 0x00000002u;
+        public const uint GUI_CARETBLINKING = 0x00000001u;
+        public const uint GUI_INMENUMODE = 0x00000004u;
+        public const uint GUI_POPUPMENUMODE = 0x00000010u;
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003u;
+        public const uint EVENT_OBJECT_NAMECHANGE = 0x800Cu;
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000u;
+        public const uint CF_UNICODETEXT = 13u;
+        public const uint GMEM_MOVEABLE = 0x0002u;
+        public const uint MOUSEEVENTF_MOVE = 0x0001u;
+        public const uint MOUSEEVENTF_VIRTUALDESK = 0x4000u;
+        public const uint MOUSEEVENTF_ABSOLUTE = 0x8000u;
         public static readonly IntPtr ExtraInfoTag = new IntPtr(0x57534732);
         public static readonly Guid ClsidVirtualDesktopManager = new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a");
+        public static readonly Guid ClsidCUIAutomation8 = new Guid("e22ad333-b25f-460c-83d0-0581107395c9");
+        public static readonly int SelfIntegrityRid = InitSelfIntegrityRid();
+
+        private static int InitSelfIntegrityRid()
+        {
+            int rid = GetProcessIntegrityRid(unchecked((uint)Process.GetCurrentProcess().Id));
+            return rid > 0 ? rid : 0x2000;
+        }
+
+        public static int GetProcessIntegrityRid(uint pid)
+        {
+            if (pid == 0) return -1;
+            IntPtr hProc = OpenProcess(0x1000u, false, pid);
+            if (hProc == IntPtr.Zero)
+            {
+                int openErr = Marshal.GetLastWin32Error();
+                return openErr == 5 ? 0x3000 : -1;
+            }
+            IntPtr hTok = IntPtr.Zero;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(hProc, 0x0008u, out hTok))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    return err == 5 ? 0x3000 : -1;
+                }
+                uint len;
+                GetTokenInformation(hTok, 25, IntPtr.Zero, 0, out len);
+                if (len == 0) return -1;
+                buf = Marshal.AllocHGlobal((int)len);
+                if (!GetTokenInformation(hTok, 25, buf, len, out len)) return -1;
+                IntPtr pSid = Marshal.ReadIntPtr(buf);
+                if (pSid == IntPtr.Zero) return -1;
+                IntPtr pCnt = GetSidSubAuthorityCount(pSid);
+                if (pCnt == IntPtr.Zero) return -1;
+                byte cnt = Marshal.ReadByte(pCnt);
+                if (cnt == 0) return -1;
+                IntPtr pRid = GetSidSubAuthority(pSid, (uint)(cnt - 1));
+                return pRid != IntPtr.Zero ? Marshal.ReadInt32(pRid) : -1;
+            }
+            catch (Exception) { return -1; }
+            finally
+            {
+                if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+                if (hTok != IntPtr.Zero) { try { CloseHandle(hTok); } catch (Exception) { } }
+                try { CloseHandle(hProc); } catch (Exception) { }
+            }
+        }
+
+        public static void CheckTargetWindowAccess(IntPtr hwnd, bool checkHung)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            IntPtr root = GetAncestor(hwnd, GA_ROOT);
+            if (root == IntPtr.Zero) root = hwnd;
+            if (checkHung && IsHungAppWindow(root))
+                throw new AgentException("target_hung", "Target window is not responding", 0, 0);
+            uint pid = GetWindowPid(root);
+            if (pid == 0 || pid == unchecked((uint)Process.GetCurrentProcess().Id)) return;
+            int targetIl = GetProcessIntegrityRid(pid);
+            if (targetIl > SelfIntegrityRid)
+                throw new AgentException("target_elevated", "Target window is running with higher privileges (UIPI/Admin)", targetIl, SelfIntegrityRid);
+        }
+
+        public static bool IsClipboardMarkedPrivate()
+        {
+            uint cfExclude = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+            return cfExclude != 0u && IsClipboardFormatAvailable(cfExclude);
+        }
+
+        private static IntPtr AllocHGlobalBytes(byte[] data)
+        {
+            IntPtr hMem = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)data.Length);
+            if (hMem == IntPtr.Zero) throw new InvalidOperationException("GlobalAlloc failed");
+            IntPtr ptr = GlobalLock(hMem);
+            if (ptr == IntPtr.Zero)
+            {
+                GlobalFree(hMem);
+                throw new InvalidOperationException("GlobalLock failed");
+            }
+            try { Marshal.Copy(data, 0, ptr, data.Length); }
+            finally { GlobalUnlock(hMem); }
+            return hMem;
+        }
+
+        private static void SetClipboardBytesChecked(uint fmt, byte[] data)
+        {
+            IntPtr hMem = AllocHGlobalBytes(data);
+            if (SetClipboardData(fmt, hMem) == IntPtr.Zero)
+            {
+                GlobalFree(hMem);
+                throw new InvalidOperationException("SetClipboardData failed for format " + fmt);
+            }
+        }
+
+        public static void SetClipboardTextNoHistory(string text)
+        {
+            bool opened = false;
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                if (OpenClipboard(IntPtr.Zero)) { opened = true; break; }
+                Thread.Sleep(15);
+            }
+            if (!opened) throw new InvalidOperationException("OpenClipboard failed");
+            try
+            {
+                if (!EmptyClipboard()) throw new InvalidOperationException("EmptyClipboard failed");
+                byte[] utf16 = Encoding.Unicode.GetBytes((text ?? "") + "\0");
+                SetClipboardBytesChecked(CF_UNICODETEXT, utf16);
+                byte[] zeroDword = new byte[4];
+                uint cfHist = RegisterClipboardFormat("CanIncludeInClipboardHistory");
+                if (cfHist != 0u) SetClipboardBytesChecked(cfHist, zeroDword);
+                uint cfCloud = RegisterClipboardFormat("CanUploadToCloudClipboard");
+                if (cfCloud != 0u) SetClipboardBytesChecked(cfCloud, zeroDword);
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+
+        public static void CheckPointTargetAccess(int x, int y)
+        {
+            POINT pt;
+            pt.X = x;
+            pt.Y = y;
+            IntPtr hwnd = WindowFromPoint(pt);
+            if (hwnd != IntPtr.Zero) CheckTargetWindowAccess(hwnd, true);
+        }
+
+        public static void PulseExecutionState()
+        {
+            try { SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED); }
+            catch (Exception) { }
+        }
 
         private static readonly ushort[] ExtendedVks = new ushort[]
         {
@@ -512,8 +1089,8 @@ namespace WinSshGui
             uint curTid = GetCurrentThreadId();
             IntPtr fg = GetForegroundWindow();
             uint p;
-            uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out p) : 0u;
-            uint tgtTid = GetWindowThreadProcessId(hwnd, out p);
+            uint fgTid = (fg != IntPtr.Zero && !IsHungAppWindow(fg)) ? GetWindowThreadProcessId(fg, out p) : 0u;
+            uint tgtTid = !IsHungAppWindow(hwnd) ? GetWindowThreadProcessId(hwnd, out p) : 0u;
             bool attFg = false, attTgt = false;
             try
             {
@@ -530,7 +1107,8 @@ namespace WinSshGui
             }
             if (GetForegroundWindow() == hwnd) return;
 
-            try { SendVkCombo(new ushort[] { 0x12 }); AllowSetForegroundWindow(-1); BringWindowToTop(hwnd); SetForegroundWindow(hwnd); }
+            // Unassigned VK 0xE8 refreshes foreground-lock input state without activating Win32 menu bars
+            try { SendVkCombo(new ushort[] { 0xE8 }); AllowSetForegroundWindow(-1); BringWindowToTop(hwnd); SetForegroundWindow(hwnd); }
             catch (Exception) { }
         }
 
@@ -559,20 +1137,49 @@ namespace WinSshGui
                 throw new AgentException("input_blocked", "SetCursorPos failed (possible UIPI or secure desktop)", 0, 1);
         }
 
-        public static void MouseClick(int x, int y, bool rightButton, bool doubleClick)
+        private static bool TryToVirtualDeskNormalized(int x, int y, out int normX, out int normY)
+        {
+            Rectangle vs = GetVirtualScreenBounds();
+            if (vs.Width <= 0 || vs.Height <= 0) { normX = 0; normY = 0; return false; }
+            double fx = (((x - vs.X) + 0.5) * 65536.0) / vs.Width;
+            double fy = (((y - vs.Y) + 0.5) * 65536.0) / vs.Height;
+            normX = Math.Max(0, Math.Min(65535, (int)Math.Floor(fx)));
+            normY = Math.Max(0, Math.Min(65535, (int)Math.Floor(fy)));
+            return true;
+        }
+
+        public static void MouseClick(int x, int y, bool rightButton, bool doubleClick, bool middleButton)
         {
             ValidatePointOnMonitor(x, y);
-            SetCursorChecked(x, y);
-            Thread.Sleep(25);
-            uint down = rightButton ? 0x0008u : 0x0002u;
-            uint up = rightButton ? 0x0010u : 0x0004u;
+            CheckPointTargetAccess(x, y);
+            uint down = middleButton ? 0x0020u : (rightButton ? 0x0008u : 0x0002u);
+            uint up = middleButton ? 0x0040u : (rightButton ? 0x0010u : 0x0004u);
+            int normX, normY;
+            bool useAtomicMove = TryToVirtualDeskNormalized(x, y, out normX, out normY);
+            if (!useAtomicMove)
+            {
+                SetCursorChecked(x, y);
+                Thread.Sleep(25);
+            }
+            uint moveFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
             int times = doubleClick ? 2 : 1;
             for (int i = 0; i < times; i++)
             {
-                INPUT[] inp = new INPUT[2];
-                inp[0].type = 0; inp[0].u.mi.dwFlags = down; inp[0].u.mi.dwExtraInfo = ExtraInfoTag;
-                inp[1].type = 0; inp[1].u.mi.dwFlags = up; inp[1].u.mi.dwExtraInfo = ExtraInfoTag;
-                SendInputsChecked(inp);
+                if (useAtomicMove)
+                {
+                    INPUT[] inp = new INPUT[3];
+                    inp[0].type = 0; inp[0].u.mi.dx = normX; inp[0].u.mi.dy = normY; inp[0].u.mi.dwFlags = moveFlags; inp[0].u.mi.dwExtraInfo = ExtraInfoTag;
+                    inp[1].type = 0; inp[1].u.mi.dwFlags = down; inp[1].u.mi.dwExtraInfo = ExtraInfoTag;
+                    inp[2].type = 0; inp[2].u.mi.dwFlags = up; inp[2].u.mi.dwExtraInfo = ExtraInfoTag;
+                    SendInputsChecked(inp);
+                }
+                else
+                {
+                    INPUT[] inp = new INPUT[2];
+                    inp[0].type = 0; inp[0].u.mi.dwFlags = down; inp[0].u.mi.dwExtraInfo = ExtraInfoTag;
+                    inp[1].type = 0; inp[1].u.mi.dwFlags = up; inp[1].u.mi.dwExtraInfo = ExtraInfoTag;
+                    SendInputsChecked(inp);
+                }
                 if (i == 0 && doubleClick) Thread.Sleep(55);
             }
         }
@@ -581,6 +1188,7 @@ namespace WinSshGui
         {
             ValidatePointOnMonitor(x1, y1);
             ValidatePointOnMonitor(x2, y2);
+            CheckPointTargetAccess(x1, y1);
             steps = Math.Max(2, Math.Min(100, steps));
             stepMs = Math.Max(5, Math.Min(200, stepMs));
             uint down = rightButton ? 0x0008u : 0x0002u;
@@ -607,12 +1215,14 @@ namespace WinSshGui
             }
         }
 
-        public static void MouseScroll(int x, int y, int delta)
+        public static void MouseScroll(int x, int y, int delta, int deltaX)
         {
             ValidatePointOnMonitor(x, y);
+            CheckPointTargetAccess(x, y);
             SetCursorChecked(x, y);
             Thread.Sleep(25);
-            SendMouseEvent(0x0800u, unchecked((uint)delta));
+            if (delta != 0) SendMouseEvent(0x0800u, unchecked((uint)delta));
+            if (deltaX != 0) SendMouseEvent(0x01000u, unchecked((uint)deltaX));
         }
 
         private static INPUT MakeVkInput(ushort vk, bool keyUp)
@@ -800,23 +1410,175 @@ namespace WinSshGui
             return st.Results;
         }
 
-        public static void GetMonitorDpi(Rectangle bounds, out uint dpiX, out uint dpiY)
+        public static string GetWindowClassName(IntPtr hwnd)
         {
-            dpiX = 96;
-            dpiY = 96;
+            if (hwnd == IntPtr.Zero) return "";
+            StringBuilder sb = new StringBuilder(64);
+            int n = GetClassName(hwnd, sb, sb.Capacity);
+            return n > 0 ? sb.ToString(0, n) : "";
+        }
+
+        public static Dictionary<string, object> GetHitInfoAtPoint(int x, int y, out IntPtr rootHwnd, out string processName)
+        {
+            POINT pt;
+            pt.X = x;
+            pt.Y = y;
+            IntPtr h = WindowFromPoint(pt);
+            rootHwnd = (h != IntPtr.Zero) ? GetAncestor(h, GA_ROOT) : IntPtr.Zero;
+            if (rootHwnd == IntPtr.Zero) rootHwnd = h;
+            uint pid = GetWindowPid(rootHwnd);
+            processName = GetProcessNameFast(pid, null);
+            string title = GetWindowTitle(rootHwnd);
+            return new Dictionary<string, object>
+            {
+                { "process", processName },
+                { "title", title },
+                { "hwnd", rootHwnd.ToInt64() }
+            };
+        }
+
+        private sealed class PopupEnumState
+        {
+            public IntPtr FgHwnd;
+            public IntPtr MenuOwner;
+            public uint FgPid;
+            public uint OwnerPid;
+            public bool IncludeGlobalMenus;
+            public bool MenuActive;
+            public readonly HashSet<IntPtr> Seen = new HashSet<IntPtr>();
+            public readonly List<IntPtr> Popups = new List<IntPtr>();
+
+            public bool Callback(IntPtr hWnd, IntPtr lParam)
+            {
+                if (Popups.Count >= 8) return false;
+                if (hWnd == IntPtr.Zero || Seen.Contains(hWnd) || !IsWindowVisible(hWnd)) return true;
+                string cls = GetWindowClassName(hWnd);
+                bool isMenuCls = string.Equals(cls, "#32768", StringComparison.Ordinal);
+                bool isPopupCls = string.Equals(cls, "DropDown", StringComparison.Ordinal) ||
+                    string.Equals(cls, "ComboLBox", StringComparison.Ordinal) ||
+                    string.Equals(cls, "PopupHost", StringComparison.Ordinal) ||
+                    string.Equals(cls, "Xaml_WindowedPopupClass", StringComparison.Ordinal) ||
+                    string.Equals(cls, "Chrome_WidgetWin_2", StringComparison.Ordinal);
+                if (!isMenuCls && !isPopupCls && !(IncludeGlobalMenus && MenuActive)) return true;
+
+                IntPtr owner = GetWindow(hWnd, GW_OWNER);
+                bool ownedByTarget = (owner != IntPtr.Zero && (owner == FgHwnd || (IncludeGlobalMenus && MenuOwner != IntPtr.Zero && owner == MenuOwner)));
+                uint hPid = (isMenuCls && IncludeGlobalMenus) ? 0u : GetWindowPid(hWnd);
+                bool samePid = (hPid != 0u && (hPid == FgPid || (IncludeGlobalMenus && OwnerPid != 0u && hPid == OwnerPid)));
+
+                bool match = (IncludeGlobalMenus && isMenuCls) ||
+                    (isMenuCls && (ownedByTarget || samePid)) ||
+                    (isPopupCls && (ownedByTarget || samePid)) ||
+                    (IncludeGlobalMenus && MenuActive && ownedByTarget);
+                if (!match) return true;
+                if (IsHungAppWindow(hWnd) || GetWindowCloakedState(hWnd) != 0) return true;
+
+                if (Seen.Add(hWnd)) Popups.Add(hWnd);
+                return Popups.Count < 8;
+            }
+        }
+
+        public static List<IntPtr> FindVisiblePopupMenuWindows(IntPtr fgHwnd, bool includeGlobalMenus)
+        {
+            PopupEnumState st = new PopupEnumState
+            {
+                FgHwnd = fgHwnd,
+                FgPid = GetWindowPid(fgHwnd),
+                IncludeGlobalMenus = includeGlobalMenus
+            };
+            if (fgHwnd != IntPtr.Zero) st.Seen.Add(fgHwnd);
+
             try
             {
-                POINT pt;
-                pt.X = bounds.X + bounds.Width / 2;
-                pt.Y = bounds.Y + bounds.Height / 2;
-                IntPtr hMon = MonitorFromPoint(pt, 2);
-                if (hMon != IntPtr.Zero)
+                GUITHREADINFO gti = new GUITHREADINFO();
+                gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+                if (GetGUIThreadInfo(0u, ref gti))
                 {
-                    uint x, y;
-                    if (GetDpiForMonitor(hMon, 0, out x, out y) == 0 && x > 0 && y > 0) { dpiX = x; dpiY = y; }
+                    st.MenuActive = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0u;
+                    st.MenuOwner = gti.hwndMenuOwner;
+                    st.OwnerPid = (st.MenuOwner != IntPtr.Zero) ? GetWindowPid(st.MenuOwner) : 0u;
+                    if (includeGlobalMenus && st.MenuActive && st.MenuOwner != IntPtr.Zero && IsWindowVisible(st.MenuOwner) && !IsHungAppWindow(st.MenuOwner) && st.Seen.Add(st.MenuOwner))
+                        st.Popups.Add(st.MenuOwner);
+                    if (includeGlobalMenus && gti.hwndCapture != IntPtr.Zero)
+                    {
+                        IntPtr capRoot = GetAncestor(gti.hwndCapture, GA_ROOT);
+                        if (capRoot == IntPtr.Zero) capRoot = gti.hwndCapture;
+                        if (capRoot != IntPtr.Zero && IsWindowVisible(capRoot) && !IsHungAppWindow(capRoot) &&
+                            string.Equals(GetWindowClassName(capRoot), "#32768", StringComparison.Ordinal) && st.Seen.Add(capRoot))
+                            st.Popups.Add(capRoot);
+                    }
                 }
             }
             catch (Exception) { }
+
+            if (fgHwnd != IntPtr.Zero)
+            {
+                IntPtr enabledPopup = GetWindow(fgHwnd, GW_ENABLEDPOPUP);
+                if (enabledPopup != IntPtr.Zero && IsWindowVisible(enabledPopup) && !IsHungAppWindow(enabledPopup) && st.Seen.Add(enabledPopup))
+                    st.Popups.Add(enabledPopup);
+            }
+
+            EnumWindowsProc cb = st.Callback;
+            EnumWindows(cb, IntPtr.Zero);
+            GC.KeepAlive(cb);
+            return st.Popups;
+        }
+
+        public static Rectangle GetVirtualScreenBounds()
+        {
+            EnsureThreadDpiAware();
+            int vx = GetSystemMetrics(76);
+            int vy = GetSystemMetrics(77);
+            int vw = GetSystemMetrics(78);
+            int vh = GetSystemMetrics(79);
+            if (vw > 0 && vh > 0) return new Rectangle(vx, vy, vw, vh);
+            return Rectangle.Empty;
+        }
+
+        private sealed class MonitorEnumState
+        {
+            public readonly List<MonitorEntry> Monitors = new List<MonitorEntry>();
+
+            public bool Callback(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData)
+            {
+                if (hMonitor == IntPtr.Zero) return true;
+                MONITORINFOEX mi = new MONITORINFOEX();
+                mi.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFOEX));
+                if (!GetMonitorInfo(hMonitor, ref mi)) return true;
+                int w = mi.rcMonitor.Right - mi.rcMonitor.Left;
+                int h = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+                if (w <= 0 || h <= 0) return true;
+
+                uint dpiX = 96u;
+                uint dpiY = 96u;
+                try
+                {
+                    uint dx, dy;
+                    if (GetDpiForMonitor(hMonitor, 0, out dx, out dy) == 0 && dx > 0u && dy > 0u) { dpiX = dx; dpiY = dy; }
+                }
+                catch (Exception) { }
+
+                Monitors.Add(new MonitorEntry
+                {
+                    HMonitor = hMonitor,
+                    Bounds = new Rectangle(mi.rcMonitor.Left, mi.rcMonitor.Top, w, h),
+                    Primary = (mi.dwFlags & 1u) != 0u,
+                    DeviceName = mi.szDevice ?? "",
+                    DpiX = dpiX,
+                    DpiY = dpiY
+                });
+                return true;
+            }
+        }
+
+        public static List<MonitorEntry> EnumerateMonitors()
+        {
+            EnsureThreadDpiAware();
+            MonitorEnumState st = new MonitorEnumState();
+            MonitorEnumProc cb = st.Callback;
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
+            GC.KeepAlive(cb);
+            return st.Monitors;
         }
 
         public static bool TryGetWindowRect(IntPtr hwnd, out Rectangle rect)
@@ -834,7 +1596,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "2.0.1";
+        private const string VERSION = "2.5.0";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_CONCURRENT_CLIENTS = 32;
@@ -842,15 +1604,19 @@ namespace WinSshGui
         private const int KEEP_ALIVE_IDLE_MS = 60000;
         private static int _port = 18799;
         private static string _tokenPath;
+        private static bool _allowV1 = false;
         private static byte[] _tokenBytes;
         private static volatile bool _running = true;
         private static volatile TcpListener _listener;
         private static int _activeClients = 0;
         private static readonly SemaphoreSlim _clientSlots = new SemaphoreSlim(MAX_CONCURRENT_CLIENTS, MAX_CONCURRENT_CLIENTS);
         private static readonly SemaphoreSlim _uiaGate = new SemaphoreSlim(2, 2);
+        private static readonly ReqDedupCache _reqDedup = new ReqDedupCache();
         private static readonly object _inputLock = new object();
         private static readonly object _captureLock = new object();
         private static readonly object _annotationLock = new object();
+        private static readonly DibSurface _capSurface = new DibSurface();
+        private static readonly DibSurface _winSurface = new DibSurface();
         private static string _annotId;
         private static IntPtr _annotHwnd;
         private static string _annotLayout;
@@ -862,6 +1628,9 @@ namespace WinSshGui
         private static readonly ImageCodecInfo JpegCodec;
         private static readonly Dictionary<string, ushort> VkMap;
         private static readonly HashSet<string> InteractiveTypes;
+        private static readonly HashSet<string> LeafTypes;
+        private static readonly Dictionary<int, string> InteractiveControlTypeIds;
+        private static readonly HashSet<int> LeafControlTypeIds;
         private static Font _badgeFont;
 
         static Program()
@@ -897,6 +1666,20 @@ namespace WinSshGui
             string[] ctNames = "Button,Edit,CheckBox,RadioButton,MenuItem,TabItem,Hyperlink,ListItem,ComboBox,TreeItem,Document,Text,DataItem,Slider,Spinner,SplitButton,HeaderItem".Split(',');
             for (int i = 0; i < ctNames.Length; i++) InteractiveTypes.Add("ControlType." + ctNames[i]);
 
+            LeafTypes = new HashSet<string>();
+            string[] leafNames = "Button,CheckBox,Edit,Hyperlink,Image,ProgressBar,RadioButton,ScrollBar,Slider,Text,Separator".Split(',');
+            for (int i = 0; i < leafNames.Length; i++) LeafTypes.Add("ControlType." + leafNames[i]);
+
+            InteractiveControlTypeIds = new Dictionary<int, string>
+            {
+                {50000, "Button"}, {50002, "CheckBox"}, {50003, "ComboBox"}, {50004, "Edit"},
+                {50005, "Hyperlink"}, {50007, "ListItem"}, {50011, "MenuItem"}, {50013, "RadioButton"},
+                {50015, "Slider"}, {50016, "Spinner"}, {50019, "TabItem"}, {50020, "Text"},
+                {50024, "TreeItem"}, {50029, "DataItem"}, {50030, "Document"}, {50031, "SplitButton"},
+                {50035, "HeaderItem"}
+            };
+            LeafControlTypeIds = new HashSet<int>(new int[] { 50000, 50002, 50004, 50005, 50006, 50012, 50013, 50014, 50015, 50020, 50038 });
+
             using (Process me = Process.GetCurrentProcess())
             {
                 CurrentPid = me.Id;
@@ -910,11 +1693,81 @@ namespace WinSshGui
             }
         }
 
+        private static string GetErrorHint(string code, out bool retryable)
+        {
+            retryable = false;
+            switch (code)
+            {
+                case "locked":
+                    return "Desktop is locked or on UAC secure desktop; stop and ask the user to unlock.";
+                case "target_elevated":
+                    return "Target window runs elevated (Admin/UIPI); stop and ask the user to interact with it.";
+                case "input_blocked":
+                    return "Input was blocked by Windows UIPI/UAC or secure desktop; verify target privilege level or ask the user.";
+                case "target_hung":
+                    retryable = true;
+                    return "Target window is not responding; wait briefly or focus another window.";
+                case "stale_layout":
+                    retryable = true;
+                    return "Monitors or DPI changed; call win_gui_shot or win_gui_status to refresh layout_hash.";
+                case "stale_element":
+                    retryable = true;
+                    return "Annotated snapshot expired or foreground window changed; call win_gui_shot(annotate=true) again.";
+                case "inactive_session":
+                    return "Session is not the active Windows console; stop and ask the user to activate the session.";
+                case "point_off_screen":
+                    return "Coordinates lie outside all active monitors; use physical pixels within shot_rect.";
+                case "window_not_found":
+                    retryable = true;
+                    return "No visible window matched query; call win_gui_status to list open windows.";
+                case "window_minimized":
+                    retryable = true;
+                    return "Target window is minimized; call win_gui_focus(state='restore') before PrintWindow capture.";
+                case "ambiguous_match":
+                    return "Multiple windows matched query for state='close'; pass a unique window title from candidates.";
+                case "wrong_target":
+                    retryable = true;
+                    return "Window under click coordinates did not match expect_process; inspect hit or re-capture screenshot.";
+                case "clipboard_private":
+                    return "Clipboard contains protected private data (ExcludeClipboardContentFromMonitorProcessing); read refused.";
+                case "element_not_found":
+                    retryable = true;
+                    return "Element not found; call win_gui_shot(annotate=true) or win_gui_uia to inspect visible controls.";
+                case "wait_timeout":
+                    retryable = true;
+                    return "Condition was not met before timeout_ms; take a screenshot with win_gui_shot to inspect current state.";
+                case "capture_failed":
+                    retryable = true;
+                    return "Window or screen capture failed (possible UIPI or hardware-protected surface); retry or capture foreground.";
+                case "unauthorized":
+                    return "Authentication failed or v2 mutual HMAC handshake is required (use auth_challenge/auth or start listener with --allow-v1).";
+                case "server_busy":
+                case "read_timeout":
+                    retryable = true;
+                    return "Listener was busy or timed out reading request; retry the call.";
+                case "invalid_argument":
+                case "invalid_region":
+                case "invalid_monitor":
+                case "invalid_window_rect":
+                case "nested_batch":
+                case "request_too_large":
+                case "truncated_request":
+                    return "Check parameter types, ranges, and constraints in the tool schema.";
+                default:
+                    return "Unexpected listener error; inspect error details and retry if transient.";
+            }
+        }
+
         private static void Fail(Dictionary<string, object> resp, string code, string msg)
         {
+            string effCode = string.IsNullOrEmpty(code) ? "internal_error" : code;
             resp["ok"] = false;
-            if (!string.IsNullOrEmpty(code)) resp["error_code"] = code;
+            resp["error_code"] = effCode;
             resp["error"] = msg;
+            bool retryable;
+            string hint = GetErrorHint(effCode, out retryable);
+            if (!string.IsNullOrEmpty(hint)) resp["hint"] = hint;
+            resp["retryable"] = retryable;
         }
 
         private static void AttachSession(Dictionary<string, object> resp, int sessionId, bool isActiveConsole)
@@ -952,6 +1805,14 @@ namespace WinSshGui
                 else if (args[i] == "--token-file" && i + 1 < args.Length)
                 {
                     _tokenPath = args[++i];
+                }
+                else if (args[i] == "--allow-v1")
+                {
+                    _allowV1 = true;
+                }
+                else if (args[i] == "--require-v2")
+                {
+                    _allowV1 = false;
                 }
             }
 
@@ -1028,6 +1889,12 @@ namespace WinSshGui
                     shutdownWaitMs += 25;
                 }
                 StaWorker.Stop();
+                lock (_captureLock)
+                {
+                    _capSurface.Dispose();
+                    _winSurface.Dispose();
+                    if (_badgeFont != null) { try { _badgeFont.Dispose(); } catch (Exception) { } _badgeFont = null; }
+                }
             }
         }
 
@@ -1048,7 +1915,7 @@ namespace WinSshGui
                 client.SendTimeout = 200;
                 using (NetworkStream ns = client.GetStream())
                 {
-                    byte[] msg = Utf8NoBom.GetBytes("{\"ok\":false,\"error_code\":\"server_busy\",\"error\":\"Too many concurrent connections\"}\n");
+                    byte[] msg = Utf8NoBom.GetBytes("{\"ok\":false,\"error_code\":\"server_busy\",\"error\":\"Too many concurrent connections\",\"hint\":\"Listener was busy; retry the call.\",\"retryable\":true}\n");
                     ns.Write(msg, 0, msg.Length);
                     ns.Flush();
                 }
@@ -1193,13 +2060,39 @@ namespace WinSshGui
             return BitConverter.ToString(buf).Replace("-", "").ToLowerInvariant();
         }
 
-        private static void WriteJsonResponse(NetworkStream ns, JavaScriptSerializer json, Dictionary<string, object> resp)
+        private static string SerializeResponse(JavaScriptSerializer json, Dictionary<string, object> resp)
         {
-            string outJson;
-            try { outJson = json.Serialize(resp); }
-            catch (Exception ex) { outJson = json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "Serialization error: " + ex.Message } }); }
+            try { return json.Serialize(resp); }
+            catch (Exception ex)
+            {
+                return json.Serialize(new Dictionary<string, object>
+                {
+                    { "ok", false }, { "error_code", "internal_error" },
+                    { "error", "Serialization error: " + ex.Message },
+                    { "hint", "Unexpected serialization error; inspect response fields." },
+                    { "retryable", false }
+                });
+            }
+        }
+
+        private static void WriteRawJsonLine(NetworkStream ns, string outJson)
+        {
             byte[] outBytes = Utf8NoBom.GetBytes(outJson + "\n");
             ns.Write(outBytes, 0, outBytes.Length);
+        }
+
+        private static void WriteJsonResponse(NetworkStream ns, JavaScriptSerializer json, Dictionary<string, object> resp)
+        {
+            WriteRawJsonLine(ns, SerializeResponse(json, resp));
+        }
+
+        private static string MarkDeduplicatedJson(string cachedJson)
+        {
+            if (string.IsNullOrEmpty(cachedJson)) return cachedJson;
+            string s = cachedJson.Trim();
+            if (s.Length >= 2 && s[0] == '{' && s[s.Length - 1] == '}')
+                return s.Substring(0, s.Length - 1) + ",\"deduplicated\":true}";
+            return s;
         }
 
         private static void HandleClient(TcpClient client)
@@ -1210,30 +2103,75 @@ namespace WinSshGui
             bool keepAlive = false;
             string pendingServerNonce = null;
             int challengeCount = 0;
+            int preAuthEmptyLines = 0;
+            Stopwatch authSw = Stopwatch.StartNew();
 
             using (NetworkStream ns = client.GetStream())
             {
                 while (_running)
                 {
                     bool allowIdleClose = (keepAlive && sessionAuthed);
-                    int idleTimeout = allowIdleClose ? KEEP_ALIVE_IDLE_MS : READ_DEADLINE_MS;
-                    Dictionary<string, object> resp;
+                    int idleTimeout;
+                    int lineDeadline = READ_DEADLINE_MS;
+                    if (allowIdleClose)
+                    {
+                        idleTimeout = KEEP_ALIVE_IDLE_MS;
+                    }
+                    else
+                    {
+                        int remAuth = READ_DEADLINE_MS - (int)authSw.ElapsedMilliseconds;
+                        if (remAuth <= 0)
+                        {
+                            var toResp = new Dictionary<string, object>();
+                            Fail(toResp, "read_timeout", "Authentication deadline exceeded");
+                            WriteJsonResponse(ns, json, toResp);
+                            break;
+                        }
+                        idleTimeout = remAuth;
+                        lineDeadline = remAuth;
+                    }
+                    Dictionary<string, object> resp = null;
+                    string rawJsonToWrite = null;
                     string action = "";
                     bool closeAfter = false;
 
                     try
                     {
-                        string line = reader.ReadLine(ns, MAX_REQ_BYTES, idleTimeout, READ_DEADLINE_MS, allowIdleClose);
+                        string line = reader.ReadLine(ns, MAX_REQ_BYTES, idleTimeout, lineDeadline, allowIdleClose);
                         if (line == null) break;
-                        if (string.IsNullOrWhiteSpace(line)) continue;
-
-                        var req = json.Deserialize<Dictionary<string, object>>(line);
-                        if (req == null)
+                        if (string.IsNullOrWhiteSpace(line))
                         {
-                            resp = new Dictionary<string, object> { { "ok", false }, { "error", "Invalid JSON request" } };
+                            if (!sessionAuthed)
+                            {
+                                preAuthEmptyLines++;
+                                if (preAuthEmptyLines > 32)
+                                {
+                                    resp = new Dictionary<string, object>();
+                                    Fail(resp, "invalid_argument", "Too many empty lines before authentication");
+                                    WriteJsonResponse(ns, json, resp);
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+
+                        Dictionary<string, object> req;
+                        try { req = json.Deserialize<Dictionary<string, object>>(line); }
+                        catch (Exception jex)
+                        {
+                            resp = new Dictionary<string, object>();
+                            Fail(resp, "invalid_argument", "Invalid JSON request: " + jex.Message);
+                            if (!keepAlive || !sessionAuthed) closeAfter = true;
+                            req = null;
+                        }
+
+                        if (req == null && resp == null)
+                        {
+                            resp = new Dictionary<string, object>();
+                            Fail(resp, "invalid_argument", "Invalid JSON request");
                             closeAfter = true;
                         }
-                        else
+                        else if (req != null)
                         {
                             action = GetStr(req, "action", "");
                             if (GetBool(req, "keep_alive")) keepAlive = true;
@@ -1273,22 +2211,65 @@ namespace WinSshGui
                                 }
                                 else
                                 {
-                                    resp = new Dictionary<string, object> { { "ok", false }, { "error", "Unauthorized" } };
+                                    resp = new Dictionary<string, object>();
+                                    Fail(resp, "unauthorized", "Unauthorized");
                                     closeAfter = true;
                                 }
                             }
+                            else if (!sessionAuthed && !_allowV1)
+                            {
+                                resp = new Dictionary<string, object>();
+                                Fail(resp, "unauthorized", "v2 mutual HMAC authentication required (use auth_challenge/auth or start listener with --allow-v1)");
+                                closeAfter = true;
+                            }
                             else if (!sessionAuthed && (_tokenBytes == null || !FixedTimeBytesEquals(Utf8NoBom.GetBytes(GetStr(req, "token", "")), _tokenBytes)))
                             {
-                                resp = new Dictionary<string, object> { { "ok", false }, { "error", "Unauthorized" } };
+                                resp = new Dictionary<string, object>();
+                                Fail(resp, "unauthorized", "Unauthorized");
                                 closeAfter = true;
                             }
                             else
                             {
                                 if (keepAlive) sessionAuthed = true;
-                                resp = Dispatch(req, 0);
-                                if (action == "shutdown") closeAfter = true;
+                                string reqId = GetStr(req, "req_id", "").Trim();
+                                bool useDedup = (action != "shutdown" && reqId.Length > 0 && reqId.Length <= 128);
+                                if (useDedup)
+                                {
+                                    ReqDedupCache.Entry dedupEntry;
+                                    string cachedJson;
+                                    if (_reqDedup.TryBegin(reqId, out dedupEntry, out cachedJson))
+                                    {
+                                        rawJsonToWrite = MarkDeduplicatedJson(cachedJson);
+                                    }
+                                    else
+                                    {
+                                        try
+                                        {
+                                            resp = Dispatch(req, 0);
+                                            resp["req_id"] = reqId;
+                                            rawJsonToWrite = SerializeResponse(json, resp);
+                                            _reqDedup.Complete(dedupEntry, rawJsonToWrite);
+                                            dedupEntry = null;
+                                        }
+                                        finally
+                                        {
+                                            if (dedupEntry != null) _reqDedup.Abort(dedupEntry);
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    resp = Dispatch(req, 0);
+                                    if (action == "shutdown") closeAfter = true;
+                                }
                             }
                         }
+                    }
+                    catch (AgentException aex)
+                    {
+                        resp = new Dictionary<string, object>();
+                        Fail(resp, aex.ErrorCode, aex.Message);
+                        if (aex.ErrorCode == "request_too_large" || !keepAlive || !sessionAuthed) closeAfter = true;
                     }
                     catch (TimeoutException tex)
                     {
@@ -1304,11 +2285,13 @@ namespace WinSshGui
                     }
                     catch (Exception ex)
                     {
-                        resp = new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } };
+                        resp = new Dictionary<string, object>();
+                        Fail(resp, "internal_error", ex.Message);
                         if (!keepAlive || !sessionAuthed) closeAfter = true;
                     }
 
-                    WriteJsonResponse(ns, json, resp);
+                    if (rawJsonToWrite != null) WriteRawJsonLine(ns, rawJsonToWrite);
+                    else if (resp != null) WriteJsonResponse(ns, json, resp);
                     if (closeAfter || (!keepAlive && action != "auth_challenge")) break;
                 }
             }
@@ -1354,15 +2337,12 @@ namespace WinSshGui
 
         private static bool TryGetPrimaryBounds(out Rectangle bounds)
         {
-            Screen primary = Screen.PrimaryScreen;
-            if (primary != null && primary.Bounds.Width > 0 && primary.Bounds.Height > 0) { bounds = primary.Bounds; return true; }
-            Screen[] screens = Screen.AllScreens;
-            if (screens != null)
-            {
-                for (int i = 0; i < screens.Length; i++)
-                    if (screens[i] != null && screens[i].Bounds.Width > 0 && screens[i].Bounds.Height > 0) { bounds = screens[i].Bounds; return true; }
-            }
-            Rectangle vs = SystemInformation.VirtualScreen;
+            List<MonitorEntry> mons = Win32.EnumerateMonitors();
+            for (int i = 0; i < mons.Count; i++)
+                if (mons[i].Primary && mons[i].Bounds.Width > 0 && mons[i].Bounds.Height > 0) { bounds = mons[i].Bounds; return true; }
+            for (int i = 0; i < mons.Count; i++)
+                if (mons[i].Bounds.Width > 0 && mons[i].Bounds.Height > 0) { bounds = mons[i].Bounds; return true; }
+            Rectangle vs = Win32.GetVirtualScreenBounds();
             if (vs.Width > 0 && vs.Height > 0) { bounds = vs; return true; }
             bounds = Rectangle.Empty;
             return false;
@@ -1380,15 +2360,14 @@ namespace WinSshGui
         private static string ComputeLayoutHash()
         {
             Win32.EnsureThreadDpiAware();
-            Rectangle vs = SystemInformation.VirtualScreen;
-            Screen[] screens = Screen.AllScreens;
-            int[][] sigs = new int[screens.Length][];
-            for (int i = 0; i < screens.Length; i++)
+            Rectangle vs = Win32.GetVirtualScreenBounds();
+            List<MonitorEntry> mons = Win32.EnumerateMonitors();
+            int[][] sigs = new int[mons.Count][];
+            for (int i = 0; i < mons.Count; i++)
             {
-                Rectangle b = screens[i].Bounds;
-                uint dpiX, dpiY;
-                Win32.GetMonitorDpi(b, out dpiX, out dpiY);
-                sigs[i] = new int[] { b.X, b.Y, b.Width, b.Height, screens[i].Primary ? -1 : 0, (int)dpiX, (int)dpiY };
+                MonitorEntry m = mons[i];
+                Rectangle b = m.Bounds;
+                sigs[i] = new int[] { b.X, b.Y, b.Width, b.Height, m.Primary ? -1 : 0, (int)m.DpiX, (int)m.DpiY };
             }
             for (int i = 1; i < sigs.Length; i++)
             {
@@ -1415,19 +2394,17 @@ namespace WinSshGui
 
         private static List<Dictionary<string, object>> GetMonitors()
         {
-            Win32.EnsureThreadDpiAware();
-            var list = new List<Dictionary<string, object>>();
-            Screen[] screens = Screen.AllScreens;
-            for (int i = 0; i < screens.Length; i++)
+            List<MonitorEntry> mons = Win32.EnumerateMonitors();
+            var list = new List<Dictionary<string, object>>(mons.Count);
+            for (int i = 0; i < mons.Count; i++)
             {
-                Rectangle b = screens[i].Bounds;
-                uint dpiX, dpiY;
-                Win32.GetMonitorDpi(b, out dpiX, out dpiY);
+                MonitorEntry m = mons[i];
+                Rectangle b = m.Bounds;
                 list.Add(new Dictionary<string, object>
                 {
-                    {"index", i}, {"primary", screens[i].Primary},
+                    {"index", i}, {"primary", m.Primary},
                     {"x", b.X}, {"y", b.Y}, {"width", b.Width}, {"height", b.Height},
-                    {"dpi_x", (int)dpiX}, {"dpi_y", (int)dpiY}, {"device", screens[i].DeviceName}
+                    {"dpi_x", (int)m.DpiX}, {"dpi_y", (int)m.DpiY}, {"device", m.DeviceName}
                 });
             }
             return list;
@@ -1454,6 +2431,39 @@ namespace WinSshGui
                 if (popup != IntPtr.Zero && popup != hwnd && Win32.IsWindowVisible(popup))
                     info["modal_popup"] = new Dictionary<string, object> { { "title", Win32.GetWindowTitle(popup) }, { "hwnd", popup.ToInt64() } };
             }
+            try
+            {
+                Win32.GUITHREADINFO gti = new Win32.GUITHREADINFO();
+                gti.cbSize = (uint)Marshal.SizeOf(typeof(Win32.GUITHREADINFO));
+                if (Win32.GetGUIThreadInfo(0u, ref gti))
+                {
+                    bool inMenu = (gti.flags & Win32.GUI_INMENUMODE) != 0u;
+                    bool inPopup = (gti.flags & Win32.GUI_POPUPMENUMODE) != 0u;
+                    info["in_menu_mode"] = inMenu;
+                    info["in_popup_menu"] = inPopup;
+                    if (gti.hwndMenuOwner != IntPtr.Zero && Win32.IsWindow(gti.hwndMenuOwner))
+                        info["menu_owner_hwnd"] = gti.hwndMenuOwner.ToInt64();
+                    if (gti.hwndFocus != IntPtr.Zero && Win32.IsWindow(gti.hwndFocus))
+                        info["focused_control_hwnd"] = gti.hwndFocus.ToInt64();
+                    if (gti.hwndCaret != IntPtr.Zero && Win32.IsWindow(gti.hwndCaret) && Win32.IsWindowVisible(gti.hwndCaret))
+                    {
+                        int cw = gti.rcCaret.Right - gti.rcCaret.Left;
+                        int ch = gti.rcCaret.Bottom - gti.rcCaret.Top;
+                        if (cw >= 0 && ch > 0)
+                        {
+                            Win32.POINT cPt;
+                            cPt.X = gti.rcCaret.Left;
+                            cPt.Y = gti.rcCaret.Top;
+                            if (Win32.ClientToScreen(gti.hwndCaret, ref cPt))
+                            {
+                                info["caret_rect"] = new int[] { cPt.X, cPt.Y, Math.Max(1, cw), ch };
+                                info["caret_blinking"] = (gti.flags & Win32.GUI_CARETBLINKING) != 0u;
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception) { }
             return info;
         }
 
@@ -1481,7 +2491,7 @@ namespace WinSshGui
         private static Rectangle ResolveCaptureBounds(int monitorIndex, bool virtualScreen, bool activeWindow, Rectangle? region)
         {
             Win32.EnsureThreadDpiAware();
-            Rectangle vs = SystemInformation.VirtualScreen;
+            Rectangle vs = Win32.GetVirtualScreenBounds();
             if (region.HasValue)
             {
                 Rectangle clipped = Rectangle.Intersect(region.Value, vs);
@@ -1511,59 +2521,87 @@ namespace WinSshGui
                 if (!TryGetPrimaryBounds(out pb)) throw new AgentException("invalid_monitor", "No monitors available", -1, 0);
                 return pb;
             }
-            Screen[] screens = Screen.AllScreens;
-            if (monitorIndex < 0 || monitorIndex >= screens.Length)
-                throw new AgentException("invalid_monitor", "Monitor index out of range: " + monitorIndex, monitorIndex, screens.Length);
-            return screens[monitorIndex].Bounds;
+            List<MonitorEntry> mons = Win32.EnumerateMonitors();
+            if (monitorIndex < 0 || monitorIndex >= mons.Count)
+                throw new AgentException("invalid_monitor", "Monitor index out of range: " + monitorIndex, monitorIndex, mons.Count);
+            return mons[monitorIndex].Bounds;
         }
 
-        private static string ComputeFrameHash(Bitmap bmp)
+        private static string ComputeFrameHash(DibSurface surf)
         {
-            int w = bmp.Width;
-            int h = bmp.Height;
-            BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            Win32.GdiFlush();
+            int w = surf.Width;
+            int h = surf.Height;
+            int total = surf.Stride * h;
+            byte[] buf = surf.HashBuf;
+            Marshal.Copy(surf.Bits, buf, 0, total);
+            ulong hash = 14695981039346656037UL;
+            hash ^= (uint)w; hash *= 1099511628211UL;
+            hash ^= (uint)h; hash *= 1099511628211UL;
+            int end8 = total - 7;
+            int i = 0;
+            for (; i < end8; i += 8)
+            {
+                ulong p0 = ((ulong)buf[i + 2] << 16) | ((ulong)buf[i + 1] << 8) | buf[i];
+                ulong p1 = ((ulong)buf[i + 6] << 16) | ((ulong)buf[i + 5] << 8) | buf[i + 4];
+                hash ^= (p0 | (p1 << 24));
+                hash *= 1099511628211UL;
+            }
+            for (; i + 3 < total; i += 4)
+            {
+                ulong p = ((ulong)buf[i + 2] << 16) | ((ulong)buf[i + 1] << 8) | buf[i];
+                hash ^= p;
+                hash *= 1099511628211UL;
+            }
+            hash ^= (hash >> 33);
+            hash *= 0xff51afd7ed558ccdUL;
+            hash ^= (hash >> 33);
+            return hash.ToString("x16", CultureInfo.InvariantCulture);
+        }
+
+        private static void CaptureScreenToSurface(Rectangle b, int outW, int outH, DibSurface dst)
+        {
+            dst.Ensure(outW, outH);
+            IntPtr screenDc = Win32.GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+                throw new AgentException("capture_failed", "GetDC(NULL) failed", 0, 0);
             try
             {
-                IntPtr scan0 = data.Scan0;
-                int stride = data.Stride;
-                ulong hash = 14695981039346656037UL;
-                for (int gy = 0; gy < 16; gy++)
+                bool ok;
+                if (outW == b.Width && outH == b.Height)
                 {
-                    int py0 = Math.Min(h - 1, Math.Max(0, (int)(((gy + 0.5) * h) / 16.0)));
-                    int py1 = Math.Min(h - 1, py0 + 1);
-                    for (int gx = 0; gx < 16; gx++)
-                    {
-                        int px0 = Math.Min(w - 1, Math.Max(0, (int)(((gx + 0.5) * w) / 16.0)));
-                        int px1 = Math.Min(w - 1, px0 + 1);
-                        int sumY = 0;
-                        for (int iy = 0; iy < 2; iy++)
-                        {
-                            int rowOff = (iy == 0 ? py0 : py1) * stride;
-                            for (int ix = 0; ix < 2; ix++)
-                            {
-                                int off = rowOff + (ix == 0 ? px0 : px1) * 3;
-                                sumY += (77 * Marshal.ReadByte(scan0, off + 2) + 150 * Marshal.ReadByte(scan0, off + 1) + 29 * Marshal.ReadByte(scan0, off)) >> 8;
-                            }
-                        }
-                        hash ^= (byte)((sumY >> 2) >> 4);
-                        hash *= 1099511628211UL;
-                    }
+                    ok = Win32.BitBlt(dst.Hdc, 0, 0, outW, outH, screenDc, b.X, b.Y, Win32.SRCCOPY);
                 }
-                return hash.ToString("x16", CultureInfo.InvariantCulture);
+                else
+                {
+                    Win32.SetStretchBltMode(dst.Hdc, Win32.STRETCH_HALFTONE);
+                    Win32.SetBrushOrgEx(dst.Hdc, 0, 0, IntPtr.Zero);
+                    ok = Win32.StretchBlt(dst.Hdc, 0, 0, outW, outH, screenDc, b.X, b.Y, b.Width, b.Height, Win32.SRCCOPY);
+                }
+                if (!ok)
+                    throw new AgentException("capture_failed", "Screen BitBlt/StretchBlt failed", 0, 0);
+                Win32.GdiFlush();
             }
-            finally { bmp.UnlockBits(data); }
+            finally
+            {
+                Win32.ReleaseDC(IntPtr.Zero, screenDc);
+            }
         }
 
-        private static string CaptureQuickFrameHash(int monitorIndex, bool virtualScreen, bool activeWindow, Rectangle? region)
+        private static string CaptureQuickFrameHash(int monitorIndex, bool virtualScreen, bool activeWindow, Rectangle? region, int maxWidth)
         {
             lock (_captureLock)
             {
                 Rectangle b = ResolveCaptureBounds(monitorIndex, virtualScreen, activeWindow, region);
-                using (Bitmap rawBmp = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb))
+                int outW = b.Width;
+                int outH = b.Height;
+                if (maxWidth >= 64 && b.Width > maxWidth)
                 {
-                    using (Graphics g = Graphics.FromImage(rawBmp)) g.CopyFromScreen(b.Location, Point.Empty, b.Size);
-                    return ComputeFrameHash(rawBmp);
+                    outW = maxWidth;
+                    outH = Math.Max(1, (int)Math.Round(b.Height * (maxWidth / (double)b.Width)));
                 }
+                CaptureScreenToSurface(b, outW, outH, _capSurface);
+                return ComputeFrameHash(_capSurface);
             }
         }
 
@@ -1656,92 +2694,139 @@ namespace WinSshGui
             int maxWidth = GetInt(req, "max_width", 0);
             if (maxWidth == 0) maxWidth = GetInt(req, "shot_max_width", 0);
             bool activeWindow = GetBool(req, "shot_active_window") || (GetStr(req, "action", "") != "wait_for" && GetBool(req, "active_window"));
+            string windowQuery = GetStr(req, "window", "").Trim();
             string ifChangedFrom = GetStr(req, "if_changed_from", "").Trim();
             bool annotate = GetBool(req, "annotate") || GetBool(req, "shot_annotate");
 
+            WindowInfo bgWin = null;
+            if (!string.IsNullOrEmpty(windowQuery))
+            {
+                List<WindowInfo> matchedWins = Win32.EnumerateTopLevelWindows(windowQuery, 0, false);
+                if (matchedWins.Count == 0)
+                    throw new AgentException("window_not_found", "Window not found: " + windowQuery, 0, 0);
+                bgWin = matchedWins[0];
+                foreach (WindowInfo cand in matchedWins)
+                {
+                    if (!cand.Cloaked && StaWorker.IsWindowOnCurrentDesktop(cand.Hwnd)) { bgWin = cand; break; }
+                }
+                if (Win32.IsIconic(bgWin.Hwnd))
+                    throw new AgentException("window_minimized", "Cannot capture minimized window with PrintWindow: " + bgWin.Title, 0, 0);
+                if (Win32.IsHungAppWindow(bgWin.Hwnd))
+                    throw new AgentException("target_hung", "Target window is not responding: " + bgWin.Title, 0, 0);
+            }
+
             List<Dictionary<string, object>> uiaForAnnotate = null;
-            IntPtr fgHwndForAnnotate = IntPtr.Zero;
+            IntPtr targetHwndForAnnotate = IntPtr.Zero;
             if (annotate)
             {
-                fgHwndForAnnotate = Win32.GetForegroundWindow();
+                targetHwndForAnnotate = (bgWin != null) ? bgWin.Hwnd : Win32.GetForegroundWindow();
                 bool tmpTrunc, tmpTimedOut;
-                uiaForAnnotate = GetUiaElements(GetInt(req, "annotate_max", 60), GetInt(req, "annotate_depth", 8), GetInt(req, "annotate_timeout_ms", 2000), out tmpTrunc, out tmpTimedOut);
+                string tmpBackend;
+                uiaForAnnotate = GetUiaElements(targetHwndForAnnotate, GetInt(req, "annotate_max", 60), GetInt(req, "annotate_depth", 8), GetInt(req, "annotate_timeout_ms", 2000), out tmpTrunc, out tmpTimedOut, out tmpBackend);
             }
 
             lock (_captureLock)
             {
-                Rectangle b = ResolveCaptureBounds(monitorIndex, virtualScreen, activeWindow, region);
-                using (Bitmap rawBmp = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb))
+                Rectangle b;
+                int outW, outH;
+                DibSurface targetSurf = _capSurface;
+
+                if (bgWin != null)
                 {
-                    using (Graphics g = Graphics.FromImage(rawBmp)) g.CopyFromScreen(b.Location, Point.Empty, b.Size);
+                    Win32.EnsureThreadDpiAware();
+                    Win32.RECT rawWr;
+                    if (!Win32.GetWindowRect(bgWin.Hwnd, out rawWr) || rawWr.Right <= rawWr.Left || rawWr.Bottom <= rawWr.Top)
+                        throw new AgentException("invalid_window_rect", "Unable to read bounds for window: " + bgWin.Title, 0, 0);
+                    int ww = rawWr.Right - rawWr.Left;
+                    int wh = rawWr.Bottom - rawWr.Top;
+                    b = new Rectangle(rawWr.Left, rawWr.Top, ww, wh);
+                    _winSurface.Ensure(ww, wh);
+                    bool printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, Win32.PW_RENDERFULLCONTENT);
+                    if (!printed) printed = Win32.PrintWindow(bgWin.Hwnd, _winSurface.Hdc, 0u);
+                    if (!printed)
+                        throw new AgentException("capture_failed", "PrintWindow failed for window: " + bgWin.Title, 0, 0);
 
-                    string frameHash = ComputeFrameHash(rawBmp);
-                    resp["frame_hash"] = frameHash;
-                    if (!string.IsNullOrEmpty(ifChangedFrom) && string.Equals(frameHash, ifChangedFrom, StringComparison.OrdinalIgnoreCase))
+                    outW = ww;
+                    outH = wh;
+                    if (maxWidth >= 64 && ww > maxWidth)
                     {
-                        resp["unchanged"] = true;
-                        return;
+                        outW = maxWidth;
+                        outH = Math.Max(1, (int)Math.Round(wh * (maxWidth / (double)ww)));
+                        _capSurface.Ensure(outW, outH);
+                        Win32.SetStretchBltMode(_capSurface.Hdc, Win32.STRETCH_HALFTONE);
+                        Win32.SetBrushOrgEx(_capSurface.Hdc, 0, 0, IntPtr.Zero);
+                        Win32.StretchBlt(_capSurface.Hdc, 0, 0, outW, outH, _winSurface.Hdc, 0, 0, ww, wh, Win32.SRCCOPY);
+                        targetSurf = _capSurface;
                     }
-
-                    Bitmap outBmp = rawBmp;
-                    Bitmap resizedBmp = null;
-                    int outW = b.Width;
-                    int outH = b.Height;
+                    else
+                    {
+                        targetSurf = _winSurface;
+                    }
+                    resp["captured_window"] = new Dictionary<string, object>
+                    {
+                        {"process", bgWin.ProcessName}, {"pid", (int)bgWin.Pid}, {"title", bgWin.Title},
+                        {"hwnd", bgWin.Hwnd.ToInt64()}, {"background", true}
+                    };
+                }
+                else
+                {
+                    b = ResolveCaptureBounds(monitorIndex, virtualScreen, activeWindow, region);
+                    outW = b.Width;
+                    outH = b.Height;
                     if (maxWidth >= 64 && b.Width > maxWidth)
                     {
                         outW = maxWidth;
                         outH = Math.Max(1, (int)Math.Round(b.Height * (maxWidth / (double)b.Width)));
-                        resizedBmp = new Bitmap(outW, outH, PixelFormat.Format24bppRgb);
-                        using (Graphics rg = Graphics.FromImage(resizedBmp))
-                        {
-                            rg.InterpolationMode = InterpolationMode.Bilinear;
-                            rg.CompositingMode = CompositingMode.SourceCopy;
-                            rg.CompositingQuality = CompositingQuality.HighSpeed;
-                            rg.PixelOffsetMode = PixelOffsetMode.HighSpeed;
-                            rg.DrawImage(rawBmp, 0, 0, outW, outH);
-                        }
-                        outBmp = resizedBmp;
                     }
+                    CaptureScreenToSurface(b, outW, outH, _capSurface);
+                    targetSurf = _capSurface;
+                }
 
-                    try
+                string frameHash = ComputeFrameHash(targetSurf);
+                resp["frame_hash"] = frameHash;
+                if (!string.IsNullOrEmpty(ifChangedFrom) && string.Equals(frameHash, ifChangedFrom, StringComparison.OrdinalIgnoreCase))
+                {
+                    resp["unchanged"] = true;
+                    return;
+                }
+
+                double sx = b.Width / (double)outW;
+                double sy = b.Height / (double)outH;
+                using (Bitmap outBmp = new Bitmap(outW, outH, targetSurf.Stride, PixelFormat.Format32bppRgb, targetSurf.Bits))
+                {
+                    if (annotate && uiaForAnnotate != null)
                     {
-                        double sx = b.Width / (double)outW;
-                        double sy = b.Height / (double)outH;
-                        if (annotate && uiaForAnnotate != null)
-                        {
-                            string annotationId;
-                            List<Dictionary<string, object>> elems = AnnotateBitmapWithUia(outBmp, b, sx, sy, uiaForAnnotate, fgHwndForAnnotate, ComputeLayoutHash(), out annotationId);
-                            resp["annotated"] = true;
-                            resp["annotation_id"] = annotationId;
-                            resp["elements"] = elems;
-                        }
-
-                        using (MemoryStream ms = new MemoryStream(65536))
-                        {
-                            bool usePng = string.Equals(format, "png", StringComparison.OrdinalIgnoreCase);
-                            if (usePng) outBmp.Save(ms, ImageFormat.Png);
-                            else
-                            {
-                                using (EncoderParameters ep = new EncoderParameters(1))
-                                using (EncoderParameter qp = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality))
-                                {
-                                    ep.Param[0] = qp;
-                                    outBmp.Save(ms, JpegCodec, ep);
-                                }
-                            }
-                            int byteLen = (int)ms.Length;
-                            resp["image"] = new Dictionary<string, object>
-                            {
-                                {"format", usePng ? "png" : "jpeg"}, {"bytes", byteLen},
-                                {"x", b.X}, {"y", b.Y}, {"width", outW}, {"height", outH},
-                                {"orig_width", b.Width}, {"orig_height", b.Height},
-                                {"scale_x", Math.Round(sx, 6)}, {"scale_y", Math.Round(sy, 6)},
-                                {"frame_hash", frameHash},
-                                {"data_b64", Convert.ToBase64String(ms.GetBuffer(), 0, byteLen)}
-                            };
-                        }
+                        string annotationId;
+                        List<Dictionary<string, object>> elems = AnnotateBitmapWithUia(outBmp, b, sx, sy, uiaForAnnotate, targetHwndForAnnotate, ComputeLayoutHash(), out annotationId);
+                        resp["annotated"] = true;
+                        resp["annotation_id"] = annotationId;
+                        resp["elements"] = elems;
                     }
-                    finally { if (resizedBmp != null) resizedBmp.Dispose(); }
+
+                    using (MemoryStream ms = new MemoryStream(65536))
+                    {
+                        bool usePng = string.Equals(format, "png", StringComparison.OrdinalIgnoreCase);
+                        if (usePng) outBmp.Save(ms, ImageFormat.Png);
+                        else
+                        {
+                            using (EncoderParameters ep = new EncoderParameters(1))
+                            using (EncoderParameter qp = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality))
+                            {
+                                ep.Param[0] = qp;
+                                outBmp.Save(ms, JpegCodec, ep);
+                            }
+                        }
+                        int byteLen = (int)ms.Length;
+                        resp["image"] = new Dictionary<string, object>
+                        {
+                            {"format", usePng ? "png" : "jpeg"}, {"bytes", byteLen},
+                            {"x", b.X}, {"y", b.Y}, {"width", outW}, {"height", outH},
+                            {"orig_width", b.Width}, {"orig_height", b.Height},
+                            {"scale_x", Math.Round(sx, 6)}, {"scale_y", Math.Round(sy, 6)},
+                            {"frame_hash", frameHash},
+                            {"data_b64", Convert.ToBase64String(ms.GetBuffer(), 0, byteLen)}
+                        };
+                    }
                 }
             }
         }
@@ -1773,46 +2858,110 @@ namespace WinSshGui
             public bool Cached;
         }
 
+        private sealed class UiaComNode
+        {
+            public IUIAutomationElement El;
+            public int Depth;
+            public bool Cached;
+        }
+
         private sealed class UiaWalkJob
         {
             public IntPtr Hwnd;
+            public List<IntPtr> PopupHwnds;
             public int MaxItems, MaxDepth, TimeoutMs;
             public readonly object ResLock = new object();
             public readonly List<Dictionary<string, object>> Results = new List<Dictionary<string, object>>();
             public bool Truncated, TimedOut;
+            public string Backend = "com_uia8";
             public int CancelFlag;
             public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
         }
 
-        private static void RunUiaWalkWorker(object state)
+        private static void ReleaseComSafe(object obj)
         {
-            UiaWalkJob job = (UiaWalkJob)state;
+            if (obj != null)
+            {
+                try { if (Marshal.IsComObject(obj)) Marshal.ReleaseComObject(obj); }
+                catch (Exception) { }
+            }
+        }
+
+        private static bool TryGetComCachedProp(IUIAutomation2 uia, IUIAutomationElement el, int propId, out object val)
+        {
+            val = null;
             try
             {
-                Win32.EnsureThreadDpiAware();
-                Stopwatch uiaSw = Stopwatch.StartNew();
+                object raw;
+                if (el.GetCachedPropertyValueEx(propId, 1, out raw) != 0 || raw == null) return false;
+                int isNs;
+                if (uia.CheckNotSupported(raw, out isNs) == 0 && isNs != 0) return false;
+                val = raw;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
 
-                CacheRequest cr = new CacheRequest();
-                cr.TreeScope = TreeScope.Element | TreeScope.Children;
-                cr.TreeFilter = Automation.ControlViewCondition;
-                cr.AutomationElementMode = AutomationElementMode.Full;
-                cr.Add(AutomationElement.ControlTypeProperty);
-                cr.Add(AutomationElement.NameProperty);
-                cr.Add(AutomationElement.AutomationIdProperty);
-                cr.Add(AutomationElement.BoundingRectangleProperty);
-                cr.Add(AutomationElement.IsOffscreenProperty);
-                cr.Add(AutomationElement.IsEnabledProperty);
-                cr.Add(AutomationElement.IsPasswordProperty);
-                cr.Add(AutomationElement.RuntimeIdProperty);
-                cr.Add(ValuePattern.ValueProperty);
+        private static bool TryRunUiaWalkCom(UiaWalkJob job, Stopwatch uiaSw)
+        {
+            object rawUia = null;
+            IUIAutomation2 uia = null;
+            IUIAutomationCacheRequest cr = null;
+            IUIAutomationCondition ctrlCond = null;
+            var queue = new Queue<UiaComNode>();
 
-                AutomationElement root;
-                using (cr.Activate()) { root = AutomationElement.FromHandle(job.Hwnd); }
-                if (root == null) return;
+            try
+            {
+                Type t = Type.GetTypeFromCLSID(Win32.ClsidCUIAutomation8);
+                if (t == null) return false;
+                rawUia = Activator.CreateInstance(t);
+                uia = rawUia as IUIAutomation2;
+                if (uia == null) return false;
 
-                var queue = new Queue<UiaNode>();
+                uint rpcTo = (uint)Math.Max(200, Math.Min(500, job.TimeoutMs));
+                uia.put_ConnectionTimeout(rpcTo);
+                uia.put_TransactionTimeout(rpcTo);
+
+                if (uia.CreateCacheRequest(out cr) != 0 || cr == null) return false;
+                if (uia.get_ControlViewCondition(out ctrlCond) != 0 || ctrlCond == null) return false;
+
+                cr.put_TreeScope(3); // TreeScope_Element | TreeScope_Children (never Subtree)
+                cr.put_TreeFilter(ctrlCond);
+                cr.put_AutomationElementMode(1); // AutomationElementMode_Full
+                int[] propIds = new int[] { 30000, 30001, 30003, 30005, 30010, 30011, 30019, 30022, 30045 };
+                for (int i = 0; i < propIds.Length; i++) cr.AddProperty(propIds[i]);
+
                 var seenIds = new HashSet<string>();
-                queue.Enqueue(new UiaNode { El = root, Depth = 0, Cached = true });
+                if (job.PopupHwnds != null)
+                {
+                    for (int pi = 0; pi < job.PopupHwnds.Count; pi++)
+                    {
+                        if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
+                        {
+                            job.TimedOut = true; job.Truncated = true; break;
+                        }
+                        IntPtr pHwnd = job.PopupHwnds[pi];
+                        if (pHwnd == IntPtr.Zero || Win32.IsHungAppWindow(pHwnd)) continue;
+                        IUIAutomationElement pRoot;
+                        if (uia.ElementFromHandleBuildCache(pHwnd, cr, out pRoot) == 0 && pRoot != null)
+                            queue.Enqueue(new UiaComNode { El = pRoot, Depth = 0, Cached = true });
+                    }
+                }
+
+                IUIAutomationElement root;
+                int rootHr = uia.ElementFromHandleBuildCache(job.Hwnd, cr, out root);
+                if (rootHr == 0 && root != null)
+                {
+                    queue.Enqueue(new UiaComNode { El = root, Depth = 0, Cached = true });
+                }
+                else if (queue.Count == 0)
+                {
+                    if (rootHr == unchecked((int)0x80131505) || uiaSw.ElapsedMilliseconds >= rpcTo - 30)
+                    {
+                        job.TimedOut = true; job.Truncated = true;
+                    }
+                    return true;
+                }
                 int visited = 0;
 
                 while (queue.Count > 0 && visited < 800)
@@ -1825,89 +2974,300 @@ namespace WinSshGui
                         job.TimedOut = true; job.Truncated = true; break;
                     }
 
-                    UiaNode item = queue.Dequeue();
-                    AutomationElement el = item.El;
+                    UiaComNode item = queue.Dequeue();
+                    IUIAutomationElement el = item.El;
                     int depth = item.Depth;
                     bool childrenCached = item.Cached;
                     visited++;
+                    int ctId = 0;
+                    bool skipNode = false;
 
                     try
                     {
-                        string ridKey = FormatRuntimeId(el.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty, true));
-                        if (ridKey != null && !seenIds.Add(ridKey)) continue;
-
-                        AutomationElement.AutomationElementInformation cur = el.Cached;
-                        ControlType ctObj = cur.ControlType;
-                        string ct = ctObj != null ? ctObj.ProgrammaticName : "";
-                        string name = (cur.Name ?? "").Trim();
-                        string aid = (cur.AutomationId ?? "").Trim();
-                        System.Windows.Rect rect = cur.BoundingRectangle;
-
-                        bool validRect = !cur.IsOffscreen && !rect.IsEmpty &&
-                            !double.IsNaN(rect.X) && !double.IsInfinity(rect.X) &&
-                            !double.IsNaN(rect.Y) && !double.IsInfinity(rect.Y) &&
-                            !double.IsNaN(rect.Width) && !double.IsInfinity(rect.Width) &&
-                            !double.IsNaN(rect.Height) && !double.IsInfinity(rect.Height) &&
-                            rect.Width >= 4 && rect.Height >= 4;
-
-                        if (validRect && InteractiveTypes.Contains(ct) && (name.Length > 0 || aid.Length > 0 || ct == "ControlType.Edit"))
+                        object ridObj;
+                        if (TryGetComCachedProp(uia, el, 30000, out ridObj))
                         {
-                            name = TruncateSafe(name, 120);
-                            var entry = new Dictionary<string, object>
+                            string ridKey = FormatRuntimeId(ridObj);
+                            if (ridKey != null && !seenIds.Add(ridKey)) skipNode = true;
+                        }
+
+                        if (!skipNode)
+                        {
+                            object ctObj;
+                            if (TryGetComCachedProp(uia, el, 30003, out ctObj))
+                                ctId = Convert.ToInt32(ctObj, CultureInfo.InvariantCulture);
+
+                            string roleName;
+                            if (InteractiveControlTypeIds.TryGetValue(ctId, out roleName))
                             {
-                                {"role", ct.Replace("ControlType.", "")}, {"name", name}, {"id", aid},
-                                {"enabled", cur.IsEnabled},
-                                {"rect", new int[] { (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height }},
-                                {"center", new int[] { (int)Math.Round(rect.X + rect.Width / 2.0), (int)Math.Round(rect.Y + rect.Height / 2.0) }}
-                            };
-                            if (!cur.IsPassword)
-                            {
-                                object valObj = el.GetCachedPropertyValue(ValuePattern.ValueProperty, true);
-                                if (valObj != null && valObj != AutomationElement.NotSupported)
+                                object offObj;
+                                bool isOffscreen = TryGetComCachedProp(uia, el, 30022, out offObj) && (offObj is bool) && (bool)offObj;
+                                object rectObj;
+                                double[] rArr = TryGetComCachedProp(uia, el, 30001, out rectObj) ? (rectObj as double[]) : null;
+                                bool validRect = !isOffscreen && rArr != null && rArr.Length >= 4 &&
+                                    !double.IsNaN(rArr[0]) && !double.IsInfinity(rArr[0]) &&
+                                    !double.IsNaN(rArr[1]) && !double.IsInfinity(rArr[1]) &&
+                                    !double.IsNaN(rArr[2]) && !double.IsInfinity(rArr[2]) &&
+                                    !double.IsNaN(rArr[3]) && !double.IsInfinity(rArr[3]) &&
+                                    rArr[2] >= 4.0 && rArr[3] >= 4.0;
+
+                                if (validRect)
                                 {
-                                    string valStr = valObj.ToString().Trim();
-                                    if (valStr.Length > 0 && !string.Equals(valStr, name, StringComparison.Ordinal))
-                                        entry["value"] = TruncateSafe(valStr, 80);
+                                    object nameObj, aidObj, enObj, pwdObj;
+                                    string name = TryGetComCachedProp(uia, el, 30005, out nameObj) ? (nameObj.ToString() ?? "").Trim() : "";
+                                    string aid = TryGetComCachedProp(uia, el, 30011, out aidObj) ? (aidObj.ToString() ?? "").Trim() : "";
+                                    if (name.Length > 0 || aid.Length > 0 || ctId == 50004)
+                                    {
+                                        bool isEnabled = !TryGetComCachedProp(uia, el, 30010, out enObj) || !(enObj is bool) || (bool)enObj;
+                                        bool isPassword = TryGetComCachedProp(uia, el, 30019, out pwdObj) && (pwdObj is bool) && (bool)pwdObj;
+                                        name = TruncateSafe(name, 120);
+                                        var entry = new Dictionary<string, object>
+                                        {
+                                            {"role", roleName}, {"name", name}, {"id", aid},
+                                            {"enabled", isEnabled},
+                                            {"rect", new int[] { (int)rArr[0], (int)rArr[1], (int)rArr[2], (int)rArr[3] }},
+                                            {"center", new int[] { (int)Math.Round(rArr[0] + rArr[2] / 2.0), (int)Math.Round(rArr[1] + rArr[3] / 2.0) }}
+                                        };
+                                        if (!isPassword)
+                                        {
+                                            object valObj;
+                                            if (TryGetComCachedProp(uia, el, 30045, out valObj))
+                                            {
+                                                string valStr = (valObj.ToString() ?? "").Trim();
+                                                if (valStr.Length > 0 && !string.Equals(valStr, name, StringComparison.Ordinal))
+                                                    entry["value"] = TruncateSafe(valStr, 80);
+                                            }
+                                        }
+                                        lock (job.ResLock)
+                                        {
+                                            if (job.Results.Count < job.MaxItems) { entry["index"] = job.Results.Count + 1; job.Results.Add(entry); }
+                                        }
+                                    }
                                 }
                             }
-                            lock (job.ResLock)
+                        }
+
+                        if (!skipNode && depth < job.MaxDepth && !LeafControlTypeIds.Contains(ctId))
+                        {
+                            if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
                             {
-                                if (job.Results.Count < job.MaxItems) { entry["index"] = job.Results.Count + 1; job.Results.Add(entry); }
+                                job.TimedOut = true; job.Truncated = true;
+                            }
+                            else
+                            {
+                                IUIAutomationElement srcEl = el;
+                                IUIAutomationElement updatedEl = null;
+                                IUIAutomationElementArray kids = null;
+                                try
+                                {
+                                    if (!childrenCached)
+                                    {
+                                        int updHr = el.BuildUpdatedCache(cr, out updatedEl);
+                                        if (updHr == unchecked((int)0x80131505)) { job.TimedOut = true; job.Truncated = true; }
+                                        srcEl = (updHr == 0) ? updatedEl : null;
+                                    }
+                                    if (srcEl != null && srcEl.GetCachedChildren(out kids) == 0 && kids != null)
+                                    {
+                                        int kLen;
+                                        if (kids.get_Length(out kLen) == 0 && kLen > 0)
+                                        {
+                                            int lim = Math.Min(kLen, 80);
+                                            if (kLen > 80) job.Truncated = true;
+                                            for (int k = 0; k < lim; k++)
+                                            {
+                                                if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
+                                                {
+                                                    job.TimedOut = true; job.Truncated = true; break;
+                                                }
+                                                IUIAutomationElement child;
+                                                if (kids.GetElement(k, out child) == 0 && child != null)
+                                                    queue.Enqueue(new UiaComNode { El = child, Depth = depth + 1, Cached = false });
+                                            }
+                                        }
+                                    }
+                                }
+                                catch (Exception) { }
+                                finally
+                                {
+                                    ReleaseComSafe(kids);
+                                    ReleaseComSafe(updatedEl);
+                                }
                             }
                         }
                     }
                     catch (Exception) { }
+                    finally
+                    {
+                        ReleaseComSafe(el);
+                    }
+                }
+                if (queue.Count > 0) job.Truncated = true;
+                job.Backend = "com_uia8";
+                return true;
+            }
+            catch (Exception) { return false; }
+            finally
+            {
+                while (queue.Count > 0) ReleaseComSafe(queue.Dequeue().El);
+                ReleaseComSafe(ctrlCond);
+                ReleaseComSafe(cr);
+                ReleaseComSafe(rawUia);
+            }
+        }
 
+        private static void RunUiaWalkManaged(UiaWalkJob job, Stopwatch uiaSw)
+        {
+            job.Backend = "managed_uia2";
+            CacheRequest cr = new CacheRequest();
+            cr.TreeScope = TreeScope.Element | TreeScope.Children;
+            cr.TreeFilter = Automation.ControlViewCondition;
+            cr.AutomationElementMode = AutomationElementMode.Full;
+            cr.Add(AutomationElement.ControlTypeProperty);
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.AutomationIdProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.Add(AutomationElement.IsOffscreenProperty);
+            cr.Add(AutomationElement.IsEnabledProperty);
+            cr.Add(AutomationElement.IsPasswordProperty);
+            cr.Add(AutomationElement.RuntimeIdProperty);
+            cr.Add(ValuePattern.ValueProperty);
+
+            var queue = new Queue<UiaNode>();
+            var seenIds = new HashSet<string>();
+            if (job.PopupHwnds != null)
+            {
+                for (int pi = 0; pi < job.PopupHwnds.Count; pi++)
+                {
                     if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
                     {
                         job.TimedOut = true; job.Truncated = true; break;
                     }
-
-                    if (depth < job.MaxDepth)
+                    IntPtr pHwnd = job.PopupHwnds[pi];
+                    if (pHwnd == IntPtr.Zero || Win32.IsHungAppWindow(pHwnd)) continue;
+                    try
                     {
-                        try
+                        AutomationElement pRoot;
+                        using (cr.Activate()) { pRoot = AutomationElement.FromHandle(pHwnd); }
+                        if (pRoot != null) queue.Enqueue(new UiaNode { El = pRoot, Depth = 0, Cached = true });
+                    }
+                    catch (Exception) { }
+                }
+            }
+            AutomationElement root = null;
+            try
+            {
+                using (cr.Activate()) { root = AutomationElement.FromHandle(job.Hwnd); }
+            }
+            catch (Exception) { }
+            if (root != null) queue.Enqueue(new UiaNode { El = root, Depth = 0, Cached = true });
+            if (queue.Count == 0) return;
+            int visited = 0;
+
+            while (queue.Count > 0 && visited < 800)
+            {
+                int curCount;
+                lock (job.ResLock) { curCount = job.Results.Count; }
+                if (curCount >= job.MaxItems) { job.Truncated = true; break; }
+                if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
+                {
+                    job.TimedOut = true; job.Truncated = true; break;
+                }
+
+                UiaNode item = queue.Dequeue();
+                AutomationElement el = item.El;
+                int depth = item.Depth;
+                bool childrenCached = item.Cached;
+                visited++;
+                string ct = "";
+
+                try
+                {
+                    string ridKey = FormatRuntimeId(el.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty, true));
+                    if (ridKey != null && !seenIds.Add(ridKey)) continue;
+
+                    AutomationElement.AutomationElementInformation cur = el.Cached;
+                    ControlType ctObj = cur.ControlType;
+                    ct = ctObj != null ? ctObj.ProgrammaticName : "";
+                    string name = (cur.Name ?? "").Trim();
+                    string aid = (cur.AutomationId ?? "").Trim();
+                    System.Windows.Rect rect = cur.BoundingRectangle;
+
+                    bool validRect = !cur.IsOffscreen && !rect.IsEmpty &&
+                        !double.IsNaN(rect.X) && !double.IsInfinity(rect.X) &&
+                        !double.IsNaN(rect.Y) && !double.IsInfinity(rect.Y) &&
+                        !double.IsNaN(rect.Width) && !double.IsInfinity(rect.Width) &&
+                        !double.IsNaN(rect.Height) && !double.IsInfinity(rect.Height) &&
+                        rect.Width >= 4 && rect.Height >= 4;
+
+                    if (validRect && InteractiveTypes.Contains(ct) && (name.Length > 0 || aid.Length > 0 || ct == "ControlType.Edit"))
+                    {
+                        name = TruncateSafe(name, 120);
+                        var entry = new Dictionary<string, object>
                         {
-                            AutomationElement srcEl = childrenCached ? el : el.GetUpdatedCache(cr);
-                            AutomationElementCollection kids = srcEl != null ? srcEl.CachedChildren : null;
-                            if (kids != null)
+                            {"role", ct.Replace("ControlType.", "")}, {"name", name}, {"id", aid},
+                            {"enabled", cur.IsEnabled},
+                            {"rect", new int[] { (int)rect.X, (int)rect.Y, (int)rect.Width, (int)rect.Height }},
+                            {"center", new int[] { (int)Math.Round(rect.X + rect.Width / 2.0), (int)Math.Round(rect.Y + rect.Height / 2.0) }}
+                        };
+                        if (!cur.IsPassword)
+                        {
+                            object valObj = el.GetCachedPropertyValue(ValuePattern.ValueProperty, true);
+                            if (valObj != null && valObj != AutomationElement.NotSupported)
                             {
-                                int lim = Math.Min(kids.Count, 80);
-                                if (kids.Count > 80) job.Truncated = true;
-                                for (int k = 0; k < lim; k++)
-                                {
-                                    if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
-                                    {
-                                        job.TimedOut = true; job.Truncated = true; break;
-                                    }
-                                    AutomationElement child = kids[k];
-                                    if (child != null) queue.Enqueue(new UiaNode { El = child, Depth = depth + 1, Cached = false });
-                                }
+                                string valStr = valObj.ToString().Trim();
+                                if (valStr.Length > 0 && !string.Equals(valStr, name, StringComparison.Ordinal))
+                                    entry["value"] = TruncateSafe(valStr, 80);
                             }
                         }
-                        catch (Exception) { }
+                        lock (job.ResLock)
+                        {
+                            if (job.Results.Count < job.MaxItems) { entry["index"] = job.Results.Count + 1; job.Results.Add(entry); }
+                        }
                     }
                 }
-                if (queue.Count > 0) job.Truncated = true;
+                catch (Exception) { }
+
+                if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
+                {
+                    job.TimedOut = true; job.Truncated = true; break;
+                }
+
+                if (depth < job.MaxDepth && !LeafTypes.Contains(ct))
+                {
+                    try
+                    {
+                        AutomationElement srcEl = childrenCached ? el : el.GetUpdatedCache(cr);
+                        AutomationElementCollection kids = srcEl != null ? srcEl.CachedChildren : null;
+                        if (kids != null)
+                        {
+                            int lim = Math.Min(kids.Count, 80);
+                            if (kids.Count > 80) job.Truncated = true;
+                            for (int k = 0; k < lim; k++)
+                            {
+                                if (Interlocked.CompareExchange(ref job.CancelFlag, 0, 0) != 0 || uiaSw.ElapsedMilliseconds >= job.TimeoutMs)
+                                {
+                                    job.TimedOut = true; job.Truncated = true; break;
+                                }
+                                AutomationElement child = kids[k];
+                                if (child != null) queue.Enqueue(new UiaNode { El = child, Depth = depth + 1, Cached = false });
+                            }
+                        }
+                    }
+                    catch (Exception) { }
+                }
+            }
+            if (queue.Count > 0) job.Truncated = true;
+        }
+
+        private static void RunUiaWalkWorker(object state)
+        {
+            UiaWalkJob job = (UiaWalkJob)state;
+            try
+            {
+                Win32.EnsureThreadDpiAware();
+                Stopwatch uiaSw = Stopwatch.StartNew();
+                if (!TryRunUiaWalkCom(job, uiaSw))
+                    RunUiaWalkManaged(job, uiaSw);
             }
             catch (Exception) { }
             finally
@@ -1917,16 +3277,25 @@ namespace WinSshGui
             }
         }
 
-        private static List<Dictionary<string, object>> GetUiaElements(int maxItems, int maxDepth, int timeoutMs, out bool truncated, out bool timedOut)
+        private static List<Dictionary<string, object>> GetUiaElements(IntPtr targetHwnd, int maxItems, int maxDepth, int timeoutMs, out bool truncated, out bool timedOut, out string backend)
         {
             truncated = false;
             timedOut = false;
+            backend = "com_uia8";
             maxItems = Math.Max(1, Math.Min(300, maxItems));
             maxDepth = Math.Max(1, Math.Min(16, maxDepth));
             timeoutMs = Math.Max(200, Math.Min(10000, timeoutMs));
 
-            IntPtr hwnd = Win32.GetForegroundWindow();
+            IntPtr fgNow = Win32.GetForegroundWindow();
+            bool isFgWalk = (targetHwnd == IntPtr.Zero || targetHwnd == fgNow);
+            IntPtr hwnd = (targetHwnd != IntPtr.Zero) ? targetHwnd : fgNow;
             if (hwnd == IntPtr.Zero) return new List<Dictionary<string, object>>();
+            IntPtr rootHwnd = Win32.GetAncestor(hwnd, Win32.GA_ROOT);
+            if (rootHwnd == IntPtr.Zero) rootHwnd = hwnd;
+            if (Win32.IsHungAppWindow(rootHwnd) || Win32.IsHungAppWindow(hwnd))
+                throw new AgentException("target_hung", "Target foreground window is not responding", 0, 0);
+
+            List<IntPtr> popupHwnds = Win32.FindVisiblePopupMenuWindows(rootHwnd, isFgWalk);
 
             if (!_uiaGate.Wait(Math.Min(timeoutMs, 1000)))
             {
@@ -1934,7 +3303,7 @@ namespace WinSshGui
                 return new List<Dictionary<string, object>>();
             }
 
-            UiaWalkJob job = new UiaWalkJob { Hwnd = hwnd, MaxItems = maxItems, MaxDepth = maxDepth, TimeoutMs = timeoutMs };
+            UiaWalkJob job = new UiaWalkJob { Hwnd = hwnd, PopupHwnds = popupHwnds, MaxItems = maxItems, MaxDepth = maxDepth, TimeoutMs = timeoutMs };
             ThreadPool.QueueUserWorkItem(RunUiaWalkWorker, job);
 
             if (!job.Done.Wait(timeoutMs))
@@ -1946,6 +3315,7 @@ namespace WinSshGui
             {
                 timedOut = job.TimedOut; truncated = job.Truncated;
             }
+            backend = job.Backend;
             lock (job.ResLock) { return new List<Dictionary<string, object>>(job.Results); }
         }
 
@@ -1991,15 +3361,93 @@ namespace WinSshGui
             return true;
         }
 
+        private static bool TryComputeCenterFromElement(Dictionary<string, object> el, out int cx, out int cy)
+        {
+            cx = 0; cy = 0;
+            if (el == null) return false;
+            object rectObj;
+            if (el.TryGetValue("rect", out rectObj))
+            {
+                int[] r = rectObj as int[];
+                if (r != null && r.Length >= 4 && r[2] > 0 && r[3] > 0)
+                {
+                    cx = (int)Math.Round(r[0] + r[2] / 2.0);
+                    cy = (int)Math.Round(r[1] + r[3] / 2.0);
+                    return true;
+                }
+            }
+            object centerObj;
+            if (el.TryGetValue("center", out centerObj))
+            {
+                int[] c = centerObj as int[];
+                if (c != null && c.Length >= 2)
+                {
+                    cx = c[0]; cy = c[1];
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string NormalizeProcessName(string name)
+        {
+            string s = (name ?? "").Trim();
+            if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && s.Length > 4)
+                s = s.Substring(0, s.Length - 4);
+            return s;
+        }
+
+        private static bool PerformPointHitCheck(int x, int y, Dictionary<string, object> req, Dictionary<string, object> resp)
+        {
+            Win32.ValidatePointOnMonitor(x, y);
+            IntPtr rootHwnd;
+            string hitProc;
+            Dictionary<string, object> hit = Win32.GetHitInfoAtPoint(x, y, out rootHwnd, out hitProc);
+            resp["hit"] = hit;
+            string expectProc = GetStr(req, "expect_process", "").Trim();
+            if (!string.IsNullOrEmpty(expectProc))
+            {
+                if (!string.Equals(NormalizeProcessName(hitProc), NormalizeProcessName(expectProc), StringComparison.OrdinalIgnoreCase))
+                {
+                    resp["expected_process"] = expectProc;
+                    Fail(resp, "wrong_target", "Point (" + x + ", " + y + ") hits process '" + hitProc + "' instead of expected '" + expectProc + "'");
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool CheckExpectProcessOnHwnd(IntPtr hwnd, Dictionary<string, object> req, Dictionary<string, object> resp)
+        {
+            string expectProc = GetStr(req, "expect_process", "").Trim();
+            if (string.IsNullOrEmpty(expectProc)) return true;
+            IntPtr root = (hwnd != IntPtr.Zero) ? Win32.GetAncestor(hwnd, Win32.GA_ROOT) : IntPtr.Zero;
+            if (root == IntPtr.Zero) root = hwnd;
+            string hitProc = Win32.GetProcessNameFast(Win32.GetWindowPid(root), null);
+            resp["hit"] = new Dictionary<string, object>
+            {
+                { "process", hitProc },
+                { "title", Win32.GetWindowTitle(root) },
+                { "hwnd", root.ToInt64() }
+            };
+            if (!string.Equals(NormalizeProcessName(hitProc), NormalizeProcessName(expectProc), StringComparison.OrdinalIgnoreCase))
+            {
+                resp["expected_process"] = expectProc;
+                Fail(resp, "wrong_target", "Foreground window process is '" + hitProc + "' instead of expected '" + expectProc + "'");
+                return false;
+            }
+            return true;
+        }
+
         private static bool TryResolveAnnotatedCenter(Dictionary<string, object> req, Dictionary<string, object> resp, out int cx, out int cy)
         {
             cx = 0; cy = 0;
             Dictionary<string, object> el; string ec, em;
             if (!TryResolveAnnotatedElement(GetInt(req, "uia_index", 0), GetStr(req, "annotation_id", ""), out el, out ec, out em))
             { Fail(resp, ec, em); return false; }
-            int[] c = el["center"] as int[];
-            if (c == null || c.Length < 2) { Fail(resp, null, "Annotated element missing center"); return false; }
-            cx = c[0]; cy = c[1]; resp["matched"] = el;
+            if (!TryComputeCenterFromElement(el, out cx, out cy))
+            { Fail(resp, "element_not_found", "Annotated element missing center"); return false; }
+            resp["matched"] = el;
             return true;
         }
 
@@ -2080,59 +3528,79 @@ namespace WinSshGui
             int monIdx = GetInt(req, "monitor", -1);
             bool virtScreen = GetBool(req, "virtual_screen");
             bool capActive = GetBool(req, "capture_active_window");
+            int waitMaxW = GetInt(req, "max_width", 0);
             int uiaMax = GetInt(req, "max", 60);
             int uiaDepth = GetInt(req, "depth", 8);
 
             if (frameChange && string.IsNullOrEmpty(fromHash))
-                fromHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion);
+                fromHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion, waitMaxW);
 
-            while (_running)
+            bool useWinEvents = !string.IsNullOrEmpty(winTitle) || !string.IsNullOrEmpty(activeWin);
+            if (useWinEvents) StaWorker.AcquireWindowEventWaiter();
+            try
             {
-                if (IsLocked()) { resp["locked"] = true; Fail(resp, null, "Screen is locked or on secure desktop"); return; }
+                while (_running)
+                {
+                    if (IsLocked()) { resp["locked"] = true; Fail(resp, "locked", "Screen is locked or on secure desktop"); return; }
 
-                bool allMatched = true;
-                var matchInfo = new Dictionary<string, object>();
+                    long evSeq = useWinEvents ? StaWorker.GetWindowEventSeq() : 0L;
+                    bool allMatched = true;
+                    bool winCondMatched = true;
+                    var matchInfo = new Dictionary<string, object>();
 
-                if (!string.IsNullOrEmpty(winTitle))
-                {
-                    List<WindowInfo> wins = Win32.EnumerateTopLevelWindows(winTitle, 1, true);
-                    if (wins.Count == 0) allMatched = false;
-                    else matchInfo["window"] = new Dictionary<string, object> { { "process", wins[0].ProcessName }, { "pid", (int)wins[0].Pid }, { "title", wins[0].Title } };
-                }
-                if (allMatched && !string.IsNullOrEmpty(activeWin))
-                {
-                    IntPtr fg = Win32.GetForegroundWindow();
-                    string fgTitle = Win32.GetWindowTitle(fg);
-                    string fgProc = Win32.GetProcessNameFast(Win32.GetWindowPid(fg), null);
-                    if (fgTitle.IndexOf(activeWin, StringComparison.OrdinalIgnoreCase) < 0 && fgProc.IndexOf(activeWin, StringComparison.OrdinalIgnoreCase) < 0)
-                        allMatched = false;
-                    else { matchInfo["active_window"] = fgTitle; matchInfo["active_process"] = fgProc; }
-                }
-                if (allMatched && !string.IsNullOrEmpty(uiaText))
-                {
-                    bool t1, t2;
-                    Dictionary<string, object> found = SelectBestUiaMatch(GetUiaElements(uiaMax, uiaDepth, Math.Max(200, Math.Min(2000, timeoutMs - (int)sw.ElapsedMilliseconds)), out t1, out t2), uiaText, roleFilter);
-                    if (found == null) allMatched = false;
-                    else matchInfo["uia_element"] = found;
-                }
-                if (allMatched && frameChange)
-                {
-                    string curHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion);
-                    if (string.Equals(curHash, fromHash, StringComparison.OrdinalIgnoreCase)) allMatched = false;
-                    else { matchInfo["from_frame_hash"] = fromHash; matchInfo["frame_hash"] = curHash; }
-                }
+                    if (!string.IsNullOrEmpty(winTitle))
+                    {
+                        List<WindowInfo> wins = Win32.EnumerateTopLevelWindows(winTitle, 1, true);
+                        if (wins.Count == 0) { allMatched = false; winCondMatched = false; }
+                        else matchInfo["window"] = new Dictionary<string, object> { { "process", wins[0].ProcessName }, { "pid", (int)wins[0].Pid }, { "title", wins[0].Title } };
+                    }
+                    if (allMatched && !string.IsNullOrEmpty(activeWin))
+                    {
+                        IntPtr fg = Win32.GetForegroundWindow();
+                        string fgTitle = Win32.GetWindowTitle(fg);
+                        string fgProc = Win32.GetProcessNameFast(Win32.GetWindowPid(fg), null);
+                        if (fgTitle.IndexOf(activeWin, StringComparison.OrdinalIgnoreCase) < 0 && fgProc.IndexOf(activeWin, StringComparison.OrdinalIgnoreCase) < 0)
+                        { allMatched = false; winCondMatched = false; }
+                        else { matchInfo["active_window"] = fgTitle; matchInfo["active_process"] = fgProc; }
+                    }
+                    if (allMatched && !string.IsNullOrEmpty(uiaText))
+                    {
+                        bool t1, t2;
+                        string uBackend;
+                        Dictionary<string, object> found = SelectBestUiaMatch(GetUiaElements(IntPtr.Zero, uiaMax, uiaDepth, Math.Max(200, Math.Min(2000, timeoutMs - (int)sw.ElapsedMilliseconds)), out t1, out t2, out uBackend), uiaText, roleFilter);
+                        if (found == null) allMatched = false;
+                        else matchInfo["uia_element"] = found;
+                    }
+                    if (allMatched && frameChange)
+                    {
+                        string curHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion, waitMaxW);
+                        if (string.Equals(curHash, fromHash, StringComparison.OrdinalIgnoreCase)) allMatched = false;
+                        else { matchInfo["from_frame_hash"] = fromHash; matchInfo["frame_hash"] = curHash; }
+                    }
 
-                if (allMatched)
-                {
-                    resp["matched"] = true; resp["elapsed_ms"] = sw.ElapsedMilliseconds; resp["match"] = matchInfo;
-                    AttachPostAction(req, resp, 0);
-                    return;
-                }
+                    if (allMatched)
+                    {
+                        resp["matched"] = true; resp["elapsed_ms"] = sw.ElapsedMilliseconds; resp["match"] = matchInfo;
+                        if (useWinEvents) resp["event_driven"] = true;
+                        AttachPostAction(req, resp, 0);
+                        return;
+                    }
 
-                long elapsed = sw.ElapsedMilliseconds;
-                if (elapsed >= timeoutMs) break;
-                int sleepMs = (int)Math.Min((long)pollMs, timeoutMs - elapsed);
-                if (sleepMs > 0) Thread.Sleep(sleepMs);
+                    long elapsed = sw.ElapsedMilliseconds;
+                    if (elapsed >= timeoutMs) break;
+                    int sleepMs = (int)Math.Min((long)pollMs, timeoutMs - elapsed);
+                    if (sleepMs > 0)
+                    {
+                        if (useWinEvents && (!winCondMatched || (string.IsNullOrEmpty(uiaText) && !frameChange)))
+                            StaWorker.WaitWindowEventChange(evSeq, sleepMs);
+                        else
+                            Thread.Sleep(sleepMs);
+                    }
+                }
+            }
+            finally
+            {
+                if (useWinEvents) StaWorker.ReleaseWindowEventWaiter();
             }
 
             Fail(resp, "wait_timeout", "Condition not met within " + timeoutMs + " ms");
@@ -2152,6 +3620,7 @@ namespace WinSshGui
             {
                 resp["version"] = VERSION; resp["port"] = _port; resp["pid"] = CurrentPid;
                 resp["ram_mb"] = Win32.GetSelfRamMb();
+                resp["auth_v2_required"] = !_allowV1;
                 AttachSession(resp, sessionId, isActiveConsole);
                 resp["layout_hash"] = ComputeLayoutHash(); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 return resp;
@@ -2164,10 +3633,12 @@ namespace WinSshGui
             bool isMutating = IsMutatingAction(action);
             if (locked && (isMutating || action == "shot" || action == "uia" || action == "wait_for"))
             {
-                Fail(resp, null, "Screen is locked or on secure desktop");
+                Fail(resp, "locked", "Screen is locked or on secure desktop");
                 AttachSession(resp, sessionId, isActiveConsole); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 return resp;
             }
+
+            if (isMutating || action == "wait_for") Win32.PulseExecutionState();
 
             if (isMutating && !(action == "click_uia" && batchDepth == 0))
             {
@@ -2215,8 +3686,9 @@ namespace WinSshGui
 
                     case "uia":
                         bool uiaTruncated, uiaTimedOut;
-                        resp["elements"] = GetUiaElements(GetInt(req, "max", 60), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out uiaTruncated, out uiaTimedOut);
-                        resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["screen"] = GetScreenInfo();
+                        string uiaBackend;
+                        resp["elements"] = GetUiaElements(IntPtr.Zero, GetInt(req, "max", 60), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out uiaTruncated, out uiaTimedOut, out uiaBackend);
+                        resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["uia_backend"] = uiaBackend; resp["screen"] = GetScreenInfo();
                         break;
 
                     case "wait_for":
@@ -2225,15 +3697,15 @@ namespace WinSshGui
 
                     case "focus":
                         string q = GetStr(req, "query", "").Trim();
-                        if (string.IsNullOrEmpty(q)) { Fail(resp, null, "Focus query must not be empty"); break; }
+                        if (string.IsNullOrEmpty(q)) { Fail(resp, "invalid_argument", "Focus query must not be empty"); break; }
                         string fState = GetStr(req, "state", "focus").Trim().ToLowerInvariant();
                         if (string.IsNullOrEmpty(fState)) fState = "focus";
                         if (fState != "focus" && fState != "maximize" && fState != "minimize" && fState != "restore" && fState != "close")
-                        { Fail(resp, null, "Invalid focus state: " + fState); break; }
+                        { Fail(resp, "invalid_argument", "Invalid focus state: " + fState); break; }
                         Rectangle? fRect; string fRectErr;
-                        if (!TryParseRectArray(req, "rect", out fRect, out fRectErr)) { Fail(resp, null, fRectErr); break; }
+                        if (!TryParseRectArray(req, "rect", out fRect, out fRectErr)) { Fail(resp, "invalid_argument", fRectErr); break; }
                         List<WindowInfo> matchedWins = Win32.EnumerateTopLevelWindows(q, 0, false);
-                        if (matchedWins.Count == 0) { Fail(resp, null, "Window not found: " + q); break; }
+                        if (matchedWins.Count == 0) { Fail(resp, "window_not_found", "Window not found: " + q); break; }
                         WindowInfo targetWin = matchedWins[0];
                         foreach (WindowInfo cand in matchedWins)
                         {
@@ -2241,6 +3713,17 @@ namespace WinSshGui
                         }
                         if (fState == "close")
                         {
+                            if (matchedWins.Count != 1)
+                            {
+                                var candidates = new List<string>();
+                                int candLim = Math.Min(matchedWins.Count, 20);
+                                for (int ci = 0; ci < candLim; ci++) candidates.Add(matchedWins[ci].Title);
+                                Fail(resp, "ambiguous_match", "Refusing to close: " + matchedWins.Count + " windows matched '" + q + "'");
+                                resp["matched_count"] = matchedWins.Count;
+                                resp["candidates"] = candidates;
+                                break;
+                            }
+                            Win32.CheckTargetWindowAccess(targetWin.Hwnd, true);
                             if (!Win32.PostMessage(targetWin.Hwnd, 0x0010u, IntPtr.Zero, IntPtr.Zero))
                             { Fail(resp, "input_blocked", "Failed to post WM_CLOSE (possible UIPI/UAC)"); break; }
                             Thread.Sleep(150);
@@ -2249,6 +3732,9 @@ namespace WinSshGui
                             AttachPostAction(req, resp, batchDepth);
                             break;
                         }
+                        if (Win32.IsHungAppWindow(targetWin.Hwnd))
+                        { Fail(resp, "target_hung", "Target window is not responding: " + targetWin.Title); break; }
+                        if (fRect.HasValue) Win32.CheckTargetWindowAccess(targetWin.Hwnd, true);
                         if (fState == "minimize")
                         {
                             Win32.ShowWindow(targetWin.Hwnd, 6);
@@ -2285,36 +3771,48 @@ namespace WinSshGui
                             if (!TryResolveAnnotatedCenter(req, resp, out clickX, out clickY)) break;
                         }
                         else { clickX = GetInt(req, "x", 0); clickY = GetInt(req, "y", 0); }
-                        Win32.MouseClick(clickX, clickY, GetBool(req, "right"), GetBool(req, "double"));
+                        if (!PerformPointHitCheck(clickX, clickY, req, resp)) break;
+                        Win32.MouseClick(clickX, clickY, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"));
                         Thread.Sleep(ClampWait(req, "wait_ms", 350));
                         AttachPostAction(req, resp, batchDepth);
                         break;
 
                     case "click_uia":
                         string uq = GetStr(req, "query", "").Trim();
-                        if (string.IsNullOrEmpty(uq)) { Fail(resp, null, "click_uia query must not be empty"); break; }
+                        if (string.IsNullOrEmpty(uq)) { Fail(resp, "invalid_argument", "click_uia query must not be empty"); break; }
+                        IntPtr fgBeforeWalk = Win32.GetForegroundWindow();
+                        uint fgBeforePid = Win32.GetWindowPid(fgBeforeWalk);
                         bool cTrunc, cTimed;
-                        List<Dictionary<string, object>> uiaElems = GetUiaElements(GetInt(req, "max", 80), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out cTrunc, out cTimed);
+                        string cBackend;
+                        List<Dictionary<string, object>> uiaElems = GetUiaElements(fgBeforeWalk, GetInt(req, "max", 80), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out cTrunc, out cTimed, out cBackend);
                         Dictionary<string, object> matchedEl = SelectBestUiaMatch(uiaElems, uq, GetStr(req, "role", "").Trim());
                         if (matchedEl == null)
                         {
-                            Fail(resp, null, "UIA element not found: " + uq);
+                            Fail(resp, "element_not_found", "UIA element not found: " + uq);
                             resp["scanned"] = uiaElems.Count; resp["truncated"] = cTrunc; resp["timed_out"] = cTimed;
                             break;
                         }
-                        int[] center = matchedEl["center"] as int[];
-                        if (center == null || center.Length < 2) { Fail(resp, null, "UIA element missing center: " + uq); break; }
                         bool lockTaken = false;
                         try
                         {
                             if (batchDepth == 0)
                             {
                                 Monitor.Enter(_inputLock, ref lockTaken);
-                                if (IsLocked()) { resp["locked"] = true; Fail(resp, null, "Screen is locked or on secure desktop"); break; }
+                                if (IsLocked()) { resp["locked"] = true; Fail(resp, "locked", "Screen is locked or on secure desktop"); break; }
                                 int curSid; bool curActive; GetSessionState(out curSid, out curActive);
                                 if (!CheckMutatingGuardrails(req, resp, curSid, curActive, sw)) return resp;
                             }
-                            Win32.MouseClick(center[0], center[1], GetBool(req, "right"), GetBool(req, "double"));
+                            IntPtr fgNowClick = Win32.GetForegroundWindow();
+                            if (fgBeforeWalk != IntPtr.Zero && fgNowClick != fgBeforeWalk && Win32.GetWindowPid(fgNowClick) != fgBeforePid)
+                            {
+                                Fail(resp, "stale_element", "Foreground window changed during click_uia");
+                                break;
+                            }
+                            int uiaCx, uiaCy;
+                            if (!TryComputeCenterFromElement(matchedEl, out uiaCx, out uiaCy))
+                            { Fail(resp, "element_not_found", "UIA element missing center: " + uq); break; }
+                            if (!PerformPointHitCheck(uiaCx, uiaCy, req, resp)) break;
+                            Win32.MouseClick(uiaCx, uiaCy, GetBool(req, "right"), GetBool(req, "double"), GetBool(req, "middle"));
                             Thread.Sleep(ClampWait(req, "wait_ms", 350));
                             resp["matched"] = matchedEl; if (cTimed) resp["timed_out"] = true;
                             AttachPostAction(req, resp, batchDepth);
@@ -2329,7 +3827,10 @@ namespace WinSshGui
                         break;
 
                     case "scroll":
-                        Win32.MouseScroll(GetInt(req, "x", 0), GetInt(req, "y", 0), GetInt(req, "delta", -600));
+                        int scrollDy = GetInt(req, "delta", 0);
+                        int scrollDx = GetInt(req, "delta_x", 0);
+                        if (scrollDy == 0 && scrollDx == 0 && !req.ContainsKey("delta") && !req.ContainsKey("delta_x")) scrollDy = -600;
+                        Win32.MouseScroll(GetInt(req, "x", 0), GetInt(req, "y", 0), scrollDy, scrollDx);
                         Thread.Sleep(ClampWait(req, "wait_ms", 300));
                         AttachPostAction(req, resp, batchDepth);
                         break;
@@ -2339,9 +3840,15 @@ namespace WinSshGui
                         {
                             int tx, ty;
                             if (!TryResolveAnnotatedCenter(req, resp, out tx, out ty)) break;
-                            Win32.MouseClick(tx, ty, false, false);
+                            if (!PerformPointHitCheck(tx, ty, req, resp)) break;
+                            Win32.MouseClick(tx, ty, false, false, false);
                             Thread.Sleep(60);
                         }
+                        else if (!CheckExpectProcessOnHwnd(Win32.GetForegroundWindow(), req, resp))
+                        {
+                            break;
+                        }
+                        Win32.CheckTargetWindowAccess(Win32.GetForegroundWindow(), true);
                         string typeText = GetStr(req, "text", "");
                         if (GetBool(req, "clear"))
                         {
@@ -2367,6 +3874,8 @@ namespace WinSshGui
                         break;
 
                     case "key":
+                        if (!CheckExpectProcessOnHwnd(Win32.GetForegroundWindow(), req, resp)) break;
+                        Win32.CheckTargetWindowAccess(Win32.GetForegroundWindow(), true);
                         SendComboString(GetStr(req, "combo", ""));
                         Thread.Sleep(ClampWait(req, "wait_ms", 200));
                         AttachPostAction(req, resp, batchDepth);
@@ -2386,8 +3895,8 @@ namespace WinSshGui
                     case "batch":
                         if (batchDepth >= 1) { Fail(resp, "nested_batch", "Nested batch actions are not allowed"); break; }
                         var stepsObj = req.ContainsKey("steps") ? req["steps"] as System.Collections.ArrayList : null;
-                        if (stepsObj == null) { Fail(resp, null, "Batch requires a 'steps' array"); break; }
-                        if (stepsObj.Count > MAX_BATCH_STEPS) { Fail(resp, null, "Batch exceeds max steps (" + MAX_BATCH_STEPS + ")"); break; }
+                        if (stepsObj == null) { Fail(resp, "invalid_argument", "Batch requires a 'steps' array"); break; }
+                        if (stepsObj.Count > MAX_BATCH_STEPS) { Fail(resp, "invalid_argument", "Batch exceeds max steps (" + MAX_BATCH_STEPS + ")"); break; }
                         int completedSteps = 0;
                         bool lastStepHadShot = false;
                         for (int stepIdx = 0; stepIdx < stepsObj.Count; stepIdx++)
@@ -2395,7 +3904,7 @@ namespace WinSshGui
                             if (!_running) break;
                             var stepReq = stepsObj[stepIdx] as Dictionary<string, object>;
                             if (stepReq == null)
-                            { Fail(resp, null, "Batch step must be a JSON object"); resp["failed_step_index"] = stepIdx; resp["completed_steps"] = completedSteps; break; }
+                            { Fail(resp, "invalid_argument", "Batch step must be a JSON object"); resp["failed_step_index"] = stepIdx; resp["completed_steps"] = completedSteps; break; }
 
                             var effectiveStep = new Dictionary<string, object>(stepReq);
                             if (requireActiveConsole) effectiveStep["require_active_console"] = true;
@@ -2429,7 +3938,7 @@ namespace WinSshGui
                                 resp["ok"] = false;
                                 resp["error"] = r.ContainsKey("error") ? r["error"] : "Batch step failed";
                                 resp["failed_step_index"] = stepIdx; resp["completed_steps"] = completedSteps;
-                                string[] copyKeys = new string[] { "error_code", "expected_layout_hash", "layout_hash", "inputs_sent", "inputs_expected", "monitor", "monitor_count", "timed_out" };
+                                string[] copyKeys = new string[] { "error_code", "hint", "retryable", "expected_layout_hash", "layout_hash", "inputs_sent", "inputs_expected", "monitor", "monitor_count", "timed_out", "candidates", "matched_count", "hit", "expected_process", "target_integrity", "agent_integrity" };
                                 for (int k = 0; k < copyKeys.Length; k++)
                                     if (r.ContainsKey(copyKeys[k])) resp[copyKeys[k]] = r[copyKeys[k]];
                                 break;
@@ -2456,7 +3965,7 @@ namespace WinSshGui
                         break;
 
                     default:
-                        Fail(resp, null, "Unknown action: " + action);
+                        Fail(resp, "invalid_argument", "Unknown action: " + action);
                         break;
                 }
             }
@@ -2466,6 +3975,12 @@ namespace WinSshGui
                 if (aex.ErrorCode == "input_blocked") { resp["inputs_sent"] = aex.Arg1; resp["inputs_expected"] = aex.Arg2; }
                 else if (aex.ErrorCode == "invalid_monitor") { resp["monitor"] = aex.Arg1; resp["monitor_count"] = aex.Arg2; }
                 else if (aex.ErrorCode == "point_off_screen") { resp["x"] = aex.Arg1; resp["y"] = aex.Arg2; }
+                else if (aex.ErrorCode == "target_elevated") { resp["target_integrity"] = aex.Arg1; resp["agent_integrity"] = aex.Arg2; }
+                AttachSession(resp, sessionId, isActiveConsole);
+            }
+            catch (ArgumentException argEx)
+            {
+                Fail(resp, "invalid_argument", argEx.Message);
                 AttachSession(resp, sessionId, isActiveConsole);
             }
 

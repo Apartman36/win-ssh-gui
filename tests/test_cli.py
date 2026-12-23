@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v2.0.1 keep-alive, mutual HMAC auth, SoM, wait_for & guardrails)."""
+"""Unit tests for cli/win-ssh-gui (v2.5.0 keep-alive, mutual HMAC auth, req_id dedup, --text-file, SoM, wait_for & PrintWindow)."""
 import base64
 import hashlib
 import hmac
@@ -39,12 +39,15 @@ def _hmac_hex(secret: str, msg: str) -> str:
 class MockLocalListener:
     """Loopback TCP NDJSON server mimicking win-ssh-gui.exe v2.0.0 (keep-alive + HMAC auth)."""
 
-    def __init__(self, expected_token: str, handler=None, rogue_proof: bool = False, legacy_v1: bool = False, max_reqs_per_conn: int = 0):
+    def __init__(self, expected_token: str, handler=None, rogue_proof: bool = False, legacy_v1: bool = False, max_reqs_per_conn: int = 0, dedup: bool = False, require_v2: bool = False):
         self.expected_token = expected_token
         self.handler = handler
         self.rogue_proof = rogue_proof
         self.legacy_v1 = legacy_v1
         self.max_reqs_per_conn = max_reqs_per_conn
+        self.dedup = dedup
+        self.require_v2 = require_v2
+        self._dedup_cache = {}
         self.received = []
         self.raw_messages = []
         self.accept_count = 0
@@ -123,25 +126,40 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "2.0.1"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "2.5.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
-                    conn.sendall((json.dumps({"ok": False, "error": "Unauthorized"}) + "\n").encode("utf-8"))
+                    conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
                     return
 
-                self.received.append(req)
-                if not authed and req.get("token") != self.expected_token:
-                    resp = {"ok": False, "error": "Unauthorized"}
+                if not authed and self.require_v2:
+                    resp = {"ok": False, "error_code": "unauthorized", "error": "v2 mutual HMAC authentication required"}
                     conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                     return
 
+                if not authed and req.get("token") != self.expected_token:
+                    resp = {"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}
+                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                    return
+
+                req_id = str(req.get("req_id") or "").strip()
+                if self.dedup and action != "shutdown" and req_id and req_id in self._dedup_cache:
+                    cached = dict(self._dedup_cache[req_id])
+                    cached["deduplicated"] = True
+                    conn.sendall((json.dumps(cached) + "\n").encode("utf-8"))
+                    reqs_on_conn += 1
+                    if not keep_alive or (self.max_reqs_per_conn and reqs_on_conn >= self.max_reqs_per_conn):
+                        return
+                    continue
+
+                self.received.append(req)
                 if self.handler is not None:
                     resp = self.handler(req)
                 else:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "2.0.1",
+                        "version": "2.5.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -149,6 +167,10 @@ class MockLocalListener:
                         "is_active_console": True,
                         "layout_hash": "a1b2c3d4e5f6",
                     }
+                if isinstance(resp, dict) and self.dedup and action != "shutdown" and req_id:
+                    resp = dict(resp)
+                    resp["req_id"] = req_id
+                    self._dedup_cache[req_id] = dict(resp)
                 if isinstance(resp, bytes):
                     conn.sendall(resp)
                 else:
@@ -165,15 +187,15 @@ class TestCliV20(unittest.TestCase):
     def tearDown(self):
         self.cli.close_persistent_connection()
 
-    def test_version_is_2_0_1(self):
-        self.assertEqual(self.cli.VERSION, "2.0.1")
+    def test_version_is_2_5_0(self):
+        self.assertEqual(self.cli.VERSION, "2.5.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("2.0.1", p.stdout)
+        self.assertIn("2.5.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -467,7 +489,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "2.0.1"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "2.5.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -479,6 +501,9 @@ class TestCliV20(unittest.TestCase):
             install_ps,
         )
         self.assertGreater(install_ps.find("Start-ScheduledTask"), install_ps.find("Remove-Item $tok -Force"))
+        # Opus P1 #14: remote init compiles to .new BEFORE stopping existing listener
+        self.assertLess(install_ps.find("/out:$exeNew"), install_ps.find("Stop-Process"))
+        self.assertIn("Move-Item -Path $exeNew -Destination $exe -Force", install_ps)
 
     def test_start_remote_listener_raises_on_nonzero_exit(self):
         cfg = self.cli.load_default_config("/nonexistent/config.json")
@@ -877,6 +902,212 @@ class TestCliV20(unittest.TestCase):
             self.assertIsNotNone(proc.poll())
         finally:
             client.close()
+
+    def test_p0_timeout_does_not_retry_mutating_request(self):
+        """Opus P0 #1: TimeoutError (subclass of OSError) must never replay a click/type/batch."""
+        tok = "a" * 48
+        seen_actions = []
+
+        def slow_on_click(req):
+            seen_actions.append(req.get("action"))
+            if req.get("action") == "click":
+                import time as _t
+                _t.sleep(0.45)
+            return {"ok": True, "action": req.get("action")}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, handler=slow_on_click) as srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
+                # Warm persistent connection with ping first (reused=True for next request!)
+                r_ping = self.cli.send_request(cfg, {"action": "ping"}, timeout=2)
+                self.assertTrue(r_ping["ok"])
+                # Now send a slow click with tight timeout -> must fail with timeout and NOT replay!
+                with self.assertRaises(TimeoutError):
+                    self.cli._PERSISTENT_CLIENT.send(cfg, {"action": "click", "x": 10, "y": 20}, token=tok, timeout=0.15)
+                self.assertIsNone(self.cli._PERSISTENT_CLIENT._sock)
+                self.assertEqual(seen_actions.count("click"), 1, f"Click replayed on timeout! seen={seen_actions}")
+
+    def test_p0_ssh_mode_blocks_silent_v1_downgrade_without_opt_in(self):
+        """Opus P0 #2: SSH mode must refuse silent v1 plaintext fallback on Unauthorized."""
+        cfg = self.cli.load_default_config("/nonexistent/config.json", local=False, host="user@127.0.0.1")
+        client = self.cli.PersistentClient()
+        client._mode = "ssh"
+        sent = []
+        with mock.patch.object(client, "_write_raw", side_effect=lambda b: sent.append(b.decode("utf-8"))):
+            with mock.patch.object(client, "_read_line", return_value=b'{"ok":false,"error":"Unauthorized"}\n'):
+                with mock.patch.dict(os.environ, {"WIN_SSH_GUI_LEGACY_AUTH": ""}, clear=False):
+                    with self.assertRaises(self.cli.UntrustedListenerError):
+                        client._authenticate(cfg, "secret_tok_0123456789abcdef", timeout=5.0)
+        for msg in sent:
+            self.assertNotIn("secret_tok", msg)
+
+    def test_p0_local_shutdown_uses_v2_hmac_and_never_sends_plaintext_token(self):
+        """Opus P0 #3: _try_shutdown_existing_local_listener must use v2 HMAC and never reveal raw token."""
+        tok = "b" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok) as srv:
+                ok = self.cli._send_local_v2_shutdown(srv.port, tok, timeout=2.0)
+                self.assertTrue(ok)
+                self.assertTrue(any(m.get("action") == "shutdown" for m in srv.received))
+                for raw_msg in srv.raw_messages:
+                    self.assertNotIn("token", raw_msg)
+                    self.assertNotIn(tok, json.dumps(raw_msg))
+
+    def test_v21_cli_flags_window_middle_and_delta_x(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = Path(tmpdir) / "bg.jpg"
+            rc, sent, _ = self._run_cli_with_mock(["shot", "-o", str(out_file), "--window", "Notepad"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(sent[0]["window"], "Notepad")
+
+        rc, sent, _ = self._run_cli_with_mock(["click", "100", "200", "--middle"])
+        self.assertEqual(rc, 0)
+        self.assertIs(sent[0]["middle"], True)
+
+        rc, sent, _ = self._run_cli_with_mock(["click-uia", "Tab 1", "--middle"])
+        self.assertEqual(rc, 0)
+        self.assertIs(sent[0]["middle"], True)
+
+        rc, sent, _ = self._run_cli_with_mock(["scroll", "400", "300", "--delta-x", "240"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sent[0]["delta"], 0)
+        self.assertEqual(sent[0]["delta_x"], 240)
+
+    def test_v250_req_id_uuid4_auto_generated_and_dedup_replayed(self):
+        tok = "a" * 48
+        clicks = [0]
+
+        def click_handler(req):
+            if req.get("action") == "click":
+                clicks[0] += 1
+            return {"ok": True, "action": req.get("action"), "clicks": clicks[0]}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, handler=click_handler, dedup=True, require_v2=True) as srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
+                r_auto = self.cli.send_request(cfg, {"action": "ping"})
+                self.assertTrue(r_auto["ok"])
+                auto_id = r_auto.get("req_id", "")
+                self.assertEqual(len(auto_id), 32)
+                int(auto_id, 16)
+
+                fixed_id = "11223344556677889900aabbccddeeff"
+                r1 = self.cli.send_request(cfg, {"action": "click", "x": 10, "y": 20, "req_id": fixed_id})
+                r2 = self.cli.send_request(cfg, {"action": "click", "x": 10, "y": 20, "req_id": fixed_id})
+                self.assertTrue(r1["ok"] and r2["ok"])
+                self.assertEqual(r1["clicks"], 1)
+                self.assertEqual(r2["clicks"], 1)
+                self.assertIs(r2.get("deduplicated"), True)
+                self.assertEqual(clicks[0], 1)
+
+    def test_v250_timeout_returns_read_timeout_error_code_without_retry(self):
+        tok = "a" * 48
+        calls = [0]
+
+        def slow_click(req):
+            if req.get("action") == "click":
+                calls[0] += 1
+                import time as _t
+                _t.sleep(0.45)
+            return {"ok": True, "action": req.get("action")}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, handler=slow_click, require_v2=True) as srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
+                self.assertTrue(self.cli.send_request(cfg, {"action": "ping"}, timeout=2)["ok"])
+                r_to = self.cli.send_request(cfg, {"action": "click", "x": 5, "y": 5}, timeout=0.15)
+                self.assertFalse(r_to["ok"])
+                self.assertEqual(r_to.get("error_code"), "read_timeout")
+                self.assertEqual(calls[0], 1)
+
+    def test_v250_allow_v1_fallback_flag_and_env_default_off(self):
+        tok = "e" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, legacy_v1=True) as old_srv:
+                cfg_default = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=old_srv.port, token_file=str(tok_path))
+                self.assertFalse(cfg_default["allow_v1_fallback"])
+                resp_blocked = self.cli.send_request(cfg_default, {"action": "ping"})
+                self.assertFalse(resp_blocked["ok"])
+                self.assertEqual(resp_blocked.get("error_code"), "untrusted_listener")
+
+                # Opt-in via --allow-v1-fallback CLI flag
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = self.cli.main([
+                        "--config", "/nonexistent/config.json",
+                        "ping", "--local", "--allow-v1-fallback",
+                        "--gui-port", str(old_srv.port), "--token-file", str(tok_path),
+                    ])
+                self.assertEqual(rc, 0)
+                self.assertTrue(json.loads(buf.getvalue())["ok"])
+
+                # Opt-in via WIN_SSH_GUI_ALLOW_V1_FALLBACK=1
+                with mock.patch.dict(os.environ, {"WIN_SSH_GUI_ALLOW_V1_FALLBACK": "1"}, clear=False):
+                    cfg_env = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=old_srv.port, token_file=str(tok_path))
+                    self.assertTrue(cfg_env["allow_v1_fallback"])
+                    self.assertTrue(self.cli.send_request(cfg_env, {"action": "ping"})["ok"])
+
+    def test_v250_text_file_and_stdin_for_type_and_clipboard(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            secret_file = Path(tmpdir) / "secret.txt"
+            secret_file.write_text("S3cr3t! Привет 🚀\nline2", encoding="utf-8")
+
+            rc1, sent1, _ = self._run_cli_with_mock(["type", "--text-file", str(secret_file), "--paste"])
+            self.assertEqual(rc1, 0)
+            self.assertEqual(sent1[0]["text"], "S3cr3t! Привет 🚀\nline2")
+            self.assertIs(sent1[0]["paste"], True)
+
+            rc2, sent2, _ = self._run_cli_with_mock(["clipboard", "set", "--text-file", str(secret_file)])
+            self.assertEqual(rc2, 0)
+            self.assertEqual(sent2[0]["mode"], "set")
+            self.assertEqual(sent2[0]["text"], "S3cr3t! Привет 🚀\nline2")
+
+            with mock.patch.object(sys, "stdin", io.StringIO("stdin-secret-42")):
+                rc3, sent3, _ = self._run_cli_with_mock(["type", "--text-file", "-"])
+            self.assertEqual(rc3, 0)
+            self.assertEqual(sent3[0]["text"], "stdin-secret-42")
+
+            with mock.patch.object(sys, "stdin", io.StringIO("stdin-clip-99")):
+                rc4, sent4, _ = self._run_cli_with_mock(["clipboard", "set", "--text-file", "-"])
+            self.assertEqual(rc4, 0)
+            self.assertEqual(sent4[0]["text"], "stdin-clip-99")
+
+            # Validation error cases
+            for bad_argv in (
+                ["type"],
+                ["type", "abc", "--text-file", str(secret_file)],
+                ["type", "--text-file", str(Path(tmpdir) / "missing.txt")],
+                ["clipboard", "get", "--text-file", str(secret_file)],
+                ["clipboard", "set", "abc", "--text-file", str(secret_file)],
+            ):
+                with self.subTest(bad_argv=bad_argv):
+                    rc_b, sent_b, out_b = self._run_cli_with_mock(bad_argv)
+                    self.assertEqual(rc_b, 2)
+                    self.assertEqual(sent_b, [])
+                    self.assertEqual(out_b.get("error_code"), "invalid_argument")
+
+    def test_v250_expect_process_forwarded_on_click_and_click_uia(self):
+        rc1, sent1, _ = self._run_cli_with_mock(["click", "120", "240", "--expect-process", "notepad"])
+        self.assertEqual(rc1, 0)
+        self.assertEqual(sent1[0]["expect_process"], "notepad")
+
+        rc2, sent2, _ = self._run_cli_with_mock(["click", "--uia-index", "3", "--expect-process", "OracleApp.exe"])
+        self.assertEqual(rc2, 0)
+        self.assertEqual(sent2[0]["expect_process"], "OracleApp.exe")
+
+        rc3, sent3, _ = self._run_cli_with_mock(["click-uia", "Save", "--expect-process", "notepad"])
+        self.assertEqual(rc3, 0)
+        self.assertEqual(sent3[0]["expect_process"], "notepad")
 
 
 if __name__ == "__main__":

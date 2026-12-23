@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v2.0.1 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v2.5.0 features, packaging & C# 5 compatibility."""
 import py_compile
 import re
 import unittest
@@ -29,18 +29,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "2.0.1"', pyproject)
-        self.assertIn('__version__ = "2.0.1"', pkg_init)
-        self.assertIn('VERSION = "2.0.1"', cli_src)
-        self.assertIn('VERSION = "2.0.1"', mcp_src)
-        self.assertIn('private const string VERSION = "2.0.1";', self.src)
+        self.assertIn('version = "2.5.0"', pyproject)
+        self.assertIn('__version__ = "2.5.0"', pkg_init)
+        self.assertIn('VERSION = "2.5.0"', cli_src)
+        self.assertIn('VERSION = "2.5.0"', mcp_src)
+        self.assertIn('private const string VERSION = "2.5.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "2.0.1";',
+            'private const string VERSION = "2.5.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -59,6 +59,27 @@ class TestCSharpV20Audit(unittest.TestCase):
             "EnumerateTopLevelWindows",
             "CacheRequest",
             "TreeScope.Element | TreeScope.Children",
+            "IUIAutomation2",
+            "ClsidCUIAutomation8",
+            "put_ConnectionTimeout",
+            "put_TransactionTimeout",
+            "LeafControlTypeIds",
+            "IsHungAppWindow",
+            '"target_hung"',
+            "GetProcessIntegrityRid",
+            '"target_elevated"',
+            "GetGUIThreadInfo",
+            '"caret_rect"',
+            "PrintWindow",
+            "PW_RENDERFULLCONTENT",
+            '"window_minimized"',
+            "CreateDIBSection",
+            "StretchBlt",
+            "STRETCH_HALFTONE",
+            "DibSurface",
+            "SetThreadExecutionState",
+            "0x01000u",
+            "0x0020u",
             "RuntimeIdProperty",
             "IsPasswordProperty",
             "ValuePattern.ValueProperty",
@@ -73,7 +94,6 @@ class TestCSharpV20Audit(unittest.TestCase):
             '"point_off_screen"',
             "GW_ENABLEDPOPUP",
             '"modal_popup"',
-            "InterpolationMode.Bilinear",
             "ms.GetBuffer()",
             "ComputeFrameHash",
             '"frame_hash"',
@@ -86,6 +106,7 @@ class TestCSharpV20Audit(unittest.TestCase):
             'case "wait_for":',
             "HandleWaitFor",
             '"wait_timeout"',
+            '"request_too_large"',
             "ExtraInfoTag",
             "EnsurePathSafeNoReparsePoints",
             "File.Replace(tmpPath, path, null, true)",
@@ -172,7 +193,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         lines = self.src.splitlines()
         for lineno, line in enumerate(lines, 1):
             stripped = line.strip()
-            if stripped.startswith(("[DllImport", "public ", "private ", "internal ", "int ", "void ", "bool ")):
+            if stripped.startswith(("[DllImport", "[PreserveSig]", "public ", "private ", "internal ", "int ", "void ", "bool ")):
                 continue
             # Skip multi-line method parameter signature continuations (next line is "{")
             if lineno < len(lines) and lines[lineno].strip() == "{":
@@ -240,11 +261,12 @@ class TestCSharpV20Audit(unittest.TestCase):
         ):
             self.assertIn(tok, body, f"Missing {tok} in FocusWindowPreserveState")
 
-    def test_focus_window_alt_fallback_uses_checked_sendvkcombo(self):
+    def test_focus_window_fallback_uses_unassigned_vk_via_checked_sendvkcombo(self):
         m = re.search(r'public static void FocusWindowPreserveState\(IntPtr hwnd\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
         self.assertIsNotNone(m)
         body = m.group(1)
-        self.assertIn("SendVkCombo(new ushort[] { 0x12 })", body)
+        self.assertIn("SendVkCombo(new ushort[] { 0xE8 })", body)
+        self.assertNotIn("0x12", body, "Must not send VK_MENU (Alt) which activates Win32 menu bars")
         self.assertNotIn("SendInput(", body)
 
     def test_setup_py_fail_hard_and_manifest_sync(self):
@@ -273,12 +295,56 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("if (!released)", body)
 
     def test_uia_walk_redacts_password_and_guards_cycles(self):
-        m = re.search(r'private static void RunUiaWalkWorker\(object state\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
-        self.assertIsNotNone(m)
-        body = m.group(1)
-        self.assertIn("if (!cur.IsPassword)", body)
-        self.assertIn("seenIds.Add(ridKey)", body)
-        self.assertIn("job.CancelFlag", body)
+        m_managed = re.search(r'private static void RunUiaWalkManaged\([^)]+\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m_managed)
+        body_m = m_managed.group(1)
+        self.assertIn("if (!cur.IsPassword)", body_m)
+        self.assertIn("seenIds.Add(ridKey)", body_m)
+        self.assertIn("job.CancelFlag", body_m)
+        self.assertIn("LeafTypes.Contains(ct)", body_m)
+
+        m_com = re.search(r'private static bool TryRunUiaWalkCom\([^)]+\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
+        self.assertIsNotNone(m_com)
+        body_c = m_com.group(1)
+        self.assertIn("if (!isPassword)", body_c)
+        self.assertIn("seenIds.Add(ridKey)", body_c)
+        self.assertIn("LeafControlTypeIds.Contains(ctId)", body_c)
+        self.assertIn("put_ConnectionTimeout", body_c)
+        self.assertIn("put_TransactionTimeout", body_c)
+
+    def test_com_uia_vtable_slots_exact_count_and_no_interface_inheritance(self):
+        # IUIAutomation2 must NOT inherit IUIAutomation in C# ComImport (must declare all 61 slots 3..63 flat)
+        self.assertNotIn("interface IUIAutomation2 :", self.src)
+        m2 = re.search(r'internal interface IUIAutomation2\s*\{(.*?)\}', self.src, re.DOTALL)
+        self.assertIsNotNone(m2)
+        methods_2 = re.findall(r'\b(?:void|int)\s+\w+\s*\(', m2.group(1))
+        self.assertEqual(len(methods_2), 61, f"IUIAutomation2 must declare exact 61 vtable slots (3..63), got {len(methods_2)}")
+
+        mel = re.search(r'internal interface IUIAutomationElement\s*\{(.*?)\}', self.src, re.DOTALL)
+        self.assertIsNotNone(mel)
+        methods_el = re.findall(r'\b(?:void|int)\s+\w+\s*\(', mel.group(1))
+        self.assertEqual(len(methods_el), 17, f"IUIAutomationElement must declare exact 17 vtable slots (3..19), got {len(methods_el)}")
+
+    def test_no_null_error_codes_in_fail_calls_and_preauth_deadline_enforced(self):
+        self.assertNotIn("Fail(resp, null,", self.code, "All Fail() calls must specify a non-null structured error_code")
+        self.assertIn("Stopwatch authSw = Stopwatch.StartNew();", self.src)
+        self.assertIn('aex.ErrorCode == "request_too_large"', self.src)
+
+    def test_community_and_agent_ergonomics_files_exist(self):
+        for rel in ("llms.txt", "CONTRIBUTING.md", ".github/SECURITY.md", ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/dependabot.yml"):
+            self.assertTrue((REPO_ROOT / rel).is_file(), f"Missing {rel}")
+
+    def test_execution_state_pulse_never_sets_es_continuous(self):
+        self.assertNotIn("0x80000000", self.code, "Must not hold ES_CONTINUOUS persistently")
+        self.assertNotIn("ES_CONTINUOUS", self.code, "Must not hold ES_CONTINUOUS persistently")
+
+    def test_v21_dib_surface_disposed_and_caret_visibility_guarded(self):
+        self.assertIn("_capSurface.Dispose();", self.src)
+        self.assertIn("_winSurface.Dispose();", self.src)
+        self.assertIn("Win32.SetStretchBltMode", self.src)
+        self.assertIn("Win32.SetBrushOrgEx", self.src)
+        self.assertIn("Win32.IsWindow(gti.hwndCaret) && Win32.IsWindowVisible(gti.hwndCaret)", self.src)
+        self.assertIn("Win32.CheckTargetWindowAccess", self.src)
 
     def test_parse_combo_tokens_rejects_malformed_inputs(self):
         m = re.search(r'private static List<string> ParseComboTokens\(string combo\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
@@ -299,6 +365,68 @@ class TestCSharpV20Audit(unittest.TestCase):
     def test_wait_for_active_window_not_confused_with_shot_and_unauthed_error_closes(self):
         self.assertIn('GetStr(req, "action", "") != "wait_for" && GetBool(req, "active_window")', self.src)
         self.assertIn("if (!keepAlive || !sessionAuthed) closeAfter = true;", self.src)
+
+    def test_v250_req_dedup_cache_and_deduplicated_replay(self):
+        for tok in (
+            "class ReqDedupCache",
+            "TryBegin(string reqId",
+            "Complete(Entry entry",
+            "Abort(Entry entry",
+            "MarkDeduplicatedJson",
+            '\\"deduplicated\\":true',
+            'action != "shutdown"',
+            "_reqDedup.TryBegin",
+            "_reqDedup.Complete",
+            "_reqDedup.Abort",
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
+
+    def test_v250_v2_only_default_and_allow_v1_opt_in(self):
+        self.assertIn("private static bool _allowV1 = false;", self.src)
+        self.assertIn('args[i] == "--allow-v1"', self.src)
+        self.assertIn('args[i] == "--require-v2"', self.src)
+        self.assertIn("else if (!sessionAuthed && !_allowV1)", self.src)
+        self.assertIn('Fail(resp, "unauthorized",', self.src)
+
+    def test_v250_expect_process_ambiguous_close_and_clipboard_private(self):
+        for tok in (
+            "PerformPointHitCheck",
+            "CheckExpectProcessOnHwnd",
+            '"expect_process"',
+            '"wrong_target"',
+            '"ambiguous_match"',
+            '"candidates"',
+            "IsClipboardMarkedPrivate",
+            "ExcludeClipboardContentFromMonitorProcessing",
+            '"clipboard_private"',
+            "SetClipboardTextNoHistory",
+            "CanIncludeInClipboardHistory",
+            "CanUploadToCloudClipboard",
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
+
+    def test_v250_winevent_hook_enum_display_monitors_and_dense_frame_hash(self):
+        for tok in (
+            "SetWinEventHook",
+            "UnhookWinEvent",
+            "EVENT_SYSTEM_FOREGROUND",
+            "EVENT_OBJECT_NAMECHANGE",
+            "WINEVENT_OUTOFCONTEXT",
+            "AcquireWindowEventWaiter",
+            "ReleaseWindowEventWaiter",
+            "EnumDisplayMonitors",
+            "MonitorEnumProc",
+            "Win32.GdiFlush()",
+            "ComputeFrameHash(DibSurface surf)",
+            "CUIAutomation8",
+            "IsHungAppWindow",
+            '"target_elevated"',
+            "PrintWindow",
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
 
 
 if __name__ == "__main__":
