@@ -1,4 +1,5 @@
-"""Static audit of windows/win-ssh-gui.cs for v3.0.0 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v3.1.0 features, packaging & C# 5 compatibility."""
+import json
 import py_compile
 import re
 import unittest
@@ -29,18 +30,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "3.0.0"', pyproject)
-        self.assertIn('__version__ = "3.0.0"', pkg_init)
-        self.assertIn('VERSION = "3.0.0"', cli_src)
-        self.assertIn('VERSION = "3.0.0"', mcp_src)
-        self.assertIn('private const string VERSION = "3.0.0";', self.src)
+        self.assertIn('version = "3.1.0"', pyproject)
+        self.assertIn('__version__ = "3.1.0"', pkg_init)
+        self.assertIn('VERSION = "3.1.0"', cli_src)
+        self.assertIn('VERSION = "3.1.0"', mcp_src)
+        self.assertIn('private const string VERSION = "3.1.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "3.0.0";',
+            'private const string VERSION = "3.1.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -506,6 +507,46 @@ class TestCSharpV20Audit(unittest.TestCase):
         scorecard = (REPO_ROOT / ".github" / "workflows" / "scorecard.yml").read_text(encoding="utf-8")
         self.assertIn("ossf/scorecard-action", scorecard)
         self.assertIn("security-events: write", scorecard)
+
+    def test_v310_mcp_registry_server_json_readme_marker_and_publish_workflow(self):
+        srv_path = REPO_ROOT / "server.json"
+        self.assertTrue(srv_path.is_file(), "Root server.json must exist")
+        srv = json.loads(srv_path.read_text(encoding="utf-8"))
+        self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
+        self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
+        self.assertEqual(srv["title"], "win-ssh-gui")
+        self.assertEqual(srv["version"], "3.1.0")
+        self.assertTrue(1 <= len(srv["description"]) <= 100)
+        self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
+        self.assertIsInstance(srv.get("packages"), list)
+        self.assertEqual(len(srv["packages"]), 1)
+        pkg = srv["packages"][0]
+        self.assertEqual(pkg["registryType"], "pypi")
+        self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
+        self.assertEqual(pkg["identifier"], "win-ssh-gui")
+        self.assertEqual(pkg["version"], "3.1.0")
+        self.assertEqual(pkg["runtimeHint"], "uvx")
+        self.assertEqual(pkg["transport"], {"type": "stdio"})
+
+        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("<!-- mcp-name: io.github.Apartman36/win-ssh-gui -->", readme)
+        self.assertIn(
+            "[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)",
+            readme,
+        )
+
+        pub = (REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml").read_text(encoding="utf-8")
+        for tok in (
+            "publish-mcp-registry:",
+            "needs: publish",
+            "id-token: write",
+            "mcp-publisher validate server.json",
+            "mcp-publisher login github-oidc",
+            "mcp-publisher publish",
+        ):
+            self.assertIn(tok, pub, f"Missing {tok!r} in publish-pypi.yml")
+
+        py_compile.compile(str(REPO_ROOT / "win_ssh_gui" / "recipes.py"), doraise=True)
 
 
 if __name__ == "__main__":

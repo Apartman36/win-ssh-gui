@@ -1,9 +1,11 @@
 # win-ssh-gui
+<!-- mcp-name: io.github.Apartman36/win-ssh-gui -->
 
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/win-ssh-gui?color=blue)](https://pypi.org/project/win-ssh-gui/)
 [![PyPI Downloads](https://img.shields.io/pypi/dm/win-ssh-gui)](https://pypi.org/project/win-ssh-gui/)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Apartman36/win-ssh-gui/badge)](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE) [![Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui/badges/score.svg)](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-apartman36-win-ssh-gui-fde194cb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
@@ -15,7 +17,7 @@
 
 | Project | Footprint | Idle RAM | MCP Context | Transport | Telemetry | Verified E2E |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`win-ssh-gui v3.0.0`** | **85.0 KB** C# `.exe` (0 deps) | **~7 MB** | **~3.8K tok** (`~2.0K` core) | Local TCP (`0.57 ms`) + SSH | **None (0 outbound)** | **63/63** state-oracle + 128 unit |
+| **`win-ssh-gui v3.1.0`** | **85.0 KB** C# `.exe` (0 deps) | **~7 MB** | **~3.8K tok** (`~2.0K` core) | Local TCP (`0.57 ms`) + SSH | **None (0 outbound)** | **63/63** state-oracle + 136 unit |
 | `Windows-MCP` | 33K LOC Python + 91 packages | ~200-400 MB | Heavy | Local stdio/HTTP | PostHog on by default | Unit tests |
 | `DeskDive` | 14.9 MB Rust binary | Low | Medium | Local daemon | None | Local benchmarks |
 
@@ -34,7 +36,8 @@ Most Windows "Computer Use" MCP servers pull in heavy Python/Node stacks (15+ pa
 - **Zero dependencies on Windows & Python (`v3.0.0`):** compiles a single auditable C# 5 file (`windows/win-ssh-gui.cs`) into an **85.0 KB (`87,040` bytes)** windowless `.exe` using Windows' built-in `.NET Framework 4.x csc.exe /warn:4 /warnaserror /optimize` (0 warnings, **zero WPF assemblies**, pure native COM `CUIAutomation8`, x64/x86/ARM64). No Node, no .NET SDK, no NuGet, no pip dependencies, no unsigned downloaded binaries, **zero telemetry**.
 - **2.6x-5x lighter MCP context + `--profile core` (`v3.0.0`):** full 14-tool schema + `InitializeResult.instructions` compressed from `39,357` to **`15,249` chars (~3.8K tokens)** with 100% Glama Quality A parameter descriptions, bounds, enums, and `outputSchema` on the 4 non-image tools (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`). Pass **`--profile core`** for the 7 essential tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) in just **`7,898` chars (~2.0K tokens)**.
 - **Physical User Kill-Switch (`v3.0.0`):** tracks expected cursor position across `batch` and `drag` steps; if a human physically moves the mouse **`> 40 px`** mid-operation, the listener immediately aborts fail-closed (releasing mouse buttons in `finally`) with `error_code: "user_interrupted"` (`retryable: false`).
-- **1-Command Start (`--auto-init`) + official `SKILL.md` (`v3.0.0`):** `--local --auto-init` automatically runs `init --local --no-task` once (race-safe locked, silent stdio) on the first unresponsive call, so agents connect with a single MCP entry. Includes an official root [`SKILL.md`](SKILL.md) for Claude Code, Cursor, Codex, OpenClaw, and Antigravity.
+- **1-Command Start (`--auto-init`), Official MCP Registry & `SKILL.md` (`v3.1.0`):** `--local --auto-init` automatically runs `init --local --no-task` once (race-safe locked, silent stdio) on the first unresponsive call, so agents connect with a single MCP entry. Ships [`server.json`](server.json) (`io.github.Apartman36/win-ssh-gui`) for the Official MCP Registry and an official root [`SKILL.md`](SKILL.md) for Claude Code, Cursor, Codex, OpenClaw, and Antigravity.
+- **Opt-In Parameterized Recipes (`--recipes`, `v3.1.0`):** disabled by default (0 extra tokens in `--profile full` / `--profile core`, 0 C# binary bloat). Pass `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`) to enable a single compact `win_gui_recipe` tool (`list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict regex names + `is_relative_to` containment + symlink/junction refusal, automatic `expect_process` forwarding, and `--read-only`/`--disable-tools` step enforcement via `win_gui_batch`).
 - **Two persistent keep-alive transports:**
   - **Local / Windows VM (`--local` / `WIN_SSH_GUI_LOCAL=1`):** persistent `TCP_NODELAY` loopback connection to `127.0.0.1:18799` with mandatory **v2 mutual HMAC-SHA256 authentication**: **0.57 ms median `ping`** (0.49 ms min), **1.11 ms `status`**, **10.6 ms active-window screenshots**, `CREATE_NO_WINDOW`, UTF-8 stdio.
   - **Remote over SSH (default):** persistent keep-alive `ssh -W 127.0.0.1:18799` tunnel (**61.7 ms median `ping`**, **167 ms active-window shots**) with OpenSSH `ControlMaster` multiplexing and 32 MB response cap, bypassing Session 0 Isolation over reverse-SSH behind NAT.
@@ -102,7 +105,7 @@ codex mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --au
   }
 }
 ```
-*(Add `"--profile", "core"` for the ultra-lean 7-tool ~2.0K token profile. Optional policy flags: `--read-only`, `--disable-tools win_gui_clipboard`, `--require-active-console`.)*
+*(Add `"--profile", "core"` for the ultra-lean 7-tool ~2.0K token profile, or `"--recipes"` for the opt-in parameterized `win_gui_recipe` tool. Optional policy flags: `--read-only`, `--disable-tools win_gui_clipboard`, `--require-active-console`.)*
 
 ### 2. Optional manual build, AtLogOn task & diagnostics
 ```powershell
@@ -254,4 +257,4 @@ Yes. `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.ex
 - **Deep-dive article (DEV.to):** [Why OpenSSH Session 0 Breaks Windows Computer Use](https://dev.to/apartman36/why-openssh-session-0-breaks-windows-computer-use-and-how-i-solved-it-in-a-27-kb-c-exe-1ne1)
 - **Architecture & benchmark writeup (DEV.to):** [Inside win-ssh-gui v2.5: Native C# Windows Computer Use, Raw CUIAutomation8, and Live E2E Tests](https://dev.to/apartman36/inside-win-ssh-gui-v25-97-kb-native-c-windows-computer-use-raw-cuiautomation8-and-55-live-e2e-26be)
 - **Live E2E State-Oracle Benchmark:** [`scripts/bench_e2e.py`](scripts/bench_e2e.py) & [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) (`63/63` local pass, `GDI/USER/Handles/Threads +0` leaks)
-- **MCP Registries:** [Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) · [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
+- **MCP Registries:** [Official MCP Registry (`io.github.Apartman36/win-ssh-gui`)](https://registry.modelcontextprotocol.io) · [Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) · [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)

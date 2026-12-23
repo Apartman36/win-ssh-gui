@@ -1,4 +1,4 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.0.0)
+# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.1.0)
 
 ## 1. Transport Architecture
 
@@ -106,7 +106,8 @@ Exposes **14 tools** (`--profile full`, default, **`15,249` chars / ~3.8K tokens
 - **1-command `--auto-init` (`--local` mode):** automatically invokes `init --local --no-task` (quiet, race-safe locked, once per endpoint) if the local listener is not yet initialized or unreachable on the first tool call, then retries the call seamlessly. Never triggers on `untrusted_listener`, `locked`, `unauthorized`, `read_timeout`, or `user_interrupted`.
 - **Profiles & Policy controls:**
   - `--profile core` / `WIN_SSH_GUI_PROFILE=core`: exposes the 7 main tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) while keeping all actions usable as steps inside `win_gui_batch`.
-  - `--read-only` / `WIN_SSH_GUI_READ_ONLY=1`: exposes ONLY the **5 read-only tools** (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`; 2 tools when combined with `--profile core`).
+  - `--recipes` / `WIN_SSH_GUI_RECIPES=1` (+ optional `--recipes-dir` / `WIN_SSH_GUI_RECIPES_DIR`): opt-in (default off, 0 default token overhead) safe JSON recipe layer (`win_ssh_gui/recipes.py`) exposing 1 compact tool **`win_gui_recipe`** (`mode`: `list|get|save|delete|run`, `name`, `process`, `description`, `steps`, `params`, `want_shot`, `dry_run`). Enforces regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` confinement, symlink/junction refusal (`symlink_refused` / `path_outside_recipes_dir`), atomic writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, recipe `process` -> `expect_process` propagation, `dry_run` preview, and per-step `--disable-tools`/`--read-only` checks before executing through `win_gui_batch`.
+  - `--read-only` / `WIN_SSH_GUI_READ_ONLY=1`: exposes ONLY the **5 read-only tools** (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`; 2 tools when combined with `--profile core`; when combined with `--recipes`, allows `list`/`get` and read-only recipe steps while blocking `save`, `delete`, and mutating steps with `tool_disabled`).
   - `--disable-tools <csv>` / `WIN_SSH_GUI_DISABLE_TOOLS`: hides and blocks named tools (`tool_disabled`), enforced per step inside `win_gui_batch` and blocking `win_gui_type(uia_index>0)` when `win_gui_click` is disabled.
   - `--require-active-console` / `WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE=1`: enforces `require_active_console: true` on all 9 mutating tools (including `win_gui_clipboard`).
 
@@ -124,6 +125,7 @@ Every error response includes structured `error_code`, concise `error`, and (enr
 - `wrong_target` / `ambiguous_match` / `clipboard_private`: `expect_process`/`expect_pid`/`expect_hwnd` mismatch before input (`click`/`click_uia`/`drag`/`scroll`/`type`/`key`/`batch`), >1 window matched `focus(state="close")`, or clipboard marked private by a password manager.
 - `point_off_screen` / `stale_layout` / `inactive_session` / `stale_element` / `element_not_found` / `window_not_found` / `window_minimized`: fail-closed coordinate, session, layout, annotation, or window guards.
 - `invalid_monitor` / `invalid_region` / `invalid_window_rect` / `invalid_argument` / `nested_batch` / `request_too_large`: explicit validation error (no silent fallback).
+- `invalid_recipe_name` / `path_outside_recipes_dir` / `symlink_refused` / `recipe_not_found` / `recipe_too_large` / `recipe_invalid` / `missing_recipe_param`: fail-closed `--recipes` validation and containment errors.
 - `wait_timeout` / `capture_failed` / `read_timeout` / `truncated_request` / `server_busy` / `internal_error`.
 
 ---

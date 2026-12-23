@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui v3.0.0.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v3.1.0.
 
 Compatible with Antigravity CLI, Claude Code, Codex, Cursor, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without external MCP SDK packages.
 Supports zero-SSH local Windows mode (--local / --auto-init), remote persistent SSH
-tunneling, --profile core (7 main tools) / full (14 tools), v2 mutual HMAC auth,
-req_id deduplication, fused post-action shots, Set-of-Marks, PrintWindow capture,
-native CUIAutomation8, user_interrupted kill-switch, and policy guardrails.
+tunneling, --profile core (7 main tools) / full (14 tools), opt-in --recipes
+(win_gui_recipe), v2 mutual HMAC auth, req_id deduplication, fused post-action shots,
+Set-of-Marks, PrintWindow capture, native CUIAutomation8, user_interrupted kill-switch,
+and policy guardrails.
 """
 import argparse
 import importlib.machinery
@@ -17,7 +18,7 @@ import sys
 import threading
 from pathlib import Path
 
-VERSION = "3.0.0"
+VERSION = "3.1.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 
@@ -61,6 +62,13 @@ ERROR_HINTS = {
     "nested_batch": ("Nested batch steps are forbidden; flatten actions into one top-level steps array.", False),
     "request_too_large": ("Request JSON exceeded server byte limit; split batch or shorten text.", False),
     "truncated_request": ("Incomplete NDJSON request received; retry cleanly.", True),
+    "invalid_recipe_name": ("Recipe name must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$.", False),
+    "path_outside_recipes_dir": ("Recipe path escaped recipes_dir; operation refused.", False),
+    "symlink_refused": ("Refused symlink or junction in recipes_dir or recipe file.", False),
+    "recipe_not_found": ("Recipe not found; call win_gui_recipe(mode='list') to inspect saved recipes.", False),
+    "recipe_too_large": ("Recipe JSON exceeds the 32 KB limit; reduce steps or payload size.", False),
+    "recipe_invalid": ("Stored recipe JSON is malformed or violates schema bounds.", False),
+    "missing_recipe_param": ("Provide all required {param} values in params before running the recipe.", False),
     "internal_error": ("Unexpected server error; inspect error details and call win_gui_ping to check listener health.", False),
 }
 
@@ -513,9 +521,43 @@ TOOLS = [
     },
 ]
 
+RECIPE_TOOL = {
+    "name": "win_gui_recipe",
+    "title": "Manage/Run GUI Recipes",
+    "description": "List, inspect, save, delete, or run parameterized win_gui_batch JSON recipes (opt-in --recipes).",
+    "annotations": ANNOT_MUTATING,
+    "inputSchema": {
+        "type": "object",
+        "properties": _with_guard_and_shot_props({
+            "mode": {"type": "string", "enum": ["list", "get", "save", "delete", "run"], "description": "Recipe operation mode."},
+            "name": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", "description": "Recipe ID (1..64 safe chars)."},
+            "process": {"type": "string", "description": "Target process guard (save/list)."},
+            "description": {"type": "string", "maxLength": 200, "description": "Short recipe summary (save)."},
+            "steps": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "description": "1..50 batch steps (save).",
+                "items": {
+                    "type": "object",
+                    "required": ["action"],
+                    "additionalProperties": True,
+                    "properties": {
+                        "action": {"type": "string", "enum": BATCH_ACTION_ENUM, "description": "Step action name."},
+                    },
+                },
+            },
+            "params": {"type": "object", "additionalProperties": True, "description": "Param defaults (save) or values (run)."},
+            "dry_run": {"type": "boolean", "description": "Return compiled batch without running."},
+        }),
+        "required": ["mode"],
+    },
+}
+
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
 
 _CLI_MOD = None
+_RECIPES_MOD = None
 _CFG_CACHE = {"key": None, "cfg": None}
 _AUTO_INIT_LOCK = threading.Lock()
 _AUTO_INIT_RESULTS = {}
@@ -524,6 +566,8 @@ _RUNTIME_OPTS = {
     "allow_v1_fallback": None,
     "auto_init": None,
     "profile": None,
+    "recipes": None,
+    "recipes_dir": "",
     "config": "",
     "gui_port": None,
     "local_dir": "",
@@ -593,6 +637,8 @@ def configure_runtime(
     read_only=None,
     disable_tools=None,
     require_active_console=None,
+    recipes=None,
+    recipes_dir: str = "",
 ) -> None:
     _RUNTIME_OPTS["local"] = local
     _RUNTIME_OPTS["allow_v1_fallback"] = bool(allow_v1_fallback) if allow_v1_fallback is not None else None
@@ -604,6 +650,8 @@ def configure_runtime(
         _RUNTIME_OPTS["profile"] = prof
     else:
         _RUNTIME_OPTS["profile"] = None
+    _RUNTIME_OPTS["recipes"] = bool(recipes) if recipes is not None else None
+    _RUNTIME_OPTS["recipes_dir"] = str(recipes_dir or "")
     _RUNTIME_OPTS["config"] = config or ""
     _RUNTIME_OPTS["gui_port"] = gui_port
     _RUNTIME_OPTS["local_dir"] = local_dir or ""
@@ -629,24 +677,74 @@ def _get_profile() -> str:
     return "core" if str(raw).strip().lower() == "core" else "full"
 
 
-def _is_tool_enabled(name: str) -> bool:
+def _is_recipes_enabled() -> bool:
+    opt = _RUNTIME_OPTS.get("recipes")
+    return bool(opt) if opt is not None else _parse_bool_env("WIN_SSH_GUI_RECIPES")
+
+
+def _get_recipes_dir() -> str:
+    d = _RUNTIME_OPTS.get("recipes_dir")
+    if d:
+        return str(d)
+    return os.environ.get("WIN_SSH_GUI_RECIPES_DIR", "").strip()
+
+
+def _is_read_only() -> bool:
     ro_opt = _RUNTIME_OPTS.get("read_only")
-    read_only = bool(ro_opt) if ro_opt is not None else _parse_bool_env("WIN_SSH_GUI_READ_ONLY")
-    if read_only and name not in READ_ONLY_TOOLS:
-        return False
+    return bool(ro_opt) if ro_opt is not None else _parse_bool_env("WIN_SSH_GUI_READ_ONLY")
+
+
+def _get_disabled_tools() -> set:
     dis_opt = _RUNTIME_OPTS.get("disable_tools")
-    disabled = set(dis_opt) if dis_opt is not None else _parse_disabled_tools(os.environ.get("WIN_SSH_GUI_DISABLE_TOOLS", ""))
+    return set(dis_opt) if dis_opt is not None else _parse_disabled_tools(os.environ.get("WIN_SSH_GUI_DISABLE_TOOLS", ""))
+
+
+def _known_tool_names() -> frozenset:
+    return KNOWN_TOOL_NAMES | {"win_gui_recipe"} if _is_recipes_enabled() else KNOWN_TOOL_NAMES
+
+
+def _is_tool_enabled(name: str) -> bool:
+    disabled = _get_disabled_tools()
     if name in disabled:
+        return False
+    if name == "win_gui_recipe":
+        return _is_recipes_enabled()
+    if _is_read_only() and name not in READ_ONLY_TOOLS:
         return False
     return True
 
 
 def get_active_tools() -> list:
     prof = _get_profile()
-    return [
+    tools = [
         t for t in TOOLS
         if _is_tool_enabled(t["name"]) and (prof != "core" or t["name"] in CORE_PROFILE_TOOLS)
     ]
+    if _is_tool_enabled("win_gui_recipe"):
+        tools.append(RECIPE_TOOL)
+    return tools
+
+
+def _get_recipes_module():
+    global _RECIPES_MOD
+    if _RECIPES_MOD is None:
+        try:
+            from win_ssh_gui import recipes as mod
+            _RECIPES_MOD = mod
+            return _RECIPES_MOD
+        except ImportError:
+            pass
+        here = Path(__file__).resolve().parent
+        for cand in (here.parent / "win_ssh_gui" / "recipes.py", here.parent / "recipes.py"):
+            if cand.is_file():
+                spec = importlib.util.spec_from_file_location("win_ssh_gui_recipes_inproc", str(cand))
+                if spec is not None and spec.loader is not None:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    _RECIPES_MOD = mod
+                    return _RECIPES_MOD
+        raise RuntimeError("Could not locate win_ssh_gui/recipes.py")
+    return _RECIPES_MOD
 
 
 def _get_cli_module():
@@ -976,13 +1074,121 @@ def response_to_content(resp: dict) -> tuple:
     return ok, blocks
 
 
+def _validate_batch_steps_policy(steps, *, max_steps: int = 100):
+    if not isinstance(steps, list):
+        raise ValueError("steps must be a list")
+    if len(steps) < 1 or len(steps) > max_steps:
+        raise ValueError(f"steps must contain between 1 and {max_steps} items")
+    for idx, st in enumerate(steps):
+        if not isinstance(st, dict):
+            raise ValueError(f"batch step {idx} must be an object")
+        act = st.get("action")
+        if not isinstance(act, str) or not act.strip():
+            raise ValueError(f"batch step {idx} requires a string action")
+        act_norm = act.strip().lower()
+        if act_norm == "shutdown":
+            return _error_block("tool_disabled", "Action 'shutdown' is not allowed inside win_gui_batch")
+        if act_norm in ("batch", "recipe", "win_gui_recipe"):
+            return _error_block("nested_batch", f"Nested '{act_norm}' actions are not allowed inside win_gui_batch")
+        if act_norm == "sleep":
+            continue
+        mapped_tool = BATCH_ACTION_TO_TOOL.get(act_norm)
+        if mapped_tool is None:
+            raise ValueError(f"Unknown batch step action at index {idx}: {act!r}")
+        if not _is_tool_enabled(mapped_tool):
+            return _error_block(
+                "tool_disabled",
+                f"Batch step action '{act_norm}' blocked because tool '{mapped_tool}' is disabled by server policy",
+            )
+        step_uia_idx = st.get("uia_index")
+        if act_norm == "type" and not isinstance(step_uia_idx, bool) and isinstance(step_uia_idx, int) and step_uia_idx > 0 and not _is_tool_enabled("win_gui_click"):
+            return _error_block(
+                "tool_disabled",
+                "Batch step 'type' with uia_index blocked because win_gui_click is disabled by server policy",
+            )
+    return None
+
+
+def _dispatch_recipe_tool(a: dict) -> tuple:
+    mode = _as_str(a, "mode", required=True).strip().lower()
+    if mode not in ("list", "get", "save", "delete", "run"):
+        raise ValueError(f"Invalid recipe mode: {mode!r}")
+    recipes = _get_recipes_module()
+    rdir = _get_recipes_dir()
+    try:
+        if mode == "list":
+            proc_filter = _as_str(a, "process", default="")
+            return response_to_content(recipes.list_recipes(rdir, process_filter=proc_filter))
+        if mode == "get":
+            return response_to_content(recipes.get_recipe(rdir, a.get("name")))
+        if mode == "save":
+            if _is_read_only():
+                return _error_block("tool_disabled", "Recipe mode 'save' is disabled in --read-only mode")
+            return response_to_content(
+                recipes.save_recipe(
+                    rdir,
+                    a.get("name"),
+                    a.get("steps"),
+                    process=_as_str(a, "process", default=""),
+                    description=_as_str(a, "description", default=""),
+                    params=a.get("params"),
+                )
+            )
+        if mode == "delete":
+            if _is_read_only():
+                return _error_block("tool_disabled", "Recipe mode 'delete' is disabled in --read-only mode")
+            return response_to_content(recipes.delete_recipe(rdir, a.get("name")))
+
+        # mode == "run"
+        dry_run = _as_bool(a, "dry_run", default=False)
+        want_shot = _as_bool(a, "want_shot", default=False)
+        rec = recipes.get_recipe(rdir, a.get("name"))["recipe"]
+        compiled_steps = recipes.compile_recipe_steps(rec, a.get("params"))
+        policy_err = _validate_batch_steps_policy(compiled_steps, max_steps=recipes.MAX_RECIPE_STEPS)
+        if policy_err is not None:
+            return policy_err
+        if not dry_run and "win_gui_batch" in _get_disabled_tools():
+            return _error_block("tool_disabled", "Recipe execution blocked because win_gui_batch is disabled by server policy")
+
+        batch_args = dict(a)
+        batch_args["steps"] = compiled_steps
+        batch_args["want_shot"] = want_shot
+        eff_proc = _as_str(a, "expect_process", default="").strip() or _as_str(a, "process", default="").strip() or rec.get("process", "")
+        if eff_proc:
+            batch_args["expect_process"] = eff_proc
+
+        payload = {"action": "batch", "steps": compiled_steps}
+        _apply_target_guard_args(payload, batch_args)
+        _apply_post_shot_args(payload, batch_args)
+        _apply_guard_args(payload, batch_args)
+        if dry_run:
+            return response_to_content({
+                "ok": True,
+                "action": "recipe",
+                "mode": "run",
+                "name": rec["name"],
+                "dry_run": True,
+                "batch": payload,
+            })
+
+        cli = _get_cli_module()
+        cfg = _get_cached_config(cli)
+        timeout = cli.estimate_batch_timeout(compiled_steps)
+        resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
+        return response_to_content(resp)
+    except recipes.RecipeError as exc:
+        return _error_block(exc.error_code, exc.message)
+
+
 def dispatch_tool(name: str, a: dict) -> tuple:
     try:
-        known = {t["name"] for t in TOOLS}
-        if name not in known:
+        all_known = KNOWN_TOOL_NAMES | {"win_gui_recipe"}
+        if name not in all_known:
             return _error_block("invalid_argument", f"Unknown tool: {name}")
         if not _is_tool_enabled(name):
             return _error_block("tool_disabled", f"Tool disabled by server policy: {name}")
+        if name == "win_gui_recipe":
+            return _dispatch_recipe_tool(a)
 
         cli = _get_cli_module()
         cfg = _get_cached_config(cli)
@@ -1236,37 +1442,9 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             _apply_guard_args(payload, a)
         elif name == "win_gui_batch":
             steps = a["steps"]
-            if not isinstance(steps, list):
-                raise ValueError("steps must be a list")
-            if len(steps) < 1 or len(steps) > 100:
-                raise ValueError("steps must contain between 1 and 100 items")
-            for idx, st in enumerate(steps):
-                if not isinstance(st, dict):
-                    raise ValueError(f"batch step {idx} must be an object")
-                act = st.get("action")
-                if not isinstance(act, str) or not act.strip():
-                    raise ValueError(f"batch step {idx} requires a string action")
-                act_norm = act.strip().lower()
-                if act_norm == "shutdown":
-                    return _error_block("tool_disabled", "Action 'shutdown' is not allowed inside win_gui_batch")
-                if act_norm == "batch":
-                    return _error_block("nested_batch", "Nested batch actions are not allowed inside win_gui_batch")
-                if act_norm == "sleep":
-                    continue
-                mapped_tool = BATCH_ACTION_TO_TOOL.get(act_norm)
-                if mapped_tool is None:
-                    raise ValueError(f"Unknown batch step action at index {idx}: {act!r}")
-                if not _is_tool_enabled(mapped_tool):
-                    return _error_block(
-                        "tool_disabled",
-                        f"Batch step action '{act_norm}' blocked because tool '{mapped_tool}' is disabled by server policy",
-                    )
-                step_uia_idx = st.get("uia_index")
-                if act_norm == "type" and not isinstance(step_uia_idx, bool) and isinstance(step_uia_idx, int) and step_uia_idx > 0 and not _is_tool_enabled("win_gui_click"):
-                    return _error_block(
-                        "tool_disabled",
-                        "Batch step 'type' with uia_index blocked because win_gui_click is disabled by server policy",
-                    )
+            policy_err = _validate_batch_steps_policy(steps, max_steps=100)
+            if policy_err is not None:
+                return policy_err
             payload = {"action": "batch", "steps": steps}
             _apply_target_guard_args(payload, a)
             _apply_post_shot_args(payload, a)
@@ -1294,6 +1472,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH)")
     p.add_argument("--auto-init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
     p.add_argument("--profile", choices=("full", "core"), default=None, help="Tool profile: 'full' (14 tools, default) or 'core' (7 main tools)")
+    p.add_argument("--recipes", action="store_true", default=None, help="Opt-in safe JSON recipe tool (win_gui_recipe; default off)")
+    p.add_argument("--recipes-dir", default="", help="Directory for --recipes JSON files")
     p.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (unsafe; default off)")
     p.add_argument("--config", default="", help="Path to win-ssh-gui JSON config")
     p.add_argument("--gui-port", type=int, default=None, help="Loopback listener port (default 18799)")
@@ -1313,6 +1493,8 @@ def main(argv=None) -> None:
         allow_v1_fallback=args.allow_v1_fallback,
         auto_init=args.auto_init,
         profile=args.profile,
+        recipes=args.recipes,
+        recipes_dir=args.recipes_dir,
         config=args.config,
         gui_port=args.gui_port,
         local_dir=args.local_dir,
@@ -1368,7 +1550,7 @@ def main(argv=None) -> None:
                     reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: expected object"}})
                     continue
                 tool_name = params.get("name")
-                if not isinstance(tool_name, str) or tool_name not in KNOWN_TOOL_NAMES:
+                if not isinstance(tool_name, str) or tool_name not in _known_tool_names():
                     reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"Unknown tool: {tool_name}"}})
                     continue
                 tool_args = params.get("arguments")

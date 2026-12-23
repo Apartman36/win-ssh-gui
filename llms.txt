@@ -1,6 +1,6 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.0.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single 85.0 KB (`87,040` bytes) C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
+> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.1.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single 85.0 KB (`87,040` bytes) C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
 
 ## Quickstart
 
@@ -26,6 +26,7 @@
   - Read-only (5): `win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`
   - Mutating (9): `win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`
 - `--profile core` (7 tools, `7,898` chars / ~2.0K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps).
+- `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`): opt-in safe parameterized JSON recipe tool (`win_gui_recipe`: `list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for 0 token overhead.
 - Non-image tools (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) expose `outputSchema` + `structuredContent`; image/`want_shot` tools emit MCP image + JSON text blocks without `structuredContent`.
 - Policy flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.
 
@@ -57,5 +58,7 @@
 
 - `windows/win-ssh-gui.cs`: Single-file C# 5 listener (85.0 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
 - `cli/win-ssh-gui`: Zero-dependency Python 3 CLI and persistent keep-alive client
-- `mcp/win_ssh_gui_mcp.py`: Zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, `--auto-init`, MCP `2025-11-25`)
+- `mcp/win_ssh_gui_mcp.py`: Zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, opt-in `--recipes`, `--auto-init`, MCP `2025-11-25`)
+- `win_ssh_gui/recipes.py`: Opt-in safe JSON recipe storage & compiler (`--recipes`, zero external deps)
+- `server.json`: Official MCP Registry manifest (`io.github.Apartman36/win-ssh-gui`)
 - `scripts/bench_e2e.py`: Deterministic WinForms state-oracle + multi-app E2E benchmark suite (63 live checks)
