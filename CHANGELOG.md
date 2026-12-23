@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Docker Build Hygiene, CI Token Hardening & Doc Sync (`.dockerignore`, `Dockerfile`, `.github/workflows/publish-pypi.yml`, `docs/SPEC.md`, `docs/SECURITY.md`):**
+  - Added `.dockerignore` excluding `.git`, `.github/*` (keeping `!.github/requirements-docker.txt`), `assets/`, `benchmarks/`, `docs/`, `scripts/`, `tests/`, and build artifacts from the Docker build context and image.
+  - Removed `chown -R appuser:appuser /app` from `Dockerfile` so the editable `/app` source tree stays root-owned read-only at runtime under `USER appuser`.
+  - Added `persist-credentials: false` to `actions/checkout` steps in `.github/workflows/publish-pypi.yml`.
+  - Aligned `docs/SPEC.md` and `docs/SECURITY.md` with `windows/win-ssh-gui.cs` (`ReqDedupCache` `64 entries`, Euclidean physical kill-switch distance).
 - **Head-to-Head Windows 11 Benchmarks & Docs (`README.md`, `docs/BENCHMARKS.md`):**
   - Replaced the preliminary comparison table in `README.md` with reproducible same-hardware Windows 11 (`2560x1440`, `ru-RU` layout, WinForms TCP oracle) head-to-head measurements (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`) and added the full methodology, RSS/Private memory breakdown, telemetry audit, and honest trade-offs section to `docs/BENCHMARKS.md`.
   - Temporarily removed the `PyPI Downloads` badge from `README.md` while pypistats indexes the newly published package.

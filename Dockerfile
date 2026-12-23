@@ -5,8 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-client 
 COPY . /app
 RUN pip install --no-cache-dir --require-hashes -r .github/requirements-docker.txt \
     && pip install --no-cache-dir --no-deps --no-build-isolation -e . \
-    && useradd --create-home --shell /bin/sh appuser \
-    && chown -R appuser:appuser /app
+    && useradd --create-home --shell /bin/sh appuser
 
 USER appuser
 ENTRYPOINT ["win-ssh-gui-mcp"]
