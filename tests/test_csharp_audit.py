@@ -552,6 +552,37 @@ class TestCSharpV20Audit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             py_compile.compile(str(REPO_ROOT / "win_ssh_gui" / "recipes.py"), cfile=os.path.join(td, "recipes.pyc"), doraise=True)
 
+    def test_docker_hygiene_ci_checkout_and_doc_sync(self):
+        pub = (REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml").read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            pub.count("persist-credentials: false"),
+            pub.count("uses: actions/checkout@"),
+            "Every actions/checkout in publish-pypi.yml should set persist-credentials: false",
+        )
+
+        dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
+        lines = [line.strip() for line in dockerignore.splitlines() if line.strip() and not line.strip().startswith("#")]
+        self.assertIn(".git", lines)
+        self.assertIn(".github/*", lines)
+        self.assertIn("!.github/requirements-docker.txt", lines)
+        self.assertIn("assets/", lines)
+        self.assertIn("tests/", lines)
+
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("USER appuser", dockerfile)
+        self.assertNotIn("chown -R appuser", dockerfile, "Dockerfile should keep editable /app read-only for appuser")
+
+        cs_src = (REPO_ROOT / "windows" / "win-ssh-gui.cs").read_text(encoding="utf-8")
+        m_entries = re.search(r"private const int MAX_ENTRIES\s*=\s*(\d+);", cs_src)
+        self.assertIsNotNone(m_entries, "Missing ReqDedupCache MAX_ENTRIES constant in win-ssh-gui.cs")
+        max_entries_str = f"{m_entries.group(1)} entries"
+        spec = (REPO_ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8")
+        sec = (REPO_ROOT / "docs" / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn(max_entries_str, spec, f"docs/SPEC.md ReqDedupCache count should match {max_entries_str!r}")
+        self.assertIn(max_entries_str, sec, f"docs/SECURITY.md ReqDedupCache count should match {max_entries_str!r}")
+        self.assertNotIn("Chebyshev", spec, "docs/SPEC.md should document Euclidean cursor kill-switch distance")
+        self.assertIn("Euclidean", spec)
+
 
 if __name__ == "__main__":
     unittest.main()

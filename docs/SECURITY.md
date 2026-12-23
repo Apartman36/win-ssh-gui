@@ -31,7 +31,7 @@
    - All 9 mutating actions (including `clipboard`) enforce `expected_layout_hash` (`stale_layout`) and `require_active_console` (`inactive_session`), non-weakening inside `batch`.
    - `click`/`drag`/`scroll` validate coordinates via `MonitorFromPoint(MONITOR_DEFAULTTONULL)` (`point_off_screen`), UIA skips password field values (`UIA_IsPasswordPropertyId`), and every `SendInput` verifies `sent == expected` (`input_blocked`).
 8. **Exactly-once safety & bounded anti-DoS limits:**
-   - Every client request carries a UUID4 `req_id` deduplicated by the listener's bounded `ReqDedupCache` (256 entries / 16 MB / 60 s TTL); `TimeoutError` never retries mutating actions (`read_timeout`).
+   - Every client request carries a UUID4 `req_id` deduplicated by the listener's bounded `ReqDedupCache` (64 entries / 16 MB / 60 s TTL); `TimeoutError` never retries mutating actions (`read_timeout`).
    - Incoming requests capped at `1 MB` (`request_too_large` closes stream), `5 s` pre-auth & per-line deadline (`read_timeout`), truncated EOF rejected (`truncated_request`), up to `32` concurrent clients (`server_busy`), unauthenticated errors immediately close connections, and `32 MB` client response cap on both local TCP and SSH pipes.
    - `_captureLock` reuses two bounded 32bpp DIB surfaces (`+0` GDI leaks), `_uiaGate` caps concurrent UIA walks at 2 with native `CUIAutomation8` 500 ms COM `TransactionTimeout` + outer `timeout_ms`, `batch` forbids nesting (`nested_batch`, 100-step cap) and `shutdown`, releases `_inputLock` around `wait_for` steps (clamped `<= 15 s` / `60 s` cumulative wait budget), and `MouseDrag` guarantees mouse-up via `try/finally`.
 9. **MCP blast-radius policy controls & strict typing:**

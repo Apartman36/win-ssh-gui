@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Docker Build Hygiene, CI Token Hardening & Doc Sync (`.dockerignore`, `Dockerfile`, `.github/workflows/publish-pypi.yml`, `docs/SPEC.md`, `docs/SECURITY.md`):**
+  - Added `.dockerignore` excluding `.git`, `.github/*` (keeping `!.github/requirements-docker.txt`), `assets/`, `benchmarks/`, `docs/`, `scripts/`, `tests/`, and build artifacts from the Docker build context and image.
+  - Removed `chown -R appuser:appuser /app` from `Dockerfile` so the editable `/app` source tree stays root-owned read-only at runtime under `USER appuser`.
+  - Added `persist-credentials: false` to `actions/checkout` steps in `.github/workflows/publish-pypi.yml`.
+  - Aligned `docs/SPEC.md` and `docs/SECURITY.md` with `windows/win-ssh-gui.cs` (`ReqDedupCache` `64 entries`, Euclidean physical kill-switch distance).
 - **MCP Policy Hardening (`mcp/win_ssh_gui_mcp.py`):**
   - Closed `--disable-tools` bypasses across secondary capabilities: `want_shot` now checks `win_gui_shot`, `annotate`/`shot_annotate`/`wait_for(uia_text)` check `win_gui_uia`, `type(paste=true)` checks `win_gui_clipboard`, and `batch` step checks fail closed against C# `Convert.ToBoolean`/`Convert.ToInt64` coercions (e.g. string/float/bool `uia_index` or `want_shot`).
   - Fixed `win_gui_wait_for(frame_change=true, want_shot=true)` overwriting `wait_for`'s `max_width` by writing `shot_max_width` for `wait_for` post-shots.
