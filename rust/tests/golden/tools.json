@@ -1,0 +1,936 @@
+[
+ {
+  "name": "win_gui_ping",
+  "title": "Ping Listener",
+  "description": "Fast listener health check returning version, PID, RAM, and lock state.",
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "ok"
+   ],
+   "properties": {
+    "ok": {
+     "type": "boolean",
+     "description": "Request success flag."
+    },
+    "version": {
+     "type": "string",
+     "description": "Listener semver string."
+    },
+    "pid": {
+     "type": "integer",
+     "description": "Listener process ID."
+    },
+    "ram_mb": {
+     "type": "number",
+     "description": "Working set MB."
+    },
+    "locked": {
+     "type": "boolean",
+     "description": "Desktop locked state."
+    },
+    "layout_hash": {
+     "type": "string",
+     "description": "Monitor layout hash."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_status",
+  "title": "Desktop Status",
+  "description": "Inspect lock state, layout_hash, monitors with DPI, caret focus, and visible windows.",
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "ok"
+   ],
+   "properties": {
+    "ok": {
+     "type": "boolean",
+     "description": "Request success flag."
+    },
+    "locked": {
+     "type": "boolean",
+     "description": "Desktop locked state."
+    },
+    "layout_hash": {
+     "type": "string",
+     "description": "Monitor layout hash."
+    },
+    "screen": {
+     "type": "object",
+     "description": "Foreground caret telemetry."
+    },
+    "monitors": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "Monitors with DPI."
+    },
+    "windows": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "Visible top-level windows."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_shot",
+  "title": "Capture Screenshot",
+  "description": "Capture screen, active window, region, or occluded window (PrintWindow); annotate=true adds SoM badges.",
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "png": {
+     "type": "boolean",
+     "description": "Use PNG format."
+    },
+    "monitor": {
+     "type": "integer",
+     "minimum": -1,
+     "description": "Monitor index (-1 primary)."
+    },
+    "virtual_screen": {
+     "type": "boolean",
+     "description": "Capture all monitors."
+    },
+    "active_window": {
+     "type": "boolean",
+     "description": "Capture active window."
+    },
+    "window": {
+     "type": "string",
+     "description": "PrintWindow title query."
+    },
+    "region": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     },
+     "minItems": 4,
+     "maxItems": 4,
+     "description": "Capture rect [x,y,w,h]."
+    },
+    "max_width": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Max width px."
+    },
+    "quality": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 100,
+     "description": "JPEG quality 1..100."
+    },
+    "annotate": {
+     "type": "boolean",
+     "description": "Overlay SoM badges."
+    },
+    "if_changed_from": {
+     "type": "string",
+     "description": "Skip unchanged frame_hash."
+    },
+    "process": {
+     "type": "string",
+     "description": "Exact process name."
+    },
+    "title_regex": {
+     "type": "string",
+     "description": "Window title regex."
+    },
+    "exclude_title": {
+     "type": "string",
+     "description": "Excluded title substring."
+    },
+    "hwnd": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Exact window HWND."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_uia",
+  "title": "Inspect UIA Tree",
+  "description": "List foreground UIA controls via CUIAutomation8 (with accelerator_key & access_key; passwords redacted).",
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "max": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 300,
+     "description": "Max elements 1..300."
+    },
+    "depth": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 16,
+     "description": "Max depth 1..16."
+    },
+    "timeout_ms": {
+     "type": "integer",
+     "minimum": 200,
+     "maximum": 10000,
+     "description": "Scan budget ms."
+    }
+   }
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "ok"
+   ],
+   "properties": {
+    "ok": {
+     "type": "boolean",
+     "description": "Request success flag."
+    },
+    "elements": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     },
+     "description": "Interactive UIA controls."
+    },
+    "truncated": {
+     "type": "boolean",
+     "description": "Hit element cap."
+    },
+    "timed_out": {
+     "type": "boolean",
+     "description": "Hit timeout budget."
+    },
+    "uia_backend": {
+     "type": "string",
+     "description": "Native backend ('com_uia8')."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_wait_for",
+  "title": "Wait for Condition",
+  "description": "Wait on Windows until all specified predicates match (window, UIA text, or frame change).",
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "window_title": {
+     "type": "string",
+     "description": "Visible window query."
+    },
+    "active_window": {
+     "type": "string",
+     "description": "Foreground window query."
+    },
+    "uia_text": {
+     "type": "string",
+     "description": "UIA name/id query."
+    },
+    "role": {
+     "type": "string",
+     "enum": [
+      "",
+      "Button",
+      "Edit",
+      "CheckBox",
+      "RadioButton",
+      "MenuItem",
+      "TabItem",
+      "Hyperlink",
+      "ListItem",
+      "ComboBox",
+      "TreeItem",
+      "Document",
+      "Text",
+      "DataItem",
+      "Slider",
+      "Spinner",
+      "SplitButton",
+      "HeaderItem"
+     ],
+     "description": "UIA role filter."
+    },
+    "frame_change": {
+     "type": "boolean",
+     "description": "Wait pixel change."
+    },
+    "from_frame_hash": {
+     "type": "string",
+     "description": "Baseline 16-hex frame_hash."
+    },
+    "region": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     },
+     "minItems": 4,
+     "maxItems": 4,
+     "description": "Watch rect [x,y,w,h]."
+    },
+    "timeout_ms": {
+     "type": "integer",
+     "minimum": 200,
+     "maximum": 30000,
+     "description": "Wait timeout ms."
+    },
+    "poll_ms": {
+     "type": "integer",
+     "minimum": 50,
+     "maximum": 2000,
+     "description": "Poll interval ms."
+    },
+    "process": {
+     "type": "string",
+     "description": "Exact process name."
+    },
+    "title_regex": {
+     "type": "string",
+     "description": "Window title regex."
+    },
+    "exclude_title": {
+     "type": "string",
+     "description": "Excluded title substring."
+    },
+    "hwnd": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Exact window HWND."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_focus",
+  "title": "Manage Window",
+  "description": "Focus, maximize, minimize, restore, move/resize, or close a window (close refuses multi-match).",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Process/title substring."
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "focus",
+      "maximize",
+      "minimize",
+      "restore",
+      "close"
+     ],
+     "description": "Window state action."
+    },
+    "rect": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     },
+     "minItems": 4,
+     "maxItems": 4,
+     "description": "Bounds [x,y,w,h] px."
+    },
+    "process": {
+     "type": "string",
+     "description": "Exact process name."
+    },
+    "title_regex": {
+     "type": "string",
+     "description": "Window title regex."
+    },
+    "exclude_title": {
+     "type": "string",
+     "description": "Excluded title substring."
+    },
+    "hwnd": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Exact window HWND."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_click",
+  "title": "Click Desktop",
+  "description": "Left, right, double, or middle click physical (x,y) or Set-of-Marks uia_index.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "integer",
+     "description": "Physical X px."
+    },
+    "y": {
+     "type": "integer",
+     "description": "Physical Y px."
+    },
+    "uia_index": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "1-based SoM index."
+    },
+    "annotation_id": {
+     "type": "string",
+     "description": "Annotation snapshot guard."
+    },
+    "right": {
+     "type": "boolean",
+     "description": "Right mouse button."
+    },
+    "double": {
+     "type": "boolean",
+     "description": "Perform double click."
+    },
+    "middle": {
+     "type": "boolean",
+     "description": "Middle mouse button."
+    },
+    "wait_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000,
+     "description": "Settle wait ms."
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_click_uia",
+  "title": "Click UIA Element",
+  "description": "Find a foreground UIA element by Name/AutomationId substring and click its center.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "minLength": 1,
+     "description": "UIA name/id substring."
+    },
+    "role": {
+     "type": "string",
+     "enum": [
+      "",
+      "Button",
+      "Edit",
+      "CheckBox",
+      "RadioButton",
+      "MenuItem",
+      "TabItem",
+      "Hyperlink",
+      "ListItem",
+      "ComboBox",
+      "TreeItem",
+      "Document",
+      "Text",
+      "DataItem",
+      "Slider",
+      "Spinner",
+      "SplitButton",
+      "HeaderItem"
+     ],
+     "description": "UIA role filter."
+    },
+    "right": {
+     "type": "boolean",
+     "description": "Right mouse button."
+    },
+    "double": {
+     "type": "boolean",
+     "description": "Perform double click."
+    },
+    "middle": {
+     "type": "boolean",
+     "description": "Middle mouse button."
+    },
+    "wait_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000,
+     "description": "Settle wait ms."
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "query"
+   ]
+  }
+ },
+ {
+  "name": "win_gui_drag",
+  "title": "Drag Mouse",
+  "description": "Drag smoothly from (x1,y1) to (x2,y2) with guaranteed release and user kill-switch.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x1": {
+     "type": "integer",
+     "description": "Start X px."
+    },
+    "y1": {
+     "type": "integer",
+     "description": "Start Y px."
+    },
+    "x2": {
+     "type": "integer",
+     "description": "End X px."
+    },
+    "y2": {
+     "type": "integer",
+     "description": "End Y px."
+    },
+    "steps": {
+     "type": "integer",
+     "minimum": 2,
+     "maximum": 100,
+     "description": "Drag steps 2..100."
+    },
+    "right": {
+     "type": "boolean",
+     "description": "Hold right button."
+    },
+    "wait_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000,
+     "description": "Settle wait ms."
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "x1",
+    "y1",
+    "x2",
+    "y2"
+   ]
+  }
+ },
+ {
+  "name": "win_gui_scroll",
+  "title": "Scroll Wheel",
+  "description": "Scroll vertically (delta) or horizontally (delta_x) at physical (x,y); 120/notch.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "idempotentHint": false,
+   "openWorldHint": false
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "x": {
+     "type": "integer",
+     "description": "Physical X px."
+    },
+    "y": {
+     "type": "integer",
+     "description": "Physical Y px."
+    },
+    "delta": {
+     "type": "integer",
+     "description": "Vertical wheel delta."
+    },
+    "delta_x": {
+     "type": "integer",
+     "description": "Horizontal wheel delta."
+    },
+    "wait_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000,
+     "description": "Settle wait ms."
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "x",
+    "y"
+   ]
+  }
+ },
+ {
+  "name": "win_gui_type",
+  "title": "Type or Paste Text",
+  "description": "Type Unicode text via SendInput or paste via clipboard (restores prior clipboard).",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "Unicode text input."
+    },
+    "uia_index": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "SoM badge index."
+    },
+    "annotation_id": {
+     "type": "string",
+     "description": "Annotation snapshot guard."
+    },
+    "clear": {
+     "type": "boolean",
+     "description": "Clear field first."
+    },
+    "paste": {
+     "type": "boolean",
+     "description": "Paste via clipboard."
+    },
+    "press_enter": {
+     "type": "boolean",
+     "description": "Press Enter after."
+    },
+    "wait_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000,
+     "description": "Settle wait ms."
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "text"
+   ]
+  }
+ },
+ {
+  "name": "win_gui_key",
+  "title": "Press Hotkey",
+  "description": "Send a key or hotkey combo (Enter, Ctrl+S, Ctrl++, Win+D) to the foreground window.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "combo": {
+     "type": "string",
+     "minLength": 1,
+     "description": "Key or hotkey combo."
+    },
+    "wait_ms": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 15000,
+     "description": "Settle wait ms."
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "combo"
+   ]
+  }
+ },
+ {
+  "name": "win_gui_clipboard",
+  "title": "Read/Write Clipboard",
+  "description": "Read ('get', refuses private) or write ('set', verified) Windows Unicode clipboard.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "mode": {
+     "type": "string",
+     "enum": [
+      "get",
+      "set"
+     ],
+     "description": "Clipboard mode (get/set)."
+    },
+    "text": {
+     "type": "string",
+     "description": "Text for set mode."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "mode"
+   ]
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "ok"
+   ],
+   "properties": {
+    "ok": {
+     "type": "boolean",
+     "description": "Request success flag."
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "get",
+      "set"
+     ],
+     "description": "Executed clipboard mode."
+    },
+    "text": {
+     "type": "string",
+     "description": "Clipboard text (get)."
+    },
+    "clipboard_len": {
+     "type": "integer",
+     "description": "Clipboard character length."
+    },
+    "verified": {
+     "type": "boolean",
+     "description": "Write verified (set)."
+    }
+   }
+  }
+ },
+ {
+  "name": "win_gui_batch",
+  "title": "Run Batched Steps",
+  "description": "Run 1..100 GUI steps fail-fast in one call with inherited target guards, non-blocking wait_for, and user kill-switch.",
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "idempotentHint": false,
+   "openWorldHint": true
+  },
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "expect_pid": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Target PID guard."
+    },
+    "expect_hwnd": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Target HWND guard."
+    },
+    "steps": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 100,
+     "description": "1..100 steps with action and params.",
+     "items": {
+      "type": "object",
+      "required": [
+       "action"
+      ],
+      "additionalProperties": true,
+      "properties": {
+       "action": {
+        "type": "string",
+        "enum": [
+         "ping",
+         "status",
+         "shot",
+         "uia",
+         "wait_for",
+         "focus",
+         "click",
+         "click_uia",
+         "drag",
+         "scroll",
+         "type",
+         "key",
+         "clipboard",
+         "sleep"
+        ],
+        "description": "Step action name."
+       },
+       "ms": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 15000,
+        "description": "Sleep duration ms."
+       },
+       "wait_ms": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 15000,
+        "description": "Post-step settle ms."
+       }
+      }
+     }
+    },
+    "expect_process": {
+     "type": "string",
+     "description": "Target process guard."
+    },
+    "want_shot": {
+     "type": "boolean",
+     "description": "Attach post-action shot."
+    },
+    "expected_layout_hash": {
+     "type": "string",
+     "description": "Layout hash guard."
+    }
+   },
+   "required": [
+    "steps"
+   ]
+  }
+ }
+]

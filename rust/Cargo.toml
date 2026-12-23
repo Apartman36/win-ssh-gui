@@ -1,0 +1,40 @@
+[package]
+name = "win-ssh-gui"
+version = "3.0.0"
+edition = "2024"
+license = "MIT"
+description = "Native Rust CLI + stdio MCP server for win-ssh-gui (talks to the unchanged C# listener)"
+repository = "https://github.com/Apartman36/win-ssh-gui"
+readme = "../README.md"
+keywords = ["mcp", "computer-use", "windows", "ssh", "ui-automation", "ai-agents"]
+categories = ["command-line-utilities"]
+
+[lib]
+name = "win_ssh_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "win-ssh-gui"
+path = "src/bin/win_ssh_gui.rs"
+
+[[bin]]
+name = "win-ssh-gui-mcp"
+path = "src/bin/win_ssh_gui_mcp.rs"
+
+[dependencies]
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+hmac = "0.12"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

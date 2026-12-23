@@ -1,0 +1,61 @@
+{
+ "": {
+  "ok": []
+ },
+ "10,20,640,480": {
+  "ok": [
+   10,
+   20,
+   640,
+   480
+  ]
+ },
+ " 1 , 2 , 3 , 4 ": {
+  "ok": [
+   1,
+   2,
+   3,
+   4
+  ]
+ },
+ "[10, 20, 640, 480]": {
+  "ok": [
+   10,
+   20,
+   640,
+   480
+  ]
+ },
+ "1,2,3": {
+  "err": "region must be 'x,y,width,height'"
+ },
+ "1,2,3,4,5": {
+  "err": "region must be 'x,y,width,height'"
+ },
+ "1,2,0,4": {
+  "err": "region width and height must be positive"
+ },
+ "1,2,3,-1": {
+  "err": "region width and height must be positive"
+ },
+ "a,b,c,d": {
+  "err": "invalid literal for int() with base 10: 'a'"
+ },
+ "[1,2,3]": {
+  "err": "region must be [x, y, width, height]"
+ },
+ "[1,2,3,\"x\"]": {
+  "err": "invalid literal for int() with base 10: 'x'"
+ },
+ "1,2,3.5,4": {
+  "err": "invalid literal for int() with base 10: '3.5'"
+ },
+ "[-5,2,3,4]": {
+  "ok": [
+   -5,
+   2,
+   3,
+   4
+  ]
+ }
+}

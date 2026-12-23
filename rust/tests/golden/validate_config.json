@@ -1,0 +1,44 @@
+{
+ "ok_local": {
+  "ok": true
+ },
+ "port0": {
+  "err": "Port out of range for gui_port: 0"
+ },
+ "port70000": {
+  "err": "Port out of range for gui_port: 70000"
+ },
+ "task_dotdot": {
+  "err": "Unsafe task_name: 'a..b'"
+ },
+ "task_slash": {
+  "err": "Unsafe task_name: 'a/b'"
+ },
+ "localdir_dotdot": {
+  "err": "Unsafe local_dir: '/tmp/../etc'"
+ },
+ "localdir_quote": {
+  "err": "Unsafe local_dir: '/tmp/x\"y'"
+ },
+ "tokenfile_nl": {
+  "err": "Unsafe token_file: '/tmp/a\\nb'"
+ },
+ "ssh_ok": {
+  "ok": true
+ },
+ "ssh_host_dash": {
+  "err": "Invalid SSH host: '-oProxyCommand=x'"
+ },
+ "ssh_port_range": {
+  "err": "Port out of range for ssh_port: 70000"
+ },
+ "remote_dotdot": {
+  "err": "Unsafe remote_dir: '../x'"
+ },
+ "remote_abs": {
+  "err": "Unsafe remote_dir: '/x'"
+ },
+ "remote_space": {
+  "err": "Unsafe remote_dir: 'a b'"
+ }
+}

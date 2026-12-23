@@ -1,0 +1,22 @@
+[
+ {
+  "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "msg": "wsg-srv:0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+  "hex": "bce3c7f14dd00473de7ce1d842c23919984324032cce1e9bb0daaa0ec70170f8"
+ },
+ {
+  "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "msg": "wsg-cli:1234567890abcdef0123456789abcdef",
+  "hex": "50d95dcb39a578b8c274bd50fa2eb6ddae1e3ea02e6b0f709d95f462769be0b3"
+ },
+ {
+  "key": "ключ-юникод",
+  "msg": "wsg-srv:nonce",
+  "hex": "050aba384b337211a0cc381134d848a0b1ac69490d48c4d0340feeab0b9cccb3"
+ },
+ {
+  "key": "short",
+  "msg": "x",
+  "hex": "1559bbfef20694bd2ec0d69e2109cc37756d72a40cb544c22764b3197a536f3d"
+ }
+]

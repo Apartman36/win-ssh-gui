@@ -1,0 +1,28 @@
+{
+ "batch": {
+  "empty": 20,
+  "sleep_default": 20,
+  "sleep_big": 30,
+  "wait_for_big": 30,
+  "wait_for_budget": 78,
+  "uia": 25,
+  "click_uia": 30,
+  "drag": 35,
+  "type_plain": 20,
+  "type_paste": 20,
+  "type_paste_min": 20,
+  "click_default": 20,
+  "garbage": 20,
+  "mixed": 20
+ },
+ "action": {
+  "0_0": 20,
+  "350_0": 20,
+  "99999_0": 30,
+  "0_5000": 20,
+  "15000_0": 30,
+  "15000_1": 30,
+  "neg_wait": 20,
+  "neg_extra": 20
+ }
+}

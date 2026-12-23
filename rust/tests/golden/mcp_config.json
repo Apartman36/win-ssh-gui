@@ -1,0 +1,207 @@
+{
+ "ssh_default": {
+  "ok": true,
+  "action": "mcp-config",
+  "mode": "ssh",
+  "clients": {
+   "antigravity": {
+    "config_path": "~/.gemini/config/mcp_config.json",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp"
+       ]
+      }
+     }
+    }
+   },
+   "cursor": {
+    "config_path": "~/.cursor/mcp.json",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp"
+       ]
+      }
+     }
+    }
+   },
+   "claude": {
+    "config_path": "~/.claude.json",
+    "cli_command": "claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp"
+       ]
+      }
+     }
+    }
+   },
+   "codex": {
+    "config_path": "~/.codex/config.toml",
+    "cli_command": "codex mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp",
+    "toml": "[mcp_servers.win-ssh-gui]\ncommand = \"uvx\"\nargs = [\"--from\", \"win-ssh-gui\", \"win-ssh-gui-mcp\"]"
+   }
+  }
+ },
+ "local_default": {
+  "ok": true,
+  "action": "mcp-config",
+  "mode": "local",
+  "clients": {
+   "antigravity": {
+    "config_path": "%USERPROFILE%\\.gemini\\config\\mcp_config.json",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp",
+        "--local",
+        "--auto-init"
+       ]
+      }
+     }
+    }
+   },
+   "cursor": {
+    "config_path": "%USERPROFILE%\\.cursor\\mcp.json",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp",
+        "--local",
+        "--auto-init"
+       ]
+      }
+     }
+    }
+   },
+   "claude": {
+    "config_path": "%USERPROFILE%\\.claude.json",
+    "cli_command": "claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp",
+        "--local",
+        "--auto-init"
+       ]
+      }
+     }
+    }
+   },
+   "codex": {
+    "config_path": "%USERPROFILE%\\.codex\\config.toml",
+    "cli_command": "codex mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init",
+    "toml": "[mcp_servers.win-ssh-gui]\ncommand = \"uvx\"\nargs = [\"--from\", \"win-ssh-gui\", \"win-ssh-gui-mcp\", \"--local\", \"--auto-init\"]"
+   }
+  }
+ },
+ "local_custom": {
+  "ok": true,
+  "action": "mcp-config",
+  "mode": "local",
+  "clients": {
+   "antigravity": {
+    "config_path": "%USERPROFILE%\\.gemini\\config\\mcp_config.json",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp",
+        "--local",
+        "--auto-init",
+        "--gui-port",
+        "19001",
+        "--local-dir",
+        "C:\\Users\\anton\\My Tools\\wsg",
+        "--token-file",
+        "C:/tok dir/x.token"
+       ]
+      }
+     }
+    }
+   },
+   "cursor": {
+    "config_path": "%USERPROFILE%\\.cursor\\mcp.json",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp",
+        "--local",
+        "--auto-init",
+        "--gui-port",
+        "19001",
+        "--local-dir",
+        "C:\\Users\\anton\\My Tools\\wsg",
+        "--token-file",
+        "C:/tok dir/x.token"
+       ]
+      }
+     }
+    }
+   },
+   "claude": {
+    "config_path": "%USERPROFILE%\\.claude.json",
+    "cli_command": "claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --gui-port 19001 --local-dir \"C:\\Users\\anton\\My Tools\\wsg\" --token-file \"C:/tok dir/x.token\"",
+    "config": {
+     "mcpServers": {
+      "win-ssh-gui": {
+       "command": "uvx",
+       "args": [
+        "--from",
+        "win-ssh-gui",
+        "win-ssh-gui-mcp",
+        "--local",
+        "--auto-init",
+        "--gui-port",
+        "19001",
+        "--local-dir",
+        "C:\\Users\\anton\\My Tools\\wsg",
+        "--token-file",
+        "C:/tok dir/x.token"
+       ]
+      }
+     }
+    }
+   },
+   "codex": {
+    "config_path": "%USERPROFILE%\\.codex\\config.toml",
+    "cli_command": "codex mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --gui-port 19001 --local-dir \"C:\\Users\\anton\\My Tools\\wsg\" --token-file \"C:/tok dir/x.token\"",
+    "toml": "[mcp_servers.win-ssh-gui]\ncommand = \"uvx\"\nargs = [\"--from\", \"win-ssh-gui\", \"win-ssh-gui-mcp\", \"--local\", \"--auto-init\", \"--gui-port\", \"19001\", \"--local-dir\", \"C:/Users/anton/My Tools/wsg\", \"--token-file\", \"C:/tok dir/x.token\"]"
+   }
+  }
+ },
+ "__localappdata": "C:\\Users\\anton\\AppData\\Local"
+}
