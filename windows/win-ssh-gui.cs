@@ -1472,7 +1472,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "3.1.0";
+        private const string VERSION = "3.2.0";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
@@ -3038,6 +3038,7 @@ namespace WinSshGui
         {
             string winTitle = GetStr(req, "window_title", "").Trim();
             string activeWin = GetStr(req, "active_window", "").Trim();
+            string winClosed = GetStr(req, "window_closed", "").Trim();
             WindowSelector baseSel = ParseWindowSelector(req, null, false);
             bool hasStructWin = baseSel.HasPositiveFilter;
             string uiaText = GetStr(req, "uia_text", "").Trim();
@@ -3045,14 +3046,15 @@ namespace WinSshGui
             bool frameChange = GetBool(req, "frame_change");
             string fromHash = GetStr(req, "from_frame_hash", "").Trim();
 
-            if (string.IsNullOrEmpty(winTitle) && string.IsNullOrEmpty(activeWin) && !hasStructWin && string.IsNullOrEmpty(uiaText) && !frameChange)
+            if (string.IsNullOrEmpty(winTitle) && string.IsNullOrEmpty(activeWin) && string.IsNullOrEmpty(winClosed) && !hasStructWin && string.IsNullOrEmpty(uiaText) && !frameChange)
             {
                 Fail(resp, "invalid_argument", "Missing wait_for condition");
                 return;
             }
 
-            WindowSelector winSel = (!string.IsNullOrEmpty(winTitle) || (hasStructWin && string.IsNullOrEmpty(activeWin))) ? baseSel.WithQuery(winTitle) : null;
+            WindowSelector winSel = (!string.IsNullOrEmpty(winTitle) || (hasStructWin && string.IsNullOrEmpty(activeWin) && string.IsNullOrEmpty(winClosed))) ? baseSel.WithQuery(winTitle) : null;
             WindowSelector activeSel = !string.IsNullOrEmpty(activeWin) ? baseSel.WithQuery(activeWin) : null;
+            WindowSelector closedSel = !string.IsNullOrEmpty(winClosed) ? baseSel.WithQuery(winClosed) : null;
 
             Rectangle? waitRegion; string regionErr;
             if (!TryParseRectArray(req, "region", out waitRegion, out regionErr))
@@ -3074,7 +3076,7 @@ namespace WinSshGui
             if (frameChange && string.IsNullOrEmpty(fromHash))
                 fromHash = CaptureQuickFrameHash(monIdx, virtScreen, capActive, waitRegion, waitMaxW);
 
-            bool useWinEvents = (winSel != null) || (activeSel != null);
+            bool useWinEvents = (winSel != null) || (activeSel != null) || (closedSel != null);
             if (useWinEvents) StaWorker.AcquireWindowEventWaiter();
             try
             {
@@ -3102,6 +3104,11 @@ namespace WinSshGui
                         if (fg == IntPtr.Zero || !activeSel.Matches(fg, fgProc, fgTitle))
                         { allMatched = false; winCondMatched = false; }
                         else { matchInfo["active_window"] = fgTitle; matchInfo["active_process"] = fgProc; matchInfo["active_pid"] = (int)fgPid; matchInfo["active_hwnd"] = fg.ToInt64(); }
+                    }
+                    if (allMatched && closedSel != null)
+                    {
+                        if (Win32.EnumerateTopLevelWindows(closedSel, 1, true).Count > 0) { allMatched = false; winCondMatched = false; }
+                        else matchInfo["window_closed"] = winClosed;
                     }
                     if (allMatched && !string.IsNullOrEmpty(uiaText))
                     {

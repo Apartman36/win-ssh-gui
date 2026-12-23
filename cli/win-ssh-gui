@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v3.1.0 — Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v3.2.0 - Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -29,7 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -2097,9 +2097,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_uia.add_argument("--depth", type=int, default=8)
     p_uia.add_argument("--timeout-ms", type=int, default=2500, help="Wall-clock UIA walk budget in ms (200..10000)")
 
-    p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window, active window, UIA text, or frame change within bounded timeout")
+    p_wait = sub.add_parser("wait-for", parents=[shared], help="Wait for window open/active/closed, UIA text, or frame change within bounded timeout")
     p_wait.add_argument("--window-title", default="", help="Wait until any visible window title/process matches substring")
     p_wait.add_argument("--active-window", default="", help="Wait until foreground window title/process matches substring")
+    p_wait.add_argument("--window-closed", default="", help="Wait until no visible window title/process matches substring")
     add_window_selector_args(p_wait)
     p_wait.add_argument("--uia-text", default="", help="Wait until foreground UIA tree contains matching element")
     p_wait.add_argument("--role", default="", help="Optional UIA role filter when using --uia-text")
@@ -2285,6 +2286,8 @@ def main(argv=None) -> int:
             payload["window_title"] = args.window_title
         if args.active_window:
             payload["active_window"] = args.active_window
+        if args.window_closed:
+            payload["window_closed"] = args.window_closed
         try:
             apply_window_selector_fields(payload, args)
         except ValueError as exc:

@@ -465,6 +465,49 @@ class TestRecipesV310(unittest.TestCase):
         self.assertFalse(ok_amp_r)
         self.assertEqual(m_amp_r["error_code"], "recipe_too_large")
 
+    def test_v320_recipe_supports_coord_space_shot_and_window_closed(self):
+        import base64
+        ok_s, _ = self._call({
+            "mode": "save",
+            "name": "shot_click_close",
+            "steps": [
+                {"action": "click", "x": "{cx}", "y": "{cy}", "coord_space": "shot"},
+                {"action": "wait_for", "window_closed": "{dlg}", "timeout_ms": 3000},
+            ],
+            "params": {"cx": None, "cy": None, "dlg": "Progress"},
+        })
+        self.assertTrue(ok_s)
+
+        # Without cached shot, dry_run fails closed with no_shot_context
+        ok_ns, m_ns = self._call({"mode": "run", "name": "shot_click_close", "params": {"cx": 100, "cy": 50}, "dry_run": True})
+        self.assertFalse(ok_ns)
+        self.assertEqual(m_ns["error_code"], "no_shot_context")
+
+        # Populate shot cache via win_gui_shot
+        cli = self.mcp._get_cli_module()
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        shot_resp = {
+            "ok": True,
+            "layout_hash": "rec_lh_320",
+            "image": {
+                "format": "jpeg", "bytes": 4,
+                "x": 100, "y": 50, "width": 640, "height": 360,
+                "orig_width": 1280, "orig_height": 720, "scale_x": 2.0, "scale_y": 2.0,
+                "data_b64": b64,
+            },
+        }
+        with mock.patch.object(cli, "send_request", return_value=shot_resp):
+            ok_sh, _ = self.mcp.dispatch_tool("win_gui_shot", {"max_width": 640})
+        self.assertTrue(ok_sh)
+
+        ok_dry, m_dry = self._call({"mode": "run", "name": "shot_click_close", "params": {"cx": 100, "cy": 50}, "dry_run": True})
+        self.assertTrue(ok_dry, m_dry)
+        batch_payload = m_dry["batch"]
+        self.assertEqual(batch_payload["expected_layout_hash"], "rec_lh_320")
+        self.assertEqual((batch_payload["steps"][0]["x"], batch_payload["steps"][0]["y"]), (300, 150))
+        self.assertNotIn("coord_space", batch_payload["steps"][0])
+        self.assertEqual(batch_payload["steps"][1]["window_closed"], "Progress")
+
 
 if __name__ == "__main__":
     unittest.main()

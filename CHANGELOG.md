@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 3.2.0 - 2026-12-23
+Ergonomics, reliability, and security hardening release adding shot-space coordinate mapping (`coord_space="shot"`), `wait_for(window_closed="...")`, full `--disable-tools` secondary-capability parity, clipboard privacy & GDI disposal fixes, Docker/OpenSSF Scorecard hardening, and head-to-head Windows 11 + local VLM benchmarks:
 
+- **Shot-Space Coordinate Mapping (`coord_space="shot"`, `mcp/win_ssh_gui_mcp.py`, 0 C# bytes):**
+  - Added `coord_space` (`"screen"` default or `"shot"`) to `win_gui_click`, `win_gui_drag`, `win_gui_scroll`, `win_gui_batch` (top-level and per-step), and `win_gui_recipe`.
+  - Automatically maps `[0..width-1, 0..height-1]` downscaled screenshot coordinates using the most recent screenshot's `shot_rect`, `scale_x`, and `scale_y` (from `win_gui_shot` or any fused `want_shot=true` response), attaches the cached `expected_layout_hash` when omitted, and fails closed with `no_shot_context` (no prior shot) or `point_off_screen` (out of shot bounds).
+  - Kept full 14-tool MCP schema + instructions even leaner at **`15,016` chars** (`--profile core`: **`7,728` chars**) with 100% Glama Quality A parameter descriptions.
+- **Event-Driven `wait_for(window_closed="...")` (`windows/win-ssh-gui.cs`, `cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`):**
+  - Added `window_closed` predicate (`--window-closed` in CLI, `window_closed` in `win_gui_wait_for` and `batch` steps) to wait until no visible non-cloaked top-level window matches the query (combinable with structured selectors `process`, `title_regex`, `exclude_title`, `hwnd`, and other `wait_for` predicates).
 - **Windows Listener Correctness & Clipboard Privacy (`windows/win-ssh-gui.cs`):**
   - Updated `SetClipboardTextNoHistory(text, excludeMonitor)` to attach `ExcludeClipboardContentFromMonitorProcessing` during `type --paste` (matching `docs/SECURITY.md`) and switched `OP_CLIP_SET` (`clipboard set`) to `SetClipboardTextNoHistory(toSet, false)` so clipboard writes skip Windows `Win+V` history and Cloud Clipboard without breaking subsequent `clipboard get`.
   - Disposed `ClipboardSnapshot.ClonedImage` on exception inside `CaptureClipboardOnSta()` to prevent a GDI `Bitmap` leak if writing to the clipboard throws.

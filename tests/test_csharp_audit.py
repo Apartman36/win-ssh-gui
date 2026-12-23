@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v3.1.0 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v3.2.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -32,18 +32,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "3.1.0"', pyproject)
-        self.assertIn('__version__ = "3.1.0"', pkg_init)
-        self.assertIn('VERSION = "3.1.0"', cli_src)
-        self.assertIn('VERSION = "3.1.0"', mcp_src)
-        self.assertIn('private const string VERSION = "3.1.0";', self.src)
+        self.assertIn('version = "3.2.0"', pyproject)
+        self.assertIn('__version__ = "3.2.0"', pkg_init)
+        self.assertIn('VERSION = "3.2.0"', cli_src)
+        self.assertIn('VERSION = "3.2.0"', mcp_src)
+        self.assertIn('private const string VERSION = "3.2.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "3.1.0";',
+            'private const string VERSION = "3.2.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -518,7 +518,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
         self.assertEqual(srv["title"], "win-ssh-gui")
-        self.assertEqual(srv["version"], "3.1.0")
+        self.assertEqual(srv["version"], "3.2.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -527,7 +527,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "win-ssh-gui")
-        self.assertEqual(pkg["version"], "3.1.0")
+        self.assertEqual(pkg["version"], "3.2.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -616,6 +616,22 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIsNotNone(m_disp, "Missing Dispatch method")
         self.assertIn('string action = GetStr(req, "action", "").Trim().ToLowerInvariant();', m_disp.group(0))
         self.assertIn('req["action"] = action;', m_disp.group(0))
+
+    def test_v320_wait_for_window_closed_support(self):
+        m_wait = re.search(
+            r"private static void HandleWaitFor\(.*?\n        \}",
+            self.src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_wait, "Missing HandleWaitFor method")
+        body = m_wait.group(0)
+        for tok in (
+            'GetStr(req, "window_closed", "")',
+            "WindowSelector closedSel =",
+            "(closedSel != null)",
+            'matchInfo["window_closed"] = winClosed',
+        ):
+            self.assertIn(tok, body, f"Missing {tok!r} in HandleWaitFor")
 
 
 if __name__ == "__main__":
