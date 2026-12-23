@@ -13,8 +13,8 @@ jobs:
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
       - name: Compile win-ssh-gui.cs with built-in csc.exe (zero SDK/NuGet/WPF, /warn:4 /warnaserror)
@@ -138,8 +138,8 @@ jobs:
       matrix:
         python-version: ['3.11', '3.12']
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
       - name: Syntax & CLI checks
@@ -154,7 +154,7 @@ jobs:
           python3 cli/win-ssh-gui click-uia --help >/dev/null
       - name: Packaging sdist -> wheel smoke check
         run: |
-          python3 -m pip install --quiet build
+          python3 -m pip install --quiet --require-hashes -r .github/requirements-build.txt
           python3 -m build --sdist --outdir dist-sdist
           python3 -m build --wheel dist-sdist/*.tar.gz --outdir dist-wheel
           python3 - <<'EOF'
