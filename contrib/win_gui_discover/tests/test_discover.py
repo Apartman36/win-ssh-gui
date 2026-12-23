@@ -222,3 +222,33 @@ def test_discover_skips_system_menu_and_clears_winui_popup_host():
     top_names = [m["clean_name"] for m in res["profile"]["menus"]]
     assert "System" not in top_names
     assert res["menu_walk"]["esc_sent"] >= 3  # first menu needed 2 Esc presses to clear PopupHost
+
+
+def test_discover_browser_truncation_and_hidden_context_menu_filter():
+    backend = MockGuiBackend(
+        windows=[{"process": "firefox", "pid": 900, "title": "Apartman36/win-ssh-gui — Mozilla Firefox", "rect": [0, 0, 1920, 1020]}],
+        base_elements=[
+            {"index": 1, "role": "Button", "name": "Back", "enabled": True, "rect": [10, 50, 32, 32]},
+            {"index": 2, "role": "MenuItem", "name": "Open Link in New Tab", "enabled": True, "rect": [0, 0, 0, 0]},
+            {"index": 3, "role": "MenuItem", "name": "Save Link As…", "enabled": True, "rect": [0, 0, 0, 0]},
+            {"index": 4, "role": "MenuItem", "name": "Custom Hidden", "offscreen": True, "enabled": True, "rect": [0, 0, 0, 0]},
+        ],
+    )
+    orig_call = backend.call
+
+    def truncated_uia(tool_name, arguments=None):
+        resp = orig_call(tool_name, arguments)
+        if tool_name == "win_gui_uia":
+            resp["truncated"] = True
+        return resp
+
+    backend.call = truncated_uia  # type: ignore[method-assign]
+    res = win_gui_discover(backend, process="firefox", mode="passive", uia_enrich=False)
+    assert res["ok"] is True
+    assert res["summary"]["is_browser"] is True
+    assert res["summary"]["dom_elements_found"] == 0
+    assert res["summary"]["filtered_hidden_menu_items"] == 3
+    assert res["summary"]["recommended_anchor_order"][2] == "relative_coords"
+    assert any("0 web DOM elements" in w for w in res["warnings"])
+    assert any("truncated" in w for w in res["warnings"])
+    assert all(c.get("name") != "Open Link in New Tab" for c in res["profile"]["controls"])

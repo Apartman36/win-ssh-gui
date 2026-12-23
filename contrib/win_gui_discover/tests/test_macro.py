@@ -198,3 +198,81 @@ def test_missing_param_unknown_macro_destructive_gate_and_batch_limit():
     }
     r_big = win_gui_run_macro(backend, big_prof, "huge", dry_run=True)
     assert r_big["ok"] is False and r_big["error_code"] == "batch_too_large"
+
+
+def test_layout_sensitive_hotkey_fallback_and_warning():
+    prof = {
+        "schema_version": "1.0",
+        "process": "firefox",
+        "version": "133.0",
+        "macros": {
+            "open_file_finder": {
+                "steps": [
+                    {"action": "focus", "process": "firefox"},
+                    {
+                        "action": "key",
+                        "anchor": "hotkey",
+                        "combo": "t",
+                        "layout_sensitive": True,
+                        "fallbacks": [
+                            {"action": "click", "anchor": "relative_coords", "relative_coords": [0.492, 0.287]},
+                        ],
+                    },
+                ]
+            },
+            "bare_only": {
+                "steps": [{"action": "key", "combo": "w"}],
+            },
+        },
+    }
+
+    # Under RU layout with rect available -> skips 't' and picks relative_coords fallback.
+    ru_res = compile_macro(prof, "open_file_finder", active_window_rect=[0, 0, 1920, 1080], keyboard_layout="RU")
+    assert ru_res["payload"]["steps"][1]["action"] == "click"
+    assert ru_res["payload"]["steps"][1]["x"] == 945
+    assert ru_res["anchor_audit"][1]["selected"] == "relative_coords"
+    assert "layout_sensitive_hotkey:RU" in ru_res["anchor_audit"][1]["skipped"][0]["reason"]
+
+    # When layout unknown -> warns loudly about single-letter hotkey.
+    unk_res = compile_macro(prof, "bare_only")
+    assert any("layout-sensitive" in w for w in unk_res["warnings"])
+
+    # Ctrl+F is layout-independent -> no layout-sensitive warning.
+    safe_prof = {
+        "schema_version": "1.0",
+        "process": "firefox",
+        "version": "133.0",
+        "macros": {"find": {"steps": [{"action": "key", "combo": "Ctrl+F"}]}},
+    }
+    safe_res = compile_macro(safe_prof, "find", keyboard_layout="RU")
+    assert safe_res["payload"]["steps"][-1]["combo"] == "Ctrl+F"
+    assert all("layout-sensitive" not in w for w in safe_res["warnings"])
+
+
+def test_spa_window_title_substring_warning_and_exclude_title_hint():
+    prof = {
+        "schema_version": "1.0",
+        "process": "firefox",
+        "version": "133.0",
+        "macros": {
+            "spa_roundtrip": {
+                "steps": [
+                    {"action": "focus", "process": "firefox"},
+                    {"action": "key", "combo": "Ctrl+L", "expect_window": "Pull requests · Apartman36/win-ssh-gui"},
+                    {
+                        "action": "key",
+                        "combo": "Alt+Left",
+                        "expect_window": "Apartman36/win-ssh-gui",
+                        "exclude_title": "Pull requests",
+                        "title_regex": r"^Apartman36/win-ssh-gui",
+                    },
+                ]
+            }
+        },
+    }
+    compiled = compile_macro(prof, "spa_roundtrip")
+    assert any("SPA substring trap" in w for w in compiled["warnings"])
+    assert any("exclude_title/title_regex" in w for w in compiled["warnings"])
+    last_pm = compiled["step_map"][-1]
+    assert last_pm["exclude_title"] == "Pull requests"
+    assert last_pm["title_regex"] == r"^Apartman36/win-ssh-gui"

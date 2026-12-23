@@ -205,6 +205,10 @@
           "items": { "type": "string" }
         },
         "destructive": { "type": "boolean" },
+        "layout_sensitive": {
+          "type": "boolean",
+          "description": "True for bare single-key shortcuts (e.g. 't', 'g', '?') that break under non-Latin keyboard layouts like RU."
+        },
         "source": { "$ref": "#/$defs/source_type" },
         "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
         "verified_at": { "type": "string" }
@@ -236,6 +240,10 @@
         "relative_rect": { "$ref": "#/$defs/relative_rect" },
         "window_id": { "type": "string" },
         "destructive": { "type": "boolean" },
+        "layout_sensitive": {
+          "type": "boolean",
+          "description": "True for bare single-key shortcuts (e.g. 't', 'g', '?') that break under non-Latin keyboard layouts like RU."
+        },
         "source": { "$ref": "#/$defs/source_type" },
         "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 }
       }
@@ -313,6 +321,18 @@
         "expect_window": { "type": "string" },
         "expect_active_window": { "type": "string" },
         "expect_uia_text": { "type": "string" },
+        "exclude_title": {
+          "type": "string",
+          "description": "Negative title substring hint for SPA transitions (win-ssh-gui v2.5.0 does not enforce natively; surfaced in step_map + warning)."
+        },
+        "title_regex": {
+          "type": "string",
+          "description": "Regex title hint for SPA transitions (win-ssh-gui v2.5.0 does not enforce natively; surfaced in step_map + warning)."
+        },
+        "layout_sensitive": {
+          "type": "boolean",
+          "description": "Marks a bare hotkey step as sensitive to active keyboard layout (e.g. RU vs EN)."
+        },
         "verify": { "type": "string" },
         "window_title": { "type": "string" },
         "active_window": { "type": "string" },

@@ -28,8 +28,8 @@ Builds cleanly **on top of `win-ssh-gui` v2.5.0** with **zero mandatory runtime 
   - `mcp_server.py` — thin zero-dependency stdio MCP wrapper exposing `win_gui_discover`, `win_gui_run_macro`, `win_gui_paste_slot`, `win_gui_concurrency_status`, `win_gui_profile_list`, `win_gui_profile_get`, `win_gui_profile_query`, and `win_gui_profile_validate`.
   - `cli.py` — command-line interface (`validate-profile`, `list-profiles`, `probe-uia`, `discover`, `run-macro`, `mcp`).
 - **`profiles/notepad_11.2607.14.0.json`** — real validated profile captured from Windows 11 Notepad `11.2607.14.0`.
-- **`benchmarks/`** & **[`BENCHMARK.md`](BENCHMARK.md)** — reproducible benchmark comparing parsed profile vs raw baseline loop (exact live `win-ssh-gui v2.5.0` metrics + concurrency stress test).
-- **`tests/`** — 100 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup, macro compilation/`dry_run`/errors, concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
+- **`benchmarks/`**, **[`BENCHMARK.md`](BENCHMARK.md)** & **[`BENCHMARK_BROWSER.md`](BENCHMARK_BROWSER.md)** — reproducible Notepad benchmark + live Firefox/GitHub SPA benchmark (exact `win-ssh-gui v2.5.0` metrics + concurrency stress test).
+- **`tests/`** — 104 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup (incl. browser truncation & hidden context menu filtering), macro compilation/`dry_run`/errors (incl. layout-sensitive hotkeys & SPA title hints), concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
 
 ## Architecture & Compatibility Notes (win-ssh-gui v2.5.0)
 
@@ -103,7 +103,7 @@ python -m win_gui_discover.mcp_server --upstream-cmd "win-ssh-gui-mcp --local" -
 
 Exposed MCP tools:
 - `win_gui_discover(process?, hwnd?, mode="passive"|"menus", depth?, max_elements?, max_menus?, timeout_ms?, uia_enrich?, version?, allow_labels?, save?, output_path?, agent_id?)`
-- `win_gui_run_macro(profile, macro, params?, dry_run?, strict_process_guard?, confirm?, expected_layout_hash?, want_shot?, agent_id?)`
+- `win_gui_run_macro(profile, macro, params?, dry_run?, strict_process_guard?, confirm?, expected_layout_hash?, keyboard_layout?, want_shot?, agent_id?)`
 - `win_gui_paste_slot(agent_id?, text?, expect_process?, paste_delay_ms?, press_enter?, force_overwrite?, use_native_paste?)`
 - `win_gui_concurrency_status()`
 - `win_gui_profile_list()`
@@ -129,17 +129,37 @@ Exposed MCP tools:
 | **Hybrid (`ConcurrencyCoordinator`)** | Serialized for intrusive ops | Serialized per `win_gui_batch` | Isolated via per-agent slot + restore | Best single-session trade-off (parallel reads + atomic batches) |
 | **Separate RDP Sessions / Hyper-V VM** | **Fully isolated** | **Fully isolated** | **Fully isolated** | True parallel multi-agent GUI automation |
 
-## Benchmark (Parsed Profile vs Baseline)
+## Benchmarks (Parsed Profile vs Baseline)
+
+### 1. Windows 11 Notepad `11.2607.14.0`
 
 See [`BENCHMARK.md`](BENCHMARK.md) and [`benchmarks/notepad_benchmark_results.json`](benchmarks/notepad_benchmark_results.json) (re-run with `python benchmarks\bench_notepad.py`).
 
-Summary across Tasks 1–3 on live **Windows 11 Notepad `11.2607.14.0`** (`win-ssh-gui v2.5.0`):
+Summary across Tasks 1–3 (`win-ssh-gui v2.5.0`):
 - **Round-trips:** `15 → 2` (**−86.7%**)
 - **Server `exec_ms`:** `5 963 ms → 1 715 ms` (**−71.2%**)
 - **Screenshots:** `5 (226 363 B) → 0` (**−100%**)
 - **Total wire bytes:** `266 267 B → 1 093 B` (**−99.6%**)
 - **Tokens (text-only):** `9 896 → 274` (**−97.2%**); **with vision (tile formula):** `16 101 → 274` (**−98.3%**)
 - **Amortization (`mode="menus"`):** breaks even in **1 run** (round-trips / wire bytes / vision+text tokens) or **2 runs** (text-only tokens).
+
+### 2. Complex Browser / SPA: Firefox + GitHub (`Apartman36/win-ssh-gui`)
+
+See [`BENCHMARK_BROWSER.md`](BENCHMARK_BROWSER.md) and [`benchmarks/firefox_github_benchmark_results.json`](benchmarks/firefox_github_benchmark_results.json).
+
+Summary across 4 live read-only tasks (`Ctrl+F` find, `Go to file`, SPA `Pull requests` + `Alt+Left`, `Branch/Tag` switcher; active layout `RU`):
+- **Round-trips:** `15 → 4` (**−73.3%**)
+- **Server `exec_ms`:** `8 289 ms → 4 855 ms` (**−41.4%**)
+- **Screenshots (`1280×720`):** `9 (1 162 809 B) → 0` (**−100%**)
+- **Total wire bytes:** `1 195 540 B → 2 758 B` (**−99.8%**)
+- **Tokens (text-only):** `8 183 → 690` (**−91.6%**); **with vision (tile formula):** `18 128 → 690` (**−96.2%**)
+- **Amortization:** **1 run** across every metric (`3` calls, `649 ms`, `24 633 B` JSON + `160 947 B` JPEG).
+
+Key browser/SPA findings now reflected in `win-gui-discover`:
+1. **UIA/SoM blindness on heavy web DOM:** `win_gui_uia(max_elements=150)` and `win_gui_shot(annotate=true)` both capped at `60` Firefox chrome/context-menu items (**0 DOM elements**). `discover.py` now filters offscreen/zero-rect context-menu noise, flags `is_browser` + `dom_elements_found == 0`, warns on truncation, and recommends `relative_coords`-first anchor ordering.
+2. **Layout-sensitive bare hotkeys:** Under `RU` layout, GitHub's single-letter shortcuts (`t`, `g i`, `?`) map to Cyrillic and silently no-op. `macro.py` now supports `layout_sensitive: true` (plus auto-detection for bare single-character keys), warns loudly, and automatically falls back to `relative_coords`/UIA when `keyboard_layout` is non-Latin.
+3. **SPA `window_title` substring trap:** `wait_for(window_title="Apartman36/win-ssh-gui")` matches both the repo root and `"Pull requests · Apartman36/win-ssh-gui"`. `macro.py` now warns on overlapping sequential title waits and preserves `exclude_title`/`title_regex` hints in `step_map` (noting v2.5.0 does not evaluate them natively yet).
+4. **Mid-task focus drift:** `WindowsTerminal` stole focus once during live testing; mandatory `focus` + `wait_for(active_window=...)` guards prevented misdirected input.
 
 ### Optional editable install
 
@@ -163,4 +183,4 @@ Validated live on Windows 11 Build 26100 (`session_id: 15`, `1920x1080`, `dpi: 1
    - Result: `ok: true`, `steps_done: 6 / 6`, `exec_ms: 1187`, `in_menu_mode: false`, `in_popup_menu: false`.
    - Steps executed: `focus("Notepad")` → `key("Ctrl+O", expect_process="Notepad")` → `wait_for(window_title="Open")` → `wait_for(active_window="Notepad")` → `key("Esc", expect_process="Notepad")` → `wait_for(active_window="Notepad")`.
 4. **Stdio MCP smoke test**: verified `initialize`, `notifications/initialized`, `win_gui_profile_list`, and `win_gui_run_macro(dry_run=true)` over JSON-RPC 2.0 stdin/stdout pipes.
-5. **Unit tests**: `python -m pytest -v` → **100 passed**.
+5. **Unit tests**: `python -m pytest -v` → **104 passed**.

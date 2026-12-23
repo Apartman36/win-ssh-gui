@@ -23,6 +23,29 @@ from .schema import validate_profile
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 _DEFAULT_SUPPORTED_ANCHORS: tuple[str, ...] = ("hotkey", "uia", "relative_coords", "vision")
+_NON_LATIN_LAYOUT_PREFIXES: tuple[str, ...] = ("ru", "uk", "be", "bg", "sr", "mk", "el", "he", "ar", "fa", "ja", "zh", "ko", "hi", "th")
+
+
+def _is_layout_sensitive_hotkey(combo: str) -> bool:
+    """Return True for bare single-character shortcuts (e.g. 't', 'g', 'Shift+T', '?') that break under non-Latin layouts."""
+    raw = (combo or "").strip()
+    if not raw:
+        return False
+    parts = [p.strip() for p in raw.split("+") if p.strip()]
+    if not parts:
+        return False
+    mods = {p.lower() for p in parts[:-1]}
+    if mods & {"ctrl", "control", "ctl", "alt", "menu", "win", "windows", "meta", "super"}:
+        return False
+    key = parts[-1]
+    return len(key) == 1 and key.isascii() and not key.isdigit()
+
+
+def _is_non_latin_layout(layout: str | None) -> bool:
+    if not layout:
+        return False
+    low = layout.strip().lower().split("-")[0].split("_")[0]
+    return low in _NON_LATIN_LAYOUT_PREFIXES
 
 
 class MacroCompileError(Exception):
@@ -146,9 +169,11 @@ def _select_step_candidate(
     anchor_order: Sequence[str],
     available_anchors: frozenset[str],
     active_window_rect: Sequence[int] | None,
+    keyboard_layout: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     candidates = [step] + list(step.get("fallbacks") or [])
     order_rank = {a: idx for idx, a in enumerate(anchor_order)}
+    non_latin = _is_non_latin_layout(keyboard_layout)
     # Sort only if caller has multiple fallbacks; keep original order as tie-breaker.
     ranked = sorted(
         enumerate(candidates),
@@ -162,6 +187,11 @@ def _select_step_candidate(
             continue
         if cand.get("action") == "api_cli":
             skipped.append({"anchor": anchor, "reason": "api_cli_not_runnable_in_win_gui_batch"})
+            continue
+        if non_latin and cand.get("action") == "key" and (
+            bool(cand.get("layout_sensitive")) or _is_layout_sensitive_hotkey(str(cand.get("combo", "")))
+        ):
+            skipped.append({"anchor": anchor, "reason": f"layout_sensitive_hotkey:{keyboard_layout}"})
             continue
         if "relative_coords" in cand and not (
             isinstance(active_window_rect, (list, tuple))
@@ -339,6 +369,7 @@ def compile_macro(
     strict_process_guard: bool = True,
     allow_destructive: bool = False,
     confirm: bool = False,
+    keyboard_layout: str | None = None,
     expected_layout_hash: str | None = None,
     want_shot: bool = False,
 ) -> dict[str, Any]:
@@ -380,6 +411,7 @@ def compile_macro(
     anchor_audit: list[dict[str, Any]] = []
     warnings: list[str] = []
     emitted_guards: list[dict[str, Any]] = []
+    seen_title_waits: list[str] = []
 
     if strict_process_guard and default_process:
         warnings.append(
@@ -396,9 +428,19 @@ def compile_macro(
             anchor_order=anchor_order,
             available_anchors=avail,
             active_window_rect=active_window_rect,
+            keyboard_layout=keyboard_layout,
         )
         subst_step = _substitute_value(chosen_raw, ctx)
         _check_step_safety(subst_step, allow_destructive=allow_destructive, confirm=confirm)
+
+        if subst_step.get("action") == "key" and (
+            bool(subst_step.get("layout_sensitive"))
+            or _is_layout_sensitive_hotkey(str(subst_step.get("combo", "")))
+        ):
+            warnings.append(
+                f"step {src_idx}: hotkey '{subst_step.get('combo')}' is layout-sensitive "
+                "(may fail under non-Latin layouts such as RU); prefer Ctrl/Alt combos or relative_coords fallback."
+            )
 
         batch_step = _to_batch_step(
             subst_step,
@@ -456,6 +498,13 @@ def compile_macro(
         # Compile post-step conditional waits.
         tmo = int(subst_step.get("timeout_ms", 5000))
         poll = int(subst_step.get("poll_ms", 200))
+        exclude_title = str(subst_step.get("exclude_title") or "").strip()
+        title_regex = str(subst_step.get("title_regex") or "").strip()
+        if exclude_title or title_regex:
+            warnings.append(
+                f"step {src_idx}: exclude_title/title_regex hints are not natively enforced by "
+                "win-ssh-gui v2.5.0 wait_for (tracked in issue #15); preserved in step_map for runner checks."
+            )
         post_waits: list[dict[str, Any]] = []
         if subst_step.get("expect_window"):
             post_waits.append({"action": "wait_for", "window_title": subst_step["expect_window"], "timeout_ms": tmo, "poll_ms": poll})
@@ -467,17 +516,32 @@ def compile_macro(
             post_waits.append(_parse_verify_clause(str(subst_step["verify"]), timeout_ms=tmo, poll_ms=poll))
 
         for pw in post_waits:
+            wt_val = str(pw.get("window_title") or pw.get("active_window") or "").strip()
+            if wt_val:
+                wt_low = wt_val.lower()
+                for prev_t in seen_title_waits:
+                    prev_low = prev_t.lower()
+                    if wt_low != prev_low and (wt_low in prev_low or prev_low in wt_low):
+                        warnings.append(
+                            f"step {src_idx}: SPA substring trap risk — wait title '{wt_val}' overlaps "
+                            f"earlier wait '{prev_t}'; use a unique substring or exclude_title/title_regex hint."
+                        )
+                        break
+                seen_title_waits.append(wt_val)
             batch_steps.append(pw)
-            step_map.append(
-                {
-                    "batch_index": len(batch_steps) - 1,
-                    "source_step_index": src_idx,
-                    "kind": "post_condition",
-                    "anchor_tried": audit["selected"],
-                    "fallback_candidates": audit["fallback_candidates"],
-                    "wait_condition": {k: v for k, v in pw.items() if k != "action"},
-                }
-            )
+            sm_entry: dict[str, Any] = {
+                "batch_index": len(batch_steps) - 1,
+                "source_step_index": src_idx,
+                "kind": "post_condition",
+                "anchor_tried": audit["selected"],
+                "fallback_candidates": audit["fallback_candidates"],
+                "wait_condition": {k: v for k, v in pw.items() if k != "action"},
+            }
+            if exclude_title:
+                sm_entry["exclude_title"] = exclude_title
+            if title_regex:
+                sm_entry["title_regex"] = title_regex
+            step_map.append(sm_entry)
 
     if macro.get("post_condition"):
         macro_pc = _substitute_str(str(macro["post_condition"]), ctx)
@@ -544,6 +608,7 @@ def win_gui_run_macro(
     confirm: bool = False,
     available_anchors: Iterable[str] | None = None,
     active_window_rect: Sequence[int] | None = None,
+    keyboard_layout: str | None = None,
     expected_layout_hash: str | None = None,
     want_shot: bool = False,
     coordinator: ConcurrencyCoordinator | None = None,
@@ -569,6 +634,7 @@ def win_gui_run_macro(
                     strict_process_guard=strict_process_guard,
                     allow_destructive=allow_destructive,
                     confirm=confirm,
+                    keyboard_layout=keyboard_layout,
                     expected_layout_hash=expected_layout_hash,
                     want_shot=want_shot,
                 )
@@ -603,6 +669,7 @@ def win_gui_run_macro(
                 strict_process_guard=strict_process_guard,
                 allow_destructive=allow_destructive,
                 confirm=confirm,
+                keyboard_layout=keyboard_layout,
                 expected_layout_hash=expected_layout_hash,
                 want_shot=want_shot,
             )

@@ -154,3 +154,20 @@ def test_save_load_list_and_merge(tmp_path):
 
     with pytest.raises(ValueError):
         save_profile({"schema_version": "1.0"}, profiles_dir=tmp_path)
+
+
+def test_schema_accepts_layout_sensitive_and_spa_hints():
+    prof = _sample_profile()
+    prof["hotkeys"]["go_to_file"] = {
+        "combo": "t",
+        "layout_sensitive": True,
+        "source": "manual",
+        "confidence": 1.0,
+    }
+    prof["macros"]["spa_nav"] = {
+        "steps": [
+            {"action": "key", "combo": "t", "layout_sensitive": True},
+            {"action": "key", "combo": "Alt+Left", "expect_window": "Apartman36/win-ssh-gui", "exclude_title": "Pull requests", "title_regex": "^Apartman36/"},
+        ]
+    }
+    assert validate_profile(prof) == []

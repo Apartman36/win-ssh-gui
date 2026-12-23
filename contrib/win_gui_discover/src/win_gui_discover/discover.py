@@ -23,6 +23,56 @@ from .uia_probe import probe_window_uia
 
 ProbeFn = Callable[..., dict[str, Any]]
 
+_BROWSER_PROCESSES: frozenset[str] = frozenset(
+    {
+        "firefox",
+        "chrome",
+        "msedge",
+        "brave",
+        "opera",
+        "vivaldi",
+        "zen",
+        "waterfox",
+        "chromium",
+    }
+)
+
+_BROWSER_CONTEXT_MENU_LABELS: frozenset[str] = frozenset(
+    {
+        "open link in new tab",
+        "open link in new window",
+        "open link in new private window",
+        "open link in incognito window",
+        "save link as",
+        "copy link",
+        "copy link address",
+        "bookmark link",
+        "save image as",
+        "copy image",
+        "copy image address",
+        "inspect",
+        "inspect element",
+    }
+)
+
+
+def _is_hidden_context_menu_item(raw: dict[str, Any]) -> bool:
+    """Detect offscreen/zero-rect browser context-menu items that clutter UIA snapshots."""
+    if raw.get("role") != "MenuItem":
+        return False
+    rect = raw.get("rect")
+    zero_rect = (
+        isinstance(rect, list)
+        and len(rect) == 4
+        and (rect[2] <= 0 or rect[3] <= 0)
+    )
+    if raw.get("offscreen") and zero_rect and not raw.get("accelerator_key"):
+        return True
+    name_norm = str(raw.get("name", "")).strip().rstrip(".\u2026").lower()
+    if zero_rect and name_norm in _BROWSER_CONTEXT_MENU_LABELS:
+        return True
+    return False
+
 
 def _rect_valid(rect: Any) -> bool:
     return (
@@ -323,6 +373,7 @@ def win_gui_discover(
     extra_deny_patterns: Sequence[str] = (),
     allow_labels: Iterable[str] = (),
     existing_profile: dict[str, Any] | None = None,
+    filter_hidden_context_menus: bool = True,
     coordinator: ConcurrencyCoordinator | None = None,
     agent_id: str = "default",
 ) -> dict[str, Any]:
@@ -363,6 +414,7 @@ def win_gui_discover(
             extra_deny_patterns=extra_deny_patterns,
             allow_labels=allow_labels,
             existing_profile=existing_profile,
+            filter_hidden_context_menus=filter_hidden_context_menus,
         )
 
 
@@ -382,6 +434,7 @@ def _run_discover_locked(
     extra_deny_patterns: Sequence[str],
     allow_labels: Iterable[str],
     existing_profile: dict[str, Any] | None,
+    filter_hidden_context_menus: bool,
 ) -> dict[str, Any]:
     warnings: list[str] = []
     status = backend.call("win_gui_status", {})
@@ -446,10 +499,34 @@ def _run_discover_locked(
         }
 
     base_elements = list(uia_resp.get("elements") or [])
+    filtered_hidden_menu_items = 0
+    if filter_hidden_context_menus:
+        kept_base = []
+        for el in base_elements:
+            if _is_hidden_context_menu_item(el):
+                filtered_hidden_menu_items += 1
+            else:
+                kept_base.append(el)
+        base_elements = kept_base
+
     if uia_resp.get("timed_out"):
         warnings.append("win_gui_uia timed out before completing traversal (partial results)")
     if uia_resp.get("truncated"):
-        warnings.append("win_gui_uia truncated at max element limit")
+        warnings.append(
+            f"win_gui_uia truncated at {len(uia_resp.get('elements') or [])} element(s) "
+            "(requested max=" + str(max_elements) + ")"
+        )
+
+    is_browser = target_process.lower() in _BROWSER_PROCESSES
+    dom_elements_found = sum(
+        1 for el in base_elements if el.get("role") in ("Document", "Hyperlink", "DataItem", "ListItem")
+    )
+    if is_browser and dom_elements_found == 0:
+        warnings.append(
+            f"browser process '{target_process}' exposed 0 web DOM elements in win_gui_uia"
+            + (" (truncated at UIA cap)" if uia_resp.get("truncated") else "")
+            + "; prefer relative_coords anchors and layout-independent hotkeys (Ctrl+F, Alt+Left) over UIA."
+        )
 
     # L1b: optional direct UIAutomationClient enrichment (AcceleratorKey, AccessKey, HelpText, ClassName).
     probe_elements: list[dict[str, Any]] = []
@@ -829,6 +906,14 @@ def _run_discover_locked(
             "controls": len(profile["controls"]),
             "macros": len(profile["macros"]),
             "uia_enriched": bool(probe_elements),
+            "filtered_hidden_menu_items": filtered_hidden_menu_items,
+            "is_browser": is_browser,
+            "dom_elements_found": dom_elements_found,
+            "recommended_anchor_order": (
+                ["api_cli", "hotkey", "relative_coords", "vision", "uia"]
+                if (is_browser and dom_elements_found == 0)
+                else list(DEFAULT_ANCHOR_FALLBACK_ORDER)
+            ),
         },
         "warnings": warnings,
     }
