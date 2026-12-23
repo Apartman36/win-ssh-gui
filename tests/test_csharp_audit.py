@@ -1,7 +1,9 @@
 """Static audit of windows/win-ssh-gui.cs for v3.1.0 features, packaging & C# 5 compatibility."""
 import json
+import os
 import py_compile
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -351,7 +353,8 @@ class TestCSharpV20Audit(unittest.TestCase):
     def test_bench_e2e_script_sanitized_and_compilable(self):
         bench = REPO_ROOT / "scripts" / "bench_e2e.py"
         self.assertTrue(bench.is_file(), "scripts/bench_e2e.py must exist")
-        py_compile.compile(str(bench), doraise=True)
+        with tempfile.TemporaryDirectory() as td:
+            py_compile.compile(str(bench), cfile=os.path.join(td, "bench_e2e.pyc"), doraise=True)
         txt = bench.read_text(encoding="utf-8")
         for forbidden in ("/home/anton", "sarychev", "hoh-laptop", "id_ed25519_laptop"):
             self.assertNotIn(forbidden, txt.lower(), f"Personal string {forbidden!r} found in scripts/bench_e2e.py")
@@ -546,7 +549,39 @@ class TestCSharpV20Audit(unittest.TestCase):
         ):
             self.assertIn(tok, pub, f"Missing {tok!r} in publish-pypi.yml")
 
-        py_compile.compile(str(REPO_ROOT / "win_ssh_gui" / "recipes.py"), doraise=True)
+        with tempfile.TemporaryDirectory() as td:
+            py_compile.compile(str(REPO_ROOT / "win_ssh_gui" / "recipes.py"), cfile=os.path.join(td, "recipes.pyc"), doraise=True)
+
+    def test_docker_hygiene_ci_checkout_and_doc_sync(self):
+        pub = (REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml").read_text(encoding="utf-8")
+        self.assertGreaterEqual(
+            pub.count("persist-credentials: false"),
+            pub.count("uses: actions/checkout@"),
+            "Every actions/checkout in publish-pypi.yml should set persist-credentials: false",
+        )
+
+        dockerignore = (REPO_ROOT / ".dockerignore").read_text(encoding="utf-8")
+        lines = [line.strip() for line in dockerignore.splitlines() if line.strip() and not line.strip().startswith("#")]
+        self.assertIn(".git", lines)
+        self.assertIn(".github/*", lines)
+        self.assertIn("!.github/requirements-docker.txt", lines)
+        self.assertIn("assets/", lines)
+        self.assertIn("tests/", lines)
+
+        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("USER appuser", dockerfile)
+        self.assertNotIn("chown -R appuser", dockerfile, "Dockerfile should keep editable /app read-only for appuser")
+
+        cs_src = (REPO_ROOT / "windows" / "win-ssh-gui.cs").read_text(encoding="utf-8")
+        m_entries = re.search(r"private const int MAX_ENTRIES\s*=\s*(\d+);", cs_src)
+        self.assertIsNotNone(m_entries, "Missing ReqDedupCache MAX_ENTRIES constant in win-ssh-gui.cs")
+        max_entries_str = f"{m_entries.group(1)} entries"
+        spec = (REPO_ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8")
+        sec = (REPO_ROOT / "docs" / "SECURITY.md").read_text(encoding="utf-8")
+        self.assertIn(max_entries_str, spec, f"docs/SPEC.md ReqDedupCache count should match {max_entries_str!r}")
+        self.assertIn(max_entries_str, sec, f"docs/SECURITY.md ReqDedupCache count should match {max_entries_str!r}")
+        self.assertNotIn("Chebyshev", spec, "docs/SPEC.md should document Euclidean cursor kill-switch distance")
+        self.assertIn("Euclidean", spec)
 
     def test_csharp_clipboard_privacy_bitmap_dispose_bg_annot_and_action_norm(self):
         # 1. SetClipboardTextNoHistory sets ExcludeClipboardContentFromMonitorProcessing when excludeMonitor is true

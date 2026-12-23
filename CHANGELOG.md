@@ -7,6 +7,23 @@
   - Disposed `ClipboardSnapshot.ClonedImage` on exception inside `CaptureClipboardOnSta()` to prevent a GDI `Bitmap` leak if writing to the clipboard throws.
   - Guarded foreground `_annotMap` / `_annotHwnd` cache updates in `AnnotateBitmapWithUia()` so annotated background `PrintWindow` shots (`shot --window ... --annotate`) do not overwrite the foreground click-by-index cache.
   - Normalized `action` (`Trim().ToLowerInvariant()`) in `HandleClientWorker()` so uppercase/whitespace `"SHUTDOWN"` properly skips `ReqDedupCache` and closes the connection.
+- **Docker Build Hygiene, CI Token Hardening & Doc Sync (`.dockerignore`, `Dockerfile`, `.github/workflows/publish-pypi.yml`, `docs/SPEC.md`, `docs/SECURITY.md`):**
+  - Added `.dockerignore` excluding `.git`, `.github/*` (keeping `!.github/requirements-docker.txt`), `assets/`, `benchmarks/`, `docs/`, `scripts/`, `tests/`, and build artifacts from the Docker build context and image.
+  - Removed `chown -R appuser:appuser /app` from `Dockerfile` so the editable `/app` source tree stays root-owned read-only at runtime under `USER appuser`.
+  - Added `persist-credentials: false` to `actions/checkout` steps in `.github/workflows/publish-pypi.yml`.
+  - Aligned `docs/SPEC.md` and `docs/SECURITY.md` with `windows/win-ssh-gui.cs` (`ReqDedupCache` `64 entries`, Euclidean physical kill-switch distance).
+- **MCP Policy Hardening (`mcp/win_ssh_gui_mcp.py`):**
+  - Closed `--disable-tools` bypasses across secondary capabilities: `want_shot` now checks `win_gui_shot`, `annotate`/`shot_annotate`/`wait_for(uia_text)` check `win_gui_uia`, `type(paste=true)` checks `win_gui_clipboard`, and `batch` step checks fail closed against C# `Convert.ToBoolean`/`Convert.ToInt64` coercions (e.g. string/float/bool `uia_index` or `want_shot`).
+  - Fixed `win_gui_wait_for(frame_change=true, want_shot=true)` overwriting `wait_for`'s `max_width` by writing `shot_max_width` for `wait_for` post-shots.
+  - Added bounded `MAX_MCP_LINE_BYTES` (4 MB) stdio line reading to prevent unbounded memory growth on malformed input.
+- **Opt-In `--recipes` Hardening (`win_ssh_gui/recipes.py`):**
+  - Preserved native `int`/`float`/`bool` types for exact whole-string `"{param}"` placeholders (while keeping embedded placeholders non-recursive strings).
+  - Enforced `MAX_COMPILED_RECIPE_BYTES` (1 MB) on expanded recipes against memory amplification, rejected Windows reserved device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1..9`, `LPT1..9`), rejected non-finite floats (`NaN`/`Infinity`, `allow_nan=False`), and normalized relative `recipes_dir` paths before ancestor symlink checks.
+- **CLI & Test Reliability (`cli/win-ssh-gui`, `tests/test_csharp_audit.py`):**
+  - Wrapped `save_embedded_image()` failures in `main()` to return structured JSON + exit 1 instead of raw tracebacks.
+  - Avoided closing `proc.stdout`/`proc.stderr` while `_PipeStreamReader`/`_StderrDrainer` threads are still alive (FD-reuse race).
+  - Enforced full ancestor `_ensure_path_no_reparse_points()` checks on `local_dir`, `exe_path`, `tmp_exe`, and `tok_path` in `cmd_init_local()`.
+  - Passed temporary `cfile` paths to `py_compile.compile()` in `tests/test_csharp_audit.py` so the test suite passes cleanly on read-only checkouts.
 - **Head-to-Head Windows 11 Benchmarks & Docs (`README.md`, `docs/BENCHMARKS.md`):**
   - Replaced the preliminary comparison table in `README.md` with reproducible same-hardware Windows 11 (`2560x1440`, `ru-RU` layout, WinForms TCP oracle) head-to-head measurements (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`) and added the full methodology, RSS/Private memory breakdown, telemetry audit, and honest trade-offs section to `docs/BENCHMARKS.md`.
   - Temporarily removed the `PyPI Downloads` badge from `README.md` while pypistats indexes the newly published package.

@@ -118,7 +118,8 @@ def _is_reparse_or_symlink(path: Path) -> bool:
 
 def _ensure_path_no_reparse_points(path: Path) -> None:
     """Refuse symlinks/junctions on target path and owned parent directories."""
-    if _is_reparse_or_symlink(path):
+    abs_path = Path(os.path.abspath(str(path)))
+    if _is_reparse_or_symlink(abs_path):
         raise RuntimeError(f"Refusing symlink/junction path: {path}")
     stop_roots = set()
     for base in (Path.home(), Path(tempfile.gettempdir())):
@@ -130,7 +131,7 @@ def _ensure_path_no_reparse_points(path: Path) -> None:
     if lad:
         stop_roots.add(os.path.normcase(lad))
 
-    cur = path.parent
+    cur = abs_path.parent
     checked = 0
     while cur and cur != cur.parent and checked < 16:
         norm = os.path.normcase(str(cur))
@@ -605,6 +606,9 @@ class _PipeStreamReader:
                 except queue.Empty:
                     pass
 
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
     def close(self, join_timeout: float = 0.0) -> None:
         self._closed.set()
         while True:
@@ -679,6 +683,9 @@ class _StderrDrainer:
                         del self._buf[:-self._max_bytes]
         except (OSError, ValueError):
             pass
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
 
     def close(self, join_timeout: float = 0.0) -> None:
         self._closed.set()
@@ -774,12 +781,16 @@ class PersistentClient:
                 reader.close(join_timeout=0.2)
             if drainer is not None:
                 drainer.close(join_timeout=0.2)
-            for strm in (proc.stdout, proc.stderr):
-                if strm is not None:
-                    try:
-                        strm.close()
-                    except OSError:
-                        pass
+            if proc.stdout is not None and (reader is None or not reader.is_alive()):
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
+            if proc.stderr is not None and (drainer is None or not drainer.is_alive()):
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
         else:
             if drainer is not None:
                 drainer.close()
@@ -1466,22 +1477,20 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         return 1
 
     local_dir = Path(os.path.expanduser(cfg["local_dir"]))
-    if _is_reparse_or_symlink(local_dir):
-        if not quiet:
-            print(json.dumps({"ok": False, "error": f"Refusing symlink/junction local_dir: {local_dir}"}, ensure_ascii=False))
-        return 1
-    local_dir.mkdir(parents=True, exist_ok=True)
-
     exe_path = local_exe_path(cfg)
     tok_path = local_token_path(cfg)
-    if _is_reparse_or_symlink(tok_path):
+    tmp_exe = exe_path.with_name(exe_path.name + ".new")
+    try:
+        for p_check in (local_dir, exe_path, tmp_exe, tok_path):
+            _ensure_path_no_reparse_points(p_check)
+    except RuntimeError as exc:
         if not quiet:
-            print(json.dumps({"ok": False, "error": f"Refusing symlink/junction token_file: {tok_path}"}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
+    local_dir.mkdir(parents=True, exist_ok=True)
     tok_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Compile to temporary output FIRST so a compile error never kills an existing running listener
-    tmp_exe = exe_path.with_name(exe_path.name + ".new")
     cmd = [
         str(csc),
         "/nologo",
@@ -2392,7 +2401,11 @@ def main(argv=None) -> int:
             require_active_console=args.require_active_console,
         )
         if click_resp.get("ok") and args.shot:
-            save_embedded_image(click_resp, args.shot)
+            try:
+                save_embedded_image(click_resp, args.shot)
+            except Exception as exc:
+                click_resp["ok"] = False
+                click_resp["error"] = f"Failed to save screenshot: {exc}"
         elif "image" in click_resp:
             img = click_resp.pop("image", None)
             if isinstance(img, dict):
@@ -2524,7 +2537,11 @@ def main(argv=None) -> int:
 
     resp = send_request(cfg, payload, timeout=timeout)
     if resp.get("ok") and shot_dest:
-        save_embedded_image(resp, shot_dest)
+        try:
+            save_embedded_image(resp, shot_dest)
+        except Exception as exc:
+            resp["ok"] = False
+            resp["error"] = f"Failed to save screenshot: {exc}"
     elif "image" in resp:
         img = resp.pop("image", None)
         if isinstance(img, dict):
