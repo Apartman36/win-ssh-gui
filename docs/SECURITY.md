@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v2.5.0`)
+# Security Model & OS Boundaries (`v2.6.0`)
 
 ## Threat Model
 
@@ -24,19 +24,19 @@
 6. **Fail-closed lock-screen, UAC, elevation, hung-window & target guardrails:**
    - `IsLocked()` checks `OpenInputDesktop(0, false, DESKTOP_READOBJECTS)` + `GetUserObjectInformation(UOI_NAME) == "Default"` (< 0.02 ms, fail-closed on lock screen, UAC `Consent.exe` secure desktop, screensaver desktop, or disconnected session).
    - `CheckTargetWindowAccess` checks `IsHungAppWindow` (`target_hung` in ~3-6 ms) and `GetProcessIntegrityRid` (`target_elevated` for Admin/UIPI windows).
-   - `click`/`click_uia` support `expect_process` (`wrong_target` via `WindowFromPoint`); `focus(state="close")` refuses multi-window matches (`ambiguous_match` + `candidates`).
+   - `click`/`click_uia`/`drag`/`scroll`/`type`/`key` and top-level `batch` support global **`expect_process` / `expect_pid` / `expect_hwnd`** guardrails (`wrong_target` before input); `focus(state="close")` refuses multi-window matches (`ambiguous_match` + `candidates`); `title_regex` enforces a `200 ms` `RegexMatchTimeoutException` ReDoS timeout.
    - All 9 mutating actions (including `clipboard`) enforce `expected_layout_hash` (`stale_layout`) and `require_active_console` (`inactive_session`), non-weakening inside `batch`.
    - `click`/`drag`/`scroll` validate coordinates via `MonitorFromPoint(MONITOR_DEFAULTTONULL)` (`point_off_screen`), UIA skips password field values (`IsPasswordProperty`), and every `SendInput` verifies `sent == expected` (`input_blocked`).
 7. **Exactly-once safety & bounded anti-DoS limits:**
    - Every client request carries a UUID4 `req_id` deduplicated by the listener's bounded `ReqDedupCache` (256 entries / 16 MB / 60 s TTL); `TimeoutError` never retries mutating actions (`read_timeout`).
    - Incoming requests capped at `1 MB` (`request_too_large` closes stream), `5 s` pre-auth & per-line deadline (`read_timeout`), truncated EOF rejected (`truncated_request`), up to `32` concurrent clients (`server_busy`), unauthenticated errors immediately close connections, and `32 MB` client response cap on both local TCP and SSH pipes.
-   - `_captureLock` reuses two bounded 32bpp DIB surfaces (`+0` GDI leaks), `_uiaGate` caps concurrent UIA walks at 2 with `CUIAutomation8` 500 ms COM `TransactionTimeout` + outer `timeout_ms`, `batch` forbids nesting (`nested_batch`, 100-step cap) and `shutdown`, and `MouseDrag` guarantees mouse-up via `try/finally`.
+   - `_captureLock` reuses two bounded 32bpp DIB surfaces (`+0` GDI leaks), `_uiaGate` caps concurrent UIA walks at 2 with `CUIAutomation8` 500 ms COM `TransactionTimeout` + outer `timeout_ms`, `batch` forbids nesting (`nested_batch`, 100-step cap) and `shutdown`, releases `_inputLock` around `wait_for` steps (clamped `<= 15 s` / `60 s` cumulative wait budget), and `MouseDrag` guarantees mouse-up via `try/finally`.
 8. **MCP blast-radius policy controls & strict typing:**
    - `--read-only` exposes ONLY 5 read-only tools (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`).
    - `--disable-tools` hides & rejects named tools (`tool_disabled`), including per-step enforcement inside `win_gui_batch` and blocking `win_gui_type(uia_index>0)` when `win_gui_click` is disabled; `--require-active-console` enforces active-console checks on all 9 mutating tools (including `win_gui_clipboard`).
    - `FocusWindowPreserveState` guarantees `AttachThreadInput` detachment in `finally`, skips hung threads, and uses checked unassigned VK `0xE8` (never Alt `0x12`) only when required; it remains strictly non-elevated (`RunLevel Limited`) and never bypasses UIPI or UAC.
    - Strict type validation rejects `bool("false") -> True`, `str(None) -> "None"`, and invalid clipboard modes; unknown MCP tool names return JSON-RPC `-32602`.
-9. **Zero third-party binaries & zero telemetry:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**97.0 KB** `.exe`), launched as `Interactive` / `Limited`, with **zero** outbound network calls.
+9. **Zero third-party binaries & zero telemetry:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**99.5 KB** `<100 KB` `.exe`), launched as `Interactive` / `Limited`, with **zero** outbound network calls.
 
 ---
 

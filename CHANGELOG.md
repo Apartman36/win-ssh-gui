@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.6.0 — 2026-12-23
+Real-world reliability & safety release driven by a 5-hour IDE automation session (#15) plus L1 UIA hotkey discovery (#16) (**`99.5 KB` / `101,888` bytes `< 100 KB`** single-file C# `.exe`, `0` warnings under `csc.exe /warn:4 /warnaserror`, **122 unit tests**, **60/60 live Windows 11 local state-oracle checks PASS**, **`+0` GDI / `+0` USER / `+0` Handles / `+0` Threads** across 50-op stress burst):
+
+- **Global Target Guardrails (`expect_process`, `expect_pid`, `expect_hwnd`):**
+  - Extended `expect_process` and added `expect_pid` / `expect_hwnd` across **`type`, `key`, `scroll`, `drag`** (in addition to `click` and `click_uia`) AND top-level **`win_gui_batch`** (inherited by every input step in the batch unless explicitly overridden on a step).
+  - Checks target window identity before input (`WindowFromPoint` -> `GA_ROOT` on point actions; `GetForegroundWindow` on `type`/`key`), failing closed with `error_code: "wrong_target"`, full `hit{process,pid,title,hwnd}`, expected fields, and actionable `hint`.
+  - Exposed `active_hwnd` in `screen` and `hwnd` in `status.windows` and `focus.focused` so agents can pin exact handles effortlessly.
+- **Conditional `wait_for` Inside `win_gui_batch` (Deadlock-Free, Non-Blocking `_inputLock`):**
+  - `win_gui_batch` now releases `_inputLock` while running `wait_for` steps (re-acquiring cleanly before subsequent mutating steps with guaranteed `finally` release), clamps per-step `timeout_ms <= 15000` ms, enforces a 60 s cumulative batch wait budget, and respects `--disable-tools win_gui_wait_for`.
+- **Structured Window Selectors (`process`, `title_regex`, `exclude_title`, `hwnd`):**
+  - Added structured selectors across **`focus`, `shot` (occluded `PrintWindow`), and `wait_for`** while keeping full backward compatibility with string `query` / `window` / `window_title` / `active_window`.
+  - `title_regex` compiles with `RegexOptions.IgnoreCase` and a strict **`TimeSpan.FromMilliseconds(200)`** match timeout (ReDoS protection, returning `invalid_argument` on invalid syntax or timeout).
+- **Explicit `clipboard` Set Verification & Reliable Long Quoted Path Entry:**
+  - `clipboard` (`mode: "set"`) now verifies the write via STA readback and returns **`clipboard_len`** and **`verified: true`** (both directly and inside `batch`, eliminating misleading empty `"clipboard_text": ""`).
+  - Added 5 ms chunk pacing between 64-char `SendUnicodeText` bursts and exposed `paste`, `paste_delay_ms`, `clear`, and `press_enter` directly in the `win_gui_batch` MCP step schema (with 100% Glama-A parameter descriptions).
+- **L1 Hotkey Discovery in `CUIAutomation8` (`uia`):**
+  - Added `UIA_AcceleratorKeyPropertyId` (`30006` -> `accelerator_key`, e.g. `CTRL+O`) and `UIA_AccessKeyPropertyId` (`30007` -> `access_key`, e.g. `Alt+o`) to both native `CUIAutomation8` and managed UIA cache walks, omitting empty keys to keep JSON payloads lean.
+
 ## 2.5.0 — 2026-12-22
 Major Win32 perception/reliability upgrade, strict v2-only mutual HMAC security default, exactly-once `req_id` deduplication, MCP `2025-11-25` ergonomics, and multi-app live Windows 11 stress verification (**`97.0 KB` / `99,328` bytes `< 100 KB`** single-file C# `.exe`, `0` warnings under `csc.exe /warn:4 /warnaserror`, **112 unit tests**, **55/55 live Windows 11 local checks + 4/4 live SSH checks PASS**, **`+0` GDI / `+0` USER / `+0` threads** across 50-op stress burst):
 

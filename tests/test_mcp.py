@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v2.5.0 14 tools, outputSchema/structuredContent, Glama TDQS schemas & hints)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v2.6.0 14 tools, global target guards, window selectors, batch wait_for & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -69,7 +69,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "2.5.0")
+        self.assertEqual(self.mcp.VERSION, "2.6.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -310,7 +310,7 @@ class TestMcpServerV20(unittest.TestCase):
                 lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
                 self.assertEqual(len(lines), 7)
                 self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.5.0")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.6.0")
                 self.assertIn("instructions", lines[0]["result"])
                 self.assertIn("shot_rect", lines[0]["result"]["instructions"])
                 self.assertEqual(lines[1]["result"], {})
@@ -343,7 +343,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.5.0")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.6.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -726,6 +726,114 @@ class TestMcpServerV20(unittest.TestCase):
         self.mcp.configure_runtime(local=True, allow_v1_fallback=True)
         cfg = self.mcp._get_cached_config(self.mcp._get_cli_module())
         self.assertTrue(cfg["allow_v1_fallback"])
+
+    def test_v260_global_expect_target_on_all_input_tools_and_batch(self):
+        cli = self.mcp._get_cli_module()
+        cases = [
+            ("win_gui_click", {"x": 50, "y": 60}, "click"),
+            ("win_gui_click_uia", {"query": "OK"}, "click_uia"),
+            ("win_gui_drag", {"x1": 10, "y1": 20, "x2": 30, "y2": 40}, "drag"),
+            ("win_gui_scroll", {"x": 100, "y": 200, "delta": -120}, "scroll"),
+            ("win_gui_type", {"text": "hello"}, "type"),
+            ("win_gui_key", {"combo": "Ctrl+S"}, "key"),
+            ("win_gui_batch", {"steps": [{"action": "type", "text": "abc", "paste": True, "clear": True, "press_enter": True}]}, "batch"),
+        ]
+        for tool_name, base_args, expected_act in cases:
+            with self.subTest(tool=tool_name):
+                sent = []
+                args = dict(base_args)
+                args.update({"expect_process": "AnyLogic", "expect_pid": 4321, "expect_hwnd": 98765})
+                with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+                    ok, _ = self.mcp.dispatch_tool(tool_name, args)
+                self.assertTrue(ok)
+                self.assertEqual(sent[0]["action"], expected_act)
+                self.assertEqual(sent[0]["expect_process"], "AnyLogic")
+                self.assertEqual(sent[0]["expect_pid"], 4321)
+                self.assertEqual(sent[0]["expect_hwnd"], 98765)
+
+        for tool_name, bad_args in (
+            ("win_gui_type", {"text": "hi", "expect_pid": -1}),
+            ("win_gui_key", {"combo": "Enter", "expect_hwnd": True}),
+            ("win_gui_scroll", {"x": 1, "y": 2, "expect_process": 123}),
+            ("win_gui_drag", {"x1": 1, "y1": 2, "x2": 3, "y2": 4, "expect_hwnd": -10}),
+            ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 10}], "expect_pid": "42"}),
+        ):
+            with self.subTest(bad=tool_name, args=bad_args):
+                ok_b, blocks = self.mcp.dispatch_tool(tool_name, bad_args)
+                self.assertFalse(ok_b)
+                self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+    def test_v260_structured_window_selectors_focus_shot_wait_for(self):
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok_f, _ = self.mcp.dispatch_tool("win_gui_focus", {"process": "AnyLogic", "title_regex": "^AnyLogic", "exclude_title": "Errors", "hwnd": 555})
+            ok_s1, _ = self.mcp.dispatch_tool("win_gui_shot", {"window": "Calculator"})
+            ok_s2, _ = self.mcp.dispatch_tool("win_gui_shot", {"process": "AnyLogic", "title_regex": "Model", "exclude_title": "Open", "hwnd": 555})
+            ok_w, _ = self.mcp.dispatch_tool("win_gui_wait_for", {"process": "explorer", "title_regex": "^Run$", "exclude_title": "Error", "timeout_ms": 3000})
+        self.assertTrue(all((ok_f, ok_s1, ok_s2, ok_w)))
+        self.assertEqual(sent[0]["process"], "AnyLogic")
+        self.assertNotIn("query", sent[0])
+        self.assertEqual(sent[0]["title_regex"], "^AnyLogic")
+        self.assertEqual(sent[0]["exclude_title"], "Errors")
+        self.assertEqual(sent[0]["hwnd"], 555)
+        self.assertEqual(sent[1]["window"], "Calculator")
+        self.assertEqual(sent[2]["process"], "AnyLogic")
+        self.assertEqual(sent[2]["title_regex"], "Model")
+        self.assertEqual(sent[2]["exclude_title"], "Open")
+        self.assertEqual(sent[3]["process"], "explorer")
+        self.assertEqual(sent[3]["title_regex"], "^Run$")
+        self.assertEqual(sent[3]["exclude_title"], "Error")
+
+        for tool_name, bad_args in (
+            ("win_gui_focus", {}),
+            ("win_gui_focus", {"exclude_title": "Errors"}),
+            ("win_gui_focus", {"process": "notepad", "hwnd": -1}),
+            ("win_gui_shot", {"exclude_title": "Errors"}),
+            ("win_gui_wait_for", {"exclude_title": "Errors"}),
+        ):
+            with self.subTest(bad=tool_name, args=bad_args):
+                ok_b, blocks = self.mcp.dispatch_tool(tool_name, bad_args)
+                self.assertFalse(ok_b)
+                self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+    def test_v260_batch_wait_for_policy_and_full_batch_step_schema_descriptions(self):
+        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_wait_for")
+        cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("disabled wait_for step must not send")):
+            ok, blocks = self.mcp.dispatch_tool("win_gui_batch", {
+                "steps": [
+                    {"action": "key", "combo": "Win+R"},
+                    {"action": "wait_for", "active_window": "Run", "timeout_ms": 3000},
+                ],
+            })
+        self.assertFalse(ok)
+        self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "tool_disabled")
+
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        step_props = tools_by_name["win_gui_batch"]["inputSchema"]["properties"]["steps"]["items"]["properties"]
+        for req_step_prop in (
+            "paste", "paste_delay_ms", "clear", "press_enter",
+            "expect_process", "expect_pid", "expect_hwnd",
+            "window_title", "active_window", "uia_text", "frame_change", "timeout_ms", "poll_ms",
+            "process", "title_regex", "exclude_title", "hwnd", "mode",
+        ):
+            self.assertIn(req_step_prop, step_props)
+            self.assertTrue(step_props[req_step_prop].get("description"), f"step.{req_step_prop} missing description")
+
+        for tname in ("win_gui_click", "win_gui_click_uia", "win_gui_drag", "win_gui_scroll", "win_gui_type", "win_gui_key", "win_gui_batch"):
+            props = tools_by_name[tname]["inputSchema"]["properties"]
+            for k in ("expect_process", "expect_pid", "expect_hwnd"):
+                self.assertIn(k, props, f"{tname} missing {k}")
+                self.assertTrue(props[k].get("description"))
+
+        cb_out = tools_by_name["win_gui_clipboard"]["outputSchema"]["properties"]
+        self.assertIn("clipboard_len", cb_out)
+        self.assertIn("verified", cb_out)
+        self.assertTrue(cb_out["clipboard_len"].get("description"))
+        self.assertTrue(cb_out["verified"].get("description"))
+        self.assertIn("accelerator_key", tools_by_name["win_gui_uia"]["description"])
+        self.assertIn("access_key", tools_by_name["win_gui_uia"]["description"])
 
 
 if __name__ == "__main__":

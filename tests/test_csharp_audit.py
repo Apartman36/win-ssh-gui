@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v2.5.0 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v2.6.0 features, packaging & C# 5 compatibility."""
 import py_compile
 import re
 import unittest
@@ -29,18 +29,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "2.5.0"', pyproject)
-        self.assertIn('__version__ = "2.5.0"', pkg_init)
-        self.assertIn('VERSION = "2.5.0"', cli_src)
-        self.assertIn('VERSION = "2.5.0"', mcp_src)
-        self.assertIn('private const string VERSION = "2.5.0";', self.src)
+        self.assertIn('version = "2.6.0"', pyproject)
+        self.assertIn('__version__ = "2.6.0"', pkg_init)
+        self.assertIn('VERSION = "2.6.0"', cli_src)
+        self.assertIn('VERSION = "2.6.0"', mcp_src)
+        self.assertIn('private const string VERSION = "2.6.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "2.5.0";',
+            'private const string VERSION = "2.6.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -424,6 +424,66 @@ class TestCSharpV20Audit(unittest.TestCase):
             "IsHungAppWindow",
             '"target_elevated"',
             "PrintWindow",
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
+
+    def test_v260_global_expect_target_and_batch_propagation(self):
+        for tok in (
+            "VerifyTargetExpectations",
+            '"expect_pid"',
+            '"expect_hwnd"',
+            '"expected_pid"',
+            '"expected_hwnd"',
+            '"active_hwnd"',
+            "IsTargetGuardedAction",
+            "batchExpProc",
+            "batchExpPid",
+            "batchExpHwnd",
+            "PerformPointHitCheck(dragX1, dragY1, req, resp)",
+            "PerformPointHitCheck(scrollX, scrollY, req, resp)",
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
+
+    def test_v260_wait_for_in_batch_unlocks_input_lock_and_clamps_timeout(self):
+        for tok in (
+            "MAX_BATCH_WAIT_STEP_MS = 15000",
+            "MAX_BATCH_WAIT_TOTAL_MS = 60000",
+            'action != "batch"',
+            "Monitor.Exit(_inputLock); batchLockHeld = false;",
+            "finally { if (batchLockHeld) Monitor.Exit(_inputLock); }",
+            "AttachPostAction(req, resp, batchDepth);",
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
+
+    def test_v260_structured_window_selectors_and_redos_safe_regex(self):
+        for tok in (
+            "using System.Text.RegularExpressions;",
+            "class WindowSelector",
+            "CompileTitleRegex",
+            "RegexOptions.IgnoreCase",
+            "TimeSpan.FromMilliseconds(200)",
+            "RegexMatchTimeoutException",
+            "ParseWindowSelector",
+            '"title_regex"',
+            '"exclude_title"',
+        ):
+            with self.subTest(token=tok):
+                self.assertIn(tok, self.src)
+
+    def test_v260_clipboard_verified_len_and_uia_accelerator_access_keys(self):
+        for tok in (
+            "SetClipboardVerified",
+            '"clipboard_len"',
+            '"verified"',
+            "30006, 30007",
+            '"accelerator_key"',
+            '"access_key"',
+            "AutomationElement.AcceleratorKeyProperty",
+            "AutomationElement.AccessKeyProperty",
+            "Thread.Sleep(5);",
         ):
             with self.subTest(token=tok):
                 self.assertIn(tok, self.src)

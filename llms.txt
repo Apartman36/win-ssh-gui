@@ -1,6 +1,6 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + 14-tool MCP server, v2.5.0) working locally (`--local`, ~1 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <100 KB (97.0 KB) C# `.exe` compiled via Windows' built-in `csc.exe`.
+> Zero-dependency Windows 10/11 desktop automation (CLI + 14-tool MCP server, v2.6.0) working locally (`--local`, ~1 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <100 KB (99.5 KB) C# `.exe` compiled via Windows' built-in `csc.exe`.
 
 ## Quickstart
 
@@ -15,8 +15,8 @@
 
 1. Call `win_gui_status` to inspect `locked`, `layout_hash`, monitors with DPI, caret focus, and up to 30 open windows.
 2. Call `win_gui_shot(annotate=true)` for a physical-pixel screenshot with Set-of-Marks `[1..N]` UIA badges and `annotation_id` (or `win_gui_shot(window="...")` to capture an occluded background window via `PrintWindow` without stealing focus).
-3. Act with `win_gui_click(uia_index=N, annotation_id=..., expect_process=..., expected_layout_hash=..., want_shot=true)`, `win_gui_click_uia`, `win_gui_type`, `win_gui_key`, `win_gui_scroll(delta, delta_x)`, `win_gui_drag`, or `win_gui_focus`.
-4. Use `win_gui_wait_for` for async window/UIA/frame conditions instead of sleep loops, and `win_gui_batch` (1..100 steps, fail-fast) for multi-step flows needing no vision between steps.
+3. Act with `win_gui_click(uia_index=N, annotation_id=..., expect_process=..., expect_pid=..., expect_hwnd=..., expected_layout_hash=..., want_shot=true)`, `win_gui_click_uia`, `win_gui_type(paste=true for long quoted paths)`, `win_gui_key`, `win_gui_scroll(delta, delta_x)`, `win_gui_drag`, or `win_gui_focus(process=..., title_regex=..., exclude_title=..., hwnd=...)`.
+4. Use `win_gui_wait_for` (standalone or as conditional steps inside `win_gui_batch`, clamped `<= 15 s` without holding `_inputLock`) for async window/UIA/frame conditions instead of sleep loops, and top-level `expect_process`/`expect_pid`/`expect_hwnd` on `win_gui_batch` (1..100 steps, fail-fast) to guard every input step.
 5. Convert downscaled image coordinates to physical screen pixels: `screen_x = shot_rect[0] + image_x * scale_x`, `screen_y = shot_rect[1] + image_y * scale_y`.
 
 ## MCP Tools (14)
