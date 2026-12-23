@@ -562,9 +562,17 @@ namespace WinSshGui
             }
             catch (Exception) { }
 
-            if (string.IsNullOrEmpty(textToSet)) Clipboard.Clear();
-            else Win32.SetClipboardTextNoHistory(textToSet);
-            seqAfter = Win32.GetClipboardSequenceNumber();
+            try
+            {
+                if (string.IsNullOrEmpty(textToSet)) Clipboard.Clear();
+                else Win32.SetClipboardTextNoHistory(textToSet, true);
+                seqAfter = Win32.GetClipboardSequenceNumber();
+            }
+            catch (Exception)
+            {
+                if (s.ClonedImage != null) { try { s.ClonedImage.Dispose(); } catch (Exception) { } s.ClonedImage = null; }
+                throw;
+            }
             return s;
         }
 
@@ -606,7 +614,7 @@ namespace WinSshGui
                 case OP_CLIP_SET:
                     string toSet = item.Text ?? "";
                     if (toSet.Length == 0) Clipboard.Clear();
-                    else Clipboard.SetText(toSet, TextDataFormat.UnicodeText);
+                    else Win32.SetClipboardTextNoHistory(toSet, false);
                     item.Result = string.Equals(Clipboard.ContainsText() ? Clipboard.GetText(TextDataFormat.UnicodeText) : "", toSet, StringComparison.Ordinal);
                     break;
                 case OP_CLIP_SAVE_SET:
@@ -925,10 +933,11 @@ namespace WinSshGui
             return cfExclude != 0u && IsClipboardFormatAvailable(cfExclude);
         }
 
-        public static void SetClipboardTextNoHistory(string text)
+        public static void SetClipboardTextNoHistory(string text, bool excludeMonitor)
         {
             DataObject dobj = new DataObject();
             dobj.SetText(text ?? "", TextDataFormat.UnicodeText);
+            if (excludeMonitor) dobj.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
             dobj.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
             dobj.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
             Clipboard.SetDataObject(dobj, true, 5, 25);
@@ -1754,7 +1763,7 @@ namespace WinSshGui
                             if (req == null && resp == null) { resp = MakeFail("invalid_argument", "Invalid JSON"); closeAfter = true; }
                             else if (req != null)
                             {
-                                action = GetStr(req, "action", "");
+                                action = GetStr(req, "action", "").Trim().ToLowerInvariant();
                                 if (GetBool(req, "keep_alive")) keepAlive = true;
                                 if (action == "auth_challenge")
                                 {
@@ -2256,7 +2265,7 @@ namespace WinSshGui
 
         private static List<Dictionary<string, object>> AnnotateBitmapWithUia(
             Bitmap outBmp, Rectangle bounds, double sx, double sy,
-            List<Dictionary<string, object>> uiaElems, IntPtr fgHwnd, string layoutHash, out string annotId)
+            List<Dictionary<string, object>> uiaElems, IntPtr fgHwnd, string layoutHash, bool updateCache, out string annotId)
         {
             annotId = RandHex(4);
             var indexed = new List<Dictionary<string, object>>();
@@ -2322,9 +2331,12 @@ namespace WinSshGui
                 }
             }
 
-            lock (_annotationLock)
+            if (updateCache)
             {
-                _annotId = annotId; _annotHwnd = fgHwnd; _annotLayout = layoutHash; _annotTime = DateTime.UtcNow; _annotMap = byIndex;
+                lock (_annotationLock)
+                {
+                    _annotId = annotId; _annotHwnd = fgHwnd; _annotLayout = layoutHash; _annotTime = DateTime.UtcNow; _annotMap = byIndex;
+                }
             }
             return indexed;
         }
@@ -2479,10 +2491,11 @@ namespace WinSshGui
                 {
                     if (annotate && uiaForAnnotate != null)
                     {
+                        bool cacheAnnot = (bgWin == null || bgWin.Hwnd == Win32.GetForegroundWindow());
                         string annotationId;
-                        List<Dictionary<string, object>> elems = AnnotateBitmapWithUia(outBmp, b, sx, sy, uiaForAnnotate, targetHwndForAnnotate, ComputeLayoutHash(), out annotationId);
+                        List<Dictionary<string, object>> elems = AnnotateBitmapWithUia(outBmp, b, sx, sy, uiaForAnnotate, targetHwndForAnnotate, ComputeLayoutHash(), cacheAnnot, out annotationId);
                         resp["annotated"] = true;
-                        resp["annotation_id"] = annotationId;
+                        if (cacheAnnot) resp["annotation_id"] = annotationId;
                         resp["elements"] = elems;
                     }
 
@@ -3012,7 +3025,8 @@ namespace WinSshGui
 
         private static Dictionary<string, object> Dispatch(Dictionary<string, object> req, int batchDepth)
         {
-            string action = GetStr(req, "action", "");
+            string action = GetStr(req, "action", "").Trim().ToLowerInvariant();
+            req["action"] = action;
             if (action != "batch" && !(action == "click_uia" && batchDepth == 0) && IsMutatingAction(action))
             {
                 lock (_inputLock) { return DispatchCore(req, batchDepth, action); }

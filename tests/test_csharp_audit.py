@@ -583,6 +583,40 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertNotIn("Chebyshev", spec, "docs/SPEC.md should document Euclidean cursor kill-switch distance")
         self.assertIn("Euclidean", spec)
 
+    def test_csharp_clipboard_privacy_bitmap_dispose_bg_annot_and_action_norm(self):
+        # 1. SetClipboardTextNoHistory sets ExcludeClipboardContentFromMonitorProcessing when excludeMonitor is true
+        m_nohist = re.search(
+            r"public static void SetClipboardTextNoHistory\(string text, bool excludeMonitor\)\s*\{.*?\n        \}",
+            self.src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_nohist, "Missing SetClipboardTextNoHistory(string text, bool excludeMonitor)")
+        self.assertIn("ExcludeClipboardContentFromMonitorProcessing", m_nohist.group(0))
+        self.assertIn("CanIncludeInClipboardHistory", m_nohist.group(0))
+        self.assertIn("CanUploadToCloudClipboard", m_nohist.group(0))
+
+        # 2. OP_CLIP_SET uses SetClipboardTextNoHistory(toSet, false) (no Win+V/Cloud leak, keeps clipboard get working)
+        m_clip_set = re.search(r"case OP_CLIP_SET:.*?break;", self.src, re.DOTALL)
+        self.assertIsNotNone(m_clip_set, "Missing OP_CLIP_SET case")
+        self.assertIn("SetClipboardTextNoHistory(toSet, false)", m_clip_set.group(0))
+
+        # 3. CaptureClipboardOnSta disposes s.ClonedImage on clipboard write exception
+        m_cap_clip = re.search(r"private static ClipboardSnapshot CaptureClipboardOnSta\(.*?\n        \}", self.src, re.DOTALL)
+        self.assertIsNotNone(m_cap_clip, "Missing CaptureClipboardOnSta")
+        self.assertIn("SetClipboardTextNoHistory(textToSet, true)", m_cap_clip.group(0))
+        self.assertIn("s.ClonedImage.Dispose()", m_cap_clip.group(0))
+
+        # 4. Background PrintWindow annotate does not overwrite foreground _annotMap cache
+        self.assertIn("bool cacheAnnot = (bgWin == null || bgWin.Hwnd == Win32.GetForegroundWindow());", self.src)
+        self.assertIn("if (cacheAnnot) resp[\"annotation_id\"] = annotationId;", self.src)
+
+        # 5. HandleClientWorker and Dispatch both normalize action for shutdown dedup, closeAfter & CaptureIntoResp
+        self.assertIn('action = GetStr(req, "action", "").Trim().ToLowerInvariant();', self.src)
+        m_disp = re.search(r"private static Dictionary<string, object> Dispatch\(.*?\n        \}", self.src, re.DOTALL)
+        self.assertIsNotNone(m_disp, "Missing Dispatch method")
+        self.assertIn('string action = GetStr(req, "action", "").Trim().ToLowerInvariant();', m_disp.group(0))
+        self.assertIn('req["action"] = action;', m_disp.group(0))
+
 
 if __name__ == "__main__":
     unittest.main()

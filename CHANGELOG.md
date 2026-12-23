@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Windows Listener Correctness & Clipboard Privacy (`windows/win-ssh-gui.cs`):**
+  - Updated `SetClipboardTextNoHistory(text, excludeMonitor)` to attach `ExcludeClipboardContentFromMonitorProcessing` during `type --paste` (matching `docs/SECURITY.md`) and switched `OP_CLIP_SET` (`clipboard set`) to `SetClipboardTextNoHistory(toSet, false)` so clipboard writes skip Windows `Win+V` history and Cloud Clipboard without breaking subsequent `clipboard get`.
+  - Disposed `ClipboardSnapshot.ClonedImage` on exception inside `CaptureClipboardOnSta()` to prevent a GDI `Bitmap` leak if writing to the clipboard throws.
+  - Guarded foreground `_annotMap` / `_annotHwnd` cache updates in `AnnotateBitmapWithUia()` so annotated background `PrintWindow` shots (`shot --window ... --annotate`) do not overwrite the foreground click-by-index cache.
+  - Normalized `action` (`Trim().ToLowerInvariant()`) in `HandleClientWorker()` so uppercase/whitespace `"SHUTDOWN"` properly skips `ReqDedupCache` and closes the connection.
 - **Docker Build Hygiene, CI Token Hardening & Doc Sync (`.dockerignore`, `Dockerfile`, `.github/workflows/publish-pypi.yml`, `docs/SPEC.md`, `docs/SECURITY.md`):**
   - Added `.dockerignore` excluding `.git`, `.github/*` (keeping `!.github/requirements-docker.txt`), `assets/`, `benchmarks/`, `docs/`, `scripts/`, `tests/`, and build artifacts from the Docker build context and image.
   - Removed `chown -R appuser:appuser /app` from `Dockerfile` so the editable `/app` source tree stays root-owned read-only at runtime under `USER appuser`.
