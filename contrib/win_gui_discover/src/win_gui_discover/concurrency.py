@@ -366,12 +366,19 @@ class ConcurrencyCoordinator:
             get_resp = backend.call("win_gui_clipboard", {"mode": "get"})
             if get_resp.get("ok"):
                 saved_prev = str(get_resp.get("text", ""))
-            elif get_resp.get("error_code") == "clipboard_private" and not force_overwrite:
+            elif not force_overwrite:
+                err_code = str(get_resp.get("error_code", "clipboard_get_failed"))
+                err_msg = (
+                    "Refusing to overwrite private/protected clipboard content without force_overwrite=True"
+                    if err_code == "clipboard_private"
+                    else f"Failed to back up system clipboard ({err_code}): {get_resp.get('error', '')}; "
+                    "pass force_overwrite=True to proceed anyway."
+                )
                 return {
                     "ok": False,
                     "agent_id": aid,
-                    "error_code": "clipboard_private",
-                    "error": "Refusing to overwrite private/protected clipboard content without force_overwrite=True",
+                    "error_code": err_code,
+                    "error": err_msg,
                     "clipboard_restored": True,
                 }
 

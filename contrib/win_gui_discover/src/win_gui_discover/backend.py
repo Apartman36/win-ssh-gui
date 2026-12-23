@@ -53,15 +53,22 @@ class StdioMcpBackend:
         self._state_lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._init_lock = threading.Lock()
-        self._pending: dict[int, tuple[threading.Event, list[Any]]] = {}
+        self._pending: dict[int, tuple[subprocess.Popen[str], threading.Event, list[Any]]] = {}
         self._next_id = 1
         self._initialized = False
 
-    def _wake_all_pending(self, exc: BaseException) -> None:
+    def _wake_pending_for_proc(self, proc: subprocess.Popen[str] | None, exc: BaseException) -> None:
+        if proc is None:
+            return
         with self._state_lock:
-            items = list(self._pending.values())
-            self._pending.clear()
-        for ev, box in items:
+            to_wake = [
+                (rid, ev, box)
+                for rid, (owner_proc, ev, box) in self._pending.items()
+                if owner_proc is proc
+            ]
+            for rid, _ev, _box in to_wake:
+                self._pending.pop(rid, None)
+        for _rid, ev, box in to_wake:
             box.append(exc)
             ev.set()
 
@@ -71,7 +78,7 @@ class StdioMcpBackend:
             while True:
                 line = proc.stdout.readline()
                 if not line:
-                    self._wake_all_pending(RuntimeError("Upstream MCP server closed stdout unexpectedly"))
+                    self._wake_pending_for_proc(proc, RuntimeError("Upstream MCP server closed stdout unexpectedly"))
                     return
                 cleaned = line.lstrip("\ufeff").strip()
                 if not cleaned:
@@ -84,13 +91,17 @@ class StdioMcpBackend:
                     continue
                 req_id = msg.get("id")
                 with self._state_lock:
-                    waiter = self._pending.pop(req_id, None)
+                    waiter = self._pending.get(req_id)
+                    if waiter is not None and waiter[0] is proc:
+                        self._pending.pop(req_id, None)
+                    else:
+                        waiter = None
                 if waiter is not None:
-                    ev, box = waiter
+                    _owner, ev, box = waiter
                     box.append(msg)
                     ev.set()
         except Exception as exc:  # pragma: no cover - defensive transport path
-            self._wake_all_pending(exc)
+            self._wake_pending_for_proc(proc, exc)
 
     def _ensure_started(self) -> None:
         with self._init_lock:
@@ -110,7 +121,19 @@ class StdioMcpBackend:
             self._initialized = False
             self._reader_thread = threading.Thread(target=self._reader_loop, args=(proc,), daemon=True)
             self._reader_thread.start()
-            self._initialize(proc)
+            try:
+                self._initialize(proc)
+            except BaseException:
+                self._proc = None
+                self._initialized = False
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                self._wake_pending_for_proc(proc, RuntimeError("Upstream MCP initialize failed"))
+                raise
 
     def _send(self, proc: subprocess.Popen[str], payload: dict[str, Any]) -> None:
         assert proc.stdin is not None
@@ -125,7 +148,7 @@ class StdioMcpBackend:
         with self._state_lock:
             req_id = self._next_id
             self._next_id += 1
-            self._pending[req_id] = (ev, box)
+            self._pending[req_id] = (proc, ev, box)
         try:
             self._send(proc, {"jsonrpc": "2.0", "id": req_id, "method": method, "params": dict(params or {})})
         except BaseException:
@@ -193,7 +216,7 @@ class StdioMcpBackend:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        self._wake_all_pending(RuntimeError("StdioMcpBackend closed"))
+        self._wake_pending_for_proc(proc, RuntimeError("StdioMcpBackend closed"))
 
 
 class CoordinatedBackend:

@@ -375,3 +375,35 @@ for line in sys.stdin:
     assert not errors
     assert results["first"] == {"ok": True, "tag": "first"}
     assert results["second"] == {"ok": True, "tag": "second"}
+
+
+def test_paste_via_slot_fails_closed_on_any_clipboard_get_error():
+    coord = ConcurrencyCoordinator()
+    raw = MockGuiBackend(
+        windows=[{"process": "Notepad", "title": "Notepad"}],
+        clipboard_text="USER_DATA",
+        fail_on={"win_gui_clipboard": {"ok": False, "error_code": "target_hung", "error": "Clipboard locked by another app"}},
+    )
+    res = coord.paste_via_slot(raw, agent_id="a1", text="NEW_DATA")
+    assert res["ok"] is False
+    assert res["error_code"] == "target_hung"
+    assert raw.clipboard_text == "USER_DATA"
+    assert all(args.get("mode") != "set" for name, args in raw.calls if name == "win_gui_clipboard")
+
+
+def test_stdio_mcp_backend_terminates_process_on_init_error():
+    import sys
+    from win_gui_discover.backend import StdioMcpBackend
+
+    bad_init = r"""
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("id") is not None:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "init boom"}}) + "\n")
+        sys.stdout.flush()
+"""
+    backend = StdioMcpBackend([sys.executable, "-u", "-c", bad_init], timeout_s=3.0)
+    with pytest.raises(RuntimeError, match="initialize failed"):
+        backend.call("win_gui_ping", {})
+    assert backend._proc is None

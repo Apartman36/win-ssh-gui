@@ -416,7 +416,8 @@ def compile_macro(
     if strict_process_guard and default_process:
         warnings.append(
             "win-ssh-gui v2.5.0 enforces expect_process natively only on click/click_uia; "
-            "compiler injects wait_for(active_window=...) guards before key/type/drag/scroll/clipboard."
+            "compiler injects wait_for(active_window=...) guards before key/type/drag/scroll/clipboard "
+            "(note: active_window matches title OR process substring in v2.5.0)."
         )
 
     for src_idx, orig_step in enumerate(macro["steps"]):
@@ -546,6 +547,18 @@ def compile_macro(
     if macro.get("post_condition"):
         macro_pc = _substitute_str(str(macro["post_condition"]), ctx)
         pc_step = _parse_verify_clause(macro_pc)
+        pc_wt = str(pc_step.get("window_title") or pc_step.get("active_window") or "").strip()
+        if pc_wt:
+            pc_low = pc_wt.lower()
+            for prev_t in seen_title_waits:
+                prev_low = prev_t.lower()
+                if pc_low != prev_low and (pc_low in prev_low or prev_low in pc_low):
+                    warnings.append(
+                        f"macro post_condition: SPA substring trap risk — wait title '{pc_wt}' overlaps "
+                        f"earlier wait '{prev_t}'; use a unique substring or exclude_title/title_regex hint."
+                    )
+                    break
+            seen_title_waits.append(pc_wt)
         batch_steps.append(pc_step)
         step_map.append(
             {

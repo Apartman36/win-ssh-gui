@@ -252,3 +252,50 @@ def test_discover_browser_truncation_and_hidden_context_menu_filter():
     assert any("0 web DOM elements" in w for w in res["warnings"])
     assert any("truncated" in w for w in res["warnings"])
     assert all(c.get("name") != "Open Link in New Tab" for c in res["profile"]["controls"])
+
+
+def test_discover_filters_nonzero_rect_firefox_context_menus_and_offscreen_dom():
+    backend = MockGuiBackend(
+        windows=[{"process": "firefox", "pid": 900, "title": "Repo — Mozilla Firefox", "rect": [0, 0, 1920, 1020]}],
+        base_elements=[
+            {"index": 1, "role": "MenuItem", "name": "Open Link in New Tab", "enabled": True, "rect": [215, 409, 280, 38]},
+            {"index": 2, "role": "MenuItem", "name": "Save Link As…", "enabled": True, "rect": [215, 643, 280, 37]},
+            {"index": 3, "role": "MenuItem", "name": "Copy Link", "enabled": True, "rect": [215, 680, 280, 38]},
+            {"index": 4, "role": "ListItem", "name": "Hidden Tab", "offscreen": True, "enabled": True, "rect": [0, 0, 100, 30]},
+            {"index": 5, "role": "Hyperlink", "name": "Zero Rect Link", "enabled": True, "rect": [10, 10, 0, 0]},
+        ],
+    )
+    res = win_gui_discover(backend, process="firefox", mode="passive", uia_enrich=False)
+    assert res["ok"] is True
+    assert res["summary"]["filtered_hidden_menu_items"] == 3
+    assert res["summary"]["dom_elements_found"] == 0
+    assert all(c.get("name") != "Copy Link" for c in res["profile"]["controls"])
+
+    # When a menu IS open, those MenuItems must NOT be filtered out.
+    orig_call = backend.call
+
+    def menu_open_uia(tool_name, arguments=None):
+        resp = orig_call(tool_name, arguments)
+        if tool_name == "win_gui_uia":
+            resp["screen"]["in_popup_menu"] = True
+        return resp
+
+    backend.call = menu_open_uia  # type: ignore[method-assign]
+    res_open = win_gui_discover(backend, process="firefox", mode="passive", uia_enrich=False)
+    assert res_open["summary"]["filtered_hidden_menu_items"] == 0
+    assert any(c.get("name") == "Copy Link" for c in res_open["profile"]["controls"])
+
+
+def test_discover_passive_with_coordinated_backend_never_upgrades_to_focus():
+    from win_gui_discover.backend import CoordinatedBackend
+
+    windows = [
+        {"process": "WindowsTerminal", "pid": 1111, "title": "pwsh", "rect": [0, 0, 800, 600]},
+        {"process": "Notepad", "pid": 4242, "title": "Untitled - Notepad", "rect": [100, 100, 1000, 700]},
+    ]
+    raw = MockGuiBackend(windows=windows, active_window=windows[0])
+    coord_backend = CoordinatedBackend(raw)
+    res = win_gui_discover(coord_backend, process="Notepad", mode="passive", uia_enrich=False)
+    assert res["ok"] is False
+    assert res["error_code"] == "wrong_target"
+    assert all(name != "win_gui_focus" for name, _ in raw.calls)

@@ -56,8 +56,24 @@ _BROWSER_CONTEXT_MENU_LABELS: frozenset[str] = frozenset(
 )
 
 
-def _is_hidden_context_menu_item(raw: dict[str, Any]) -> bool:
-    """Detect offscreen/zero-rect browser context-menu items that clutter UIA snapshots."""
+def _is_menu_open(screen: dict[str, Any]) -> bool:
+    modal_popup = screen.get("modal_popup") or {}
+    popup_host_open = isinstance(modal_popup, dict) and str(modal_popup.get("title", "")) == "PopupHost"
+    return bool(screen.get("in_menu_mode", False) or screen.get("in_popup_menu", False) or popup_host_open)
+
+
+def _is_hidden_context_menu_item(
+    raw: dict[str, Any],
+    *,
+    is_browser: bool = False,
+    menu_open: bool = False,
+) -> bool:
+    """Detect hidden/offscreen browser context-menu items that clutter UIA snapshots.
+
+    Note: win-ssh-gui v2.5.0 may report hidden Firefox context-menu items with a non-zero
+    rect and no 'offscreen' field, so when is_browser=True and no popup menu is open we
+    also filter well-known browser context-menu labels.
+    """
     if raw.get("role") != "MenuItem":
         return False
     rect = raw.get("rect")
@@ -69,8 +85,9 @@ def _is_hidden_context_menu_item(raw: dict[str, Any]) -> bool:
     if raw.get("offscreen") and zero_rect and not raw.get("accelerator_key"):
         return True
     name_norm = str(raw.get("name", "")).strip().rstrip(".\u2026").lower()
-    if zero_rect and name_norm in _BROWSER_CONTEXT_MENU_LABELS:
-        return True
+    if name_norm in _BROWSER_CONTEXT_MENU_LABELS:
+        if zero_rect or (is_browser and not menu_open):
+            return True
     return False
 
 
@@ -466,18 +483,32 @@ def _run_discover_locked(
     focus_query = target_title or target_process
 
     if process or hwnd is not None:
-        ok_fg, fg_resp = _ensure_process_foreground(backend, target_process, focus_query)
-        if not ok_fg:
-            return {
-                "ok": False,
-                "error_code": fg_resp.get("error_code", "focus_failed"),
-                "error": fg_resp.get("error", "Failed to focus target window"),
-            }
-        # Refresh target rect from post-focus status.
-        refreshed = _select_target_window(fg_resp, process=target_process, hwnd=hwnd)
-        if refreshed:
-            target_win = refreshed
-            target_title = sanitize_untrusted_text(str(target_win.get("title", target_title)))
+        if norm_mode == "passive":
+            # Stay strictly non-intrusive in passive mode (never call win_gui_focus under parallel_safe).
+            screen_now = status.get("screen") or {}
+            cur_proc = normalize_process_name(str(screen_now.get("active_process", ""))).lower()
+            if cur_proc != target_process.lower():
+                return {
+                    "ok": False,
+                    "error_code": "wrong_target",
+                    "error": (
+                        f"mode='passive' is strictly non-intrusive and will not focus '{target_process}' "
+                        f"(active: '{cur_proc}'). Focus the window first or use mode='menus'."
+                    ),
+                }
+        else:
+            ok_fg, fg_resp = _ensure_process_foreground(backend, target_process, focus_query)
+            if not ok_fg:
+                return {
+                    "ok": False,
+                    "error_code": fg_resp.get("error_code", "focus_failed"),
+                    "error": fg_resp.get("error", "Failed to focus target window"),
+                }
+            # Refresh target rect from post-focus status.
+            refreshed = _select_target_window(fg_resp, process=target_process, hwnd=hwnd)
+            if refreshed:
+                target_win = refreshed
+                target_title = sanitize_untrusted_text(str(target_win.get("title", target_title)))
 
     win_rect = target_win.get("rect")
     win_ssh_gui_version = str(status.get("version", "unknown"))
@@ -499,11 +530,14 @@ def _run_discover_locked(
         }
 
     base_elements = list(uia_resp.get("elements") or [])
+    is_browser = target_process.lower() in _BROWSER_PROCESSES
+    uia_screen = uia_resp.get("screen") or status.get("screen") or {}
+    menu_open = _is_menu_open(uia_screen)
     filtered_hidden_menu_items = 0
     if filter_hidden_context_menus:
         kept_base = []
         for el in base_elements:
-            if _is_hidden_context_menu_item(el):
+            if _is_hidden_context_menu_item(el, is_browser=is_browser, menu_open=menu_open):
                 filtered_hidden_menu_items += 1
             else:
                 kept_base.append(el)
@@ -517,9 +551,12 @@ def _run_discover_locked(
             "(requested max=" + str(max_elements) + ")"
         )
 
-    is_browser = target_process.lower() in _BROWSER_PROCESSES
     dom_elements_found = sum(
-        1 for el in base_elements if el.get("role") in ("Document", "Hyperlink", "DataItem", "ListItem")
+        1
+        for el in base_elements
+        if el.get("role") in ("Document", "Hyperlink", "DataItem", "ListItem")
+        and not el.get("offscreen")
+        and (not isinstance(el.get("rect"), list) or len(el["rect"]) != 4 or (el["rect"][2] > 0 and el["rect"][3] > 0))
     )
     if is_browser and dom_elements_found == 0:
         warnings.append(
@@ -545,7 +582,16 @@ def _run_discover_locked(
             timeout_ms=timeout_ms,
         )
         if probe_res.get("ok"):
-            probe_elements = list(probe_res.get("elements") or [])
+            raw_probe_elements = list(probe_res.get("elements") or [])
+            if filter_hidden_context_menus:
+                probe_elements = []
+                for pe in raw_probe_elements:
+                    if _is_hidden_context_menu_item(pe, is_browser=is_browser, menu_open=menu_open):
+                        filtered_hidden_menu_items += 1
+                    else:
+                        probe_elements.append(pe)
+            else:
+                probe_elements = raw_probe_elements
             probe_meta = dict(probe_res.get("window") or {})
             framework = sanitize_untrusted_text(str(probe_meta.get("framework_id", "")))
             executable = sanitize_untrusted_text(str(probe_meta.get("executable", "")))

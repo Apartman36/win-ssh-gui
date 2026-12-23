@@ -276,3 +276,23 @@ def test_spa_window_title_substring_warning_and_exclude_title_hint():
     last_pm = compiled["step_map"][-1]
     assert last_pm["exclude_title"] == "Pull requests"
     assert last_pm["title_regex"] == r"^Apartman36/win-ssh-gui"
+
+
+def test_macro_post_condition_checked_for_spa_substring_trap():
+    prof = {
+        "schema_version": "1.0",
+        "process": "firefox",
+        "version": "133.0",
+        "macros": {
+            "spa_global_pc": {
+                "steps": [
+                    {"action": "focus", "process": "firefox"},
+                    {"action": "key", "combo": "Ctrl+L", "expect_window": "Pull requests · Apartman36/win-ssh-gui"},
+                ],
+                "post_condition": "window_title_contains:Apartman36/win-ssh-gui",
+            }
+        },
+    }
+    compiled = compile_macro(prof, "spa_global_pc")
+    assert any("macro post_condition: SPA substring trap" in w for w in compiled["warnings"])
+    assert any("matches title OR process substring" in w for w in compiled["warnings"])

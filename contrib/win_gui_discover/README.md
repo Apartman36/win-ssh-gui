@@ -29,7 +29,7 @@ Builds cleanly **on top of `win-ssh-gui` v2.5.0** with **zero mandatory runtime 
   - `cli.py` — command-line interface (`validate-profile`, `list-profiles`, `probe-uia`, `discover`, `run-macro`, `mcp`).
 - **`profiles/notepad_11.2607.14.0.json`** — real validated profile captured from Windows 11 Notepad `11.2607.14.0`.
 - **`benchmarks/`**, **[`BENCHMARK.md`](BENCHMARK.md)** & **[`BENCHMARK_BROWSER.md`](BENCHMARK_BROWSER.md)** — reproducible Notepad benchmark + live Firefox/GitHub SPA benchmark (exact `win-ssh-gui v2.5.0` metrics + concurrency stress test).
-- **`tests/`** — 104 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup (incl. browser truncation & hidden context menu filtering), macro compilation/`dry_run`/errors (incl. layout-sensitive hotkeys & SPA title hints), concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
+- **`tests/`** — 109 unit tests covering schema validation, destructive deny-list, menu parsing, discovery/cleanup (incl. browser truncation & hidden context menu filtering), macro compilation/`dry_run`/errors (incl. layout-sensitive hotkeys & SPA title hints), concurrency/clipboard isolation/stdio multiplexing, and MCP server RPC (`win_gui_profile_query`, zero `oneOf`/`anyOf` in MCP tool schemas).
 
 ## Architecture & Compatibility Notes (win-ssh-gui v2.5.0)
 
@@ -183,4 +183,4 @@ Validated live on Windows 11 Build 26100 (`session_id: 15`, `1920x1080`, `dpi: 1
    - Result: `ok: true`, `steps_done: 6 / 6`, `exec_ms: 1187`, `in_menu_mode: false`, `in_popup_menu: false`.
    - Steps executed: `focus("Notepad")` → `key("Ctrl+O", expect_process="Notepad")` → `wait_for(window_title="Open")` → `wait_for(active_window="Notepad")` → `key("Esc", expect_process="Notepad")` → `wait_for(active_window="Notepad")`.
 4. **Stdio MCP smoke test**: verified `initialize`, `notifications/initialized`, `win_gui_profile_list`, and `win_gui_run_macro(dry_run=true)` over JSON-RPC 2.0 stdin/stdout pipes.
-5. **Unit tests**: `python -m pytest -v` → **104 passed**.
+5. **Unit tests**: `python -m pytest -v` → **109 passed**.
