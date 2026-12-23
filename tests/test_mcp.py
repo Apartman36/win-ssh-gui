@@ -2,6 +2,7 @@
 import base64
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -1106,6 +1107,54 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(lines[0]["error"]["code"], -32600)
         self.assertEqual(lines[1]["id"], 9)
         self.assertEqual(lines[1]["result"], {})
+
+    def test_no_local_and_no_auto_init_flags_override_env_and_config(self):
+        parser = self.mcp.build_arg_parser()
+
+        ns_default = parser.parse_args([])
+        self.assertIsNone(ns_default.local)
+        self.assertIsNone(ns_default.auto_init)
+
+        ns_neg = parser.parse_args(["--no-local", "--no-auto-init"])
+        self.assertIs(ns_neg.local, False)
+        self.assertIs(ns_neg.auto_init, False)
+
+        ns_last_neg = parser.parse_args(["--local", "--no-local", "--auto-init", "--no-auto-init"])
+        self.assertIs(ns_last_neg.local, False)
+        self.assertIs(ns_last_neg.auto_init, False)
+
+        ns_last_pos = parser.parse_args(["--no-local", "--local", "--no-auto-init", "--auto-init"])
+        self.assertIs(ns_last_pos.local, True)
+        self.assertIs(ns_last_pos.auto_init, True)
+
+        cli = self.mcp._get_cli_module()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_p = Path(tmpdir) / "cfg.json"
+            cfg_p.write_text(
+                json.dumps({"local": True, "auto_init": True, "host": "user@10.0.0.9"}),
+                encoding="utf-8",
+            )
+            env_patch = {"WIN_SSH_GUI_LOCAL": "1", "WIN_SSH_GUI_AUTO_INIT": "1"}
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                # Without flags, env/config enables local + auto_init
+                self.mcp.configure_runtime(local=ns_default.local, auto_init=ns_default.auto_init, config=str(cfg_p))
+                cfg_on = self.mcp._get_cached_config(cli)
+                self.assertTrue(cfg_on["local"])
+                self.assertTrue(cfg_on["auto_init"])
+
+                # --no-local and --no-auto-init override both env and config.json
+                self.mcp.configure_runtime(local=ns_neg.local, auto_init=ns_neg.auto_init, config=str(cfg_p))
+                cfg_off = self.mcp._get_cached_config(cli)
+                self.assertFalse(cfg_off["local"])
+                self.assertFalse(cfg_off["auto_init"])
+
+                # --local --no-auto-init prevents auto-init even when WIN_SSH_GUI_AUTO_INIT=1
+                ns_loc_no_ai = parser.parse_args(["--local", "--no-auto-init"])
+                self.mcp.configure_runtime(local=ns_loc_no_ai.local, auto_init=ns_loc_no_ai.auto_init, config=str(cfg_p), gui_port=18829)
+                with mock.patch.object(cli, "cmd_init_local", side_effect=AssertionError("--no-auto-init must block auto-init")):
+                    with mock.patch.object(cli, "send_request", return_value={"ok": False, "error_code": "not_initialized", "error": "missing token"}):
+                        ok_res, _ = self.mcp.dispatch_tool("win_gui_ping", {})
+                self.assertFalse(ok_res)
 
 
 if __name__ == "__main__":

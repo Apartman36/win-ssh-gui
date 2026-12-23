@@ -51,6 +51,8 @@ class MockLocalListener:
         self.received = []
         self.raw_messages = []
         self.accept_count = 0
+        self._lock = threading.Lock()
+        self._client_threads = []
         self._stop = threading.Event()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -71,6 +73,10 @@ class MockLocalListener:
         except OSError:
             pass
         self._thread.join(timeout=2.0)
+        with self._lock:
+            threads = list(self._client_threads)
+        for t in threads:
+            t.join(timeout=2.0)
 
     def _serve(self):
         while not self._stop.is_set():
@@ -80,8 +86,12 @@ class MockLocalListener:
                 continue
             except OSError:
                 break
-            self.accept_count += 1
-            self._handle_conn(conn)
+            t = threading.Thread(target=self._handle_conn, args=(conn,), daemon=True)
+            with self._lock:
+                self.accept_count += 1
+                self._client_threads = [th for th in self._client_threads if th.is_alive()]
+                self._client_threads.append(t)
+            t.start()
 
     def _handle_conn(self, conn: socket.socket):
         with conn:
@@ -107,7 +117,8 @@ class MockLocalListener:
                 if not line:
                     continue
                 req = json.loads(line)
-                self.raw_messages.append(req)
+                with self._lock:
+                    self.raw_messages.append(req)
                 action = req.get("action", "")
                 if req.get("keep_alive"):
                     keep_alive = True
@@ -143,16 +154,20 @@ class MockLocalListener:
                     return
 
                 req_id = str(req.get("req_id") or "").strip()
-                if self.dedup and action != "shutdown" and req_id and req_id in self._dedup_cache:
-                    cached = dict(self._dedup_cache[req_id])
-                    cached["deduplicated"] = True
-                    conn.sendall((json.dumps(cached) + "\n").encode("utf-8"))
-                    reqs_on_conn += 1
-                    if not keep_alive or (self.max_reqs_per_conn and reqs_on_conn >= self.max_reqs_per_conn):
-                        return
-                    continue
+                if self.dedup and action != "shutdown" and req_id:
+                    with self._lock:
+                        cached_raw = self._dedup_cache.get(req_id)
+                    if cached_raw is not None:
+                        cached = dict(cached_raw)
+                        cached["deduplicated"] = True
+                        conn.sendall((json.dumps(cached) + "\n").encode("utf-8"))
+                        reqs_on_conn += 1
+                        if not keep_alive or (self.max_reqs_per_conn and reqs_on_conn >= self.max_reqs_per_conn):
+                            return
+                        continue
 
-                self.received.append(req)
+                with self._lock:
+                    self.received.append(req)
                 if self.handler is not None:
                     resp = self.handler(req)
                 else:
@@ -170,11 +185,15 @@ class MockLocalListener:
                 if isinstance(resp, dict) and self.dedup and action != "shutdown" and req_id:
                     resp = dict(resp)
                     resp["req_id"] = req_id
-                    self._dedup_cache[req_id] = dict(resp)
-                if isinstance(resp, bytes):
-                    conn.sendall(resp)
-                else:
-                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                    with self._lock:
+                        self._dedup_cache[req_id] = dict(resp)
+                try:
+                    if isinstance(resp, bytes):
+                        conn.sendall(resp)
+                    else:
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                except OSError:
+                    return
                 reqs_on_conn += 1
                 if not keep_alive or action == "shutdown" or (self.max_reqs_per_conn and reqs_on_conn >= self.max_reqs_per_conn):
                     return
@@ -912,9 +931,11 @@ class TestCliV20(unittest.TestCase):
         """Opus P0 #1: TimeoutError (subclass of OSError) must never replay a click/type/batch."""
         tok = "a" * 48
         seen_actions = []
+        actions_lock = threading.Lock()
 
         def slow_on_click(req):
-            seen_actions.append(req.get("action"))
+            with actions_lock:
+                seen_actions.append(req.get("action"))
             if req.get("action") == "click":
                 import time as _t
                 _t.sleep(0.45)
@@ -932,7 +953,8 @@ class TestCliV20(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     self.cli._PERSISTENT_CLIENT.send(cfg, {"action": "click", "x": 10, "y": 20}, token=tok, timeout=0.15)
                 self.assertIsNone(self.cli._PERSISTENT_CLIENT._sock)
-                self.assertEqual(seen_actions.count("click"), 1, f"Click replayed on timeout! seen={seen_actions}")
+                with actions_lock:
+                    self.assertEqual(seen_actions.count("click"), 1, f"Click replayed on timeout! seen={seen_actions}")
 
     def test_p0_ssh_mode_blocks_silent_v1_downgrade_without_opt_in(self):
         """Opus P0 #2: SSH mode must refuse silent v1 plaintext fallback on Unauthorized."""
@@ -1014,10 +1036,12 @@ class TestCliV20(unittest.TestCase):
     def test_v250_timeout_returns_read_timeout_error_code_without_retry(self):
         tok = "a" * 48
         calls = [0]
+        calls_lock = threading.Lock()
 
         def slow_click(req):
             if req.get("action") == "click":
-                calls[0] += 1
+                with calls_lock:
+                    calls[0] += 1
                 import time as _t
                 _t.sleep(0.45)
             return {"ok": True, "action": req.get("action")}
@@ -1031,7 +1055,8 @@ class TestCliV20(unittest.TestCase):
                 r_to = self.cli.send_request(cfg, {"action": "click", "x": 5, "y": 5}, timeout=0.15)
                 self.assertFalse(r_to["ok"])
                 self.assertEqual(r_to.get("error_code"), "read_timeout")
-                self.assertEqual(calls[0], 1)
+                with calls_lock:
+                    self.assertEqual(calls[0], 1)
 
     def test_v250_allow_v1_fallback_flag_and_env_default_off(self):
         tok = "e" * 48
@@ -1271,6 +1296,126 @@ class TestCliV20(unittest.TestCase):
             out = json.loads(buf.getvalue())
             self.assertFalse(out["ok"])
             self.assertIn("symlink/junction", out["error"])
+
+    def test_no_local_and_no_auto_init_override_env_and_config(self):
+        parser = self.cli.build_parser()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_p = Path(tmpdir) / "cfg.json"
+            cfg_p.write_text(
+                json.dumps({"local": True, "auto_init": True, "host": "user@10.0.0.5"}),
+                encoding="utf-8",
+            )
+            env_patch = {"WIN_SSH_GUI_LOCAL": "1", "WIN_SSH_GUI_AUTO_INIT": "1"}
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                # Without explicit negation flags, env/config wins
+                cfg_default = self.cli.load_config(parser.parse_args(["--config", str(cfg_p), "ping"]))
+                self.assertTrue(cfg_default["local"])
+                self.assertTrue(cfg_default["auto_init"])
+
+                # Negation flags before OR after subcommand override env and config
+                for argv in (
+                    ["--config", str(cfg_p), "--no-local", "--no-auto-init", "ping"],
+                    ["--config", str(cfg_p), "ping", "--no-local", "--no-auto-init"],
+                    ["--config", str(cfg_p), "--local", "--no-local", "--auto-init", "--no-auto-init", "ping"],
+                    ["--config", str(cfg_p), "--local", "ping", "--no-local", "--no-auto-init"],
+                ):
+                    with self.subTest(argv=argv):
+                        cfg = self.cli.load_config(parser.parse_args(argv))
+                        self.assertFalse(cfg["local"])
+                        self.assertFalse(cfg["auto_init"])
+
+                # Explicit --local / --auto-init after negation re-enables them
+                cfg_re = self.cli.load_config(parser.parse_args(["--config", str(cfg_p), "--no-local", "--local", "--no-auto-init", "--auto-init", "ping"]))
+                self.assertTrue(cfg_re["local"])
+                self.assertTrue(cfg_re["auto_init"])
+
+            # --auto-init also overrides config=false and env=0
+            cfg_p.write_text(json.dumps({"local": False, "auto_init": False}), encoding="utf-8")
+            with mock.patch.dict(os.environ, {"WIN_SSH_GUI_LOCAL": "0", "WIN_SSH_GUI_AUTO_INIT": "0"}, clear=False):
+                for argv in (
+                    ["--config", str(cfg_p), "--local", "--auto-init", "ping"],
+                    ["--config", str(cfg_p), "ping", "--local", "--auto-init"],
+                ):
+                    with self.subTest(enable_argv=argv):
+                        cfg = self.cli.load_config(parser.parse_args(argv))
+                        self.assertTrue(cfg["local"])
+                        self.assertTrue(cfg["auto_init"])
+
+    def test_mock_local_listener_accepts_concurrent_connections_while_handler_blocked(self):
+        tok = "a" * 48
+        in_click = threading.Event()
+        release_click = threading.Event()
+        seen_actions = []
+        seen_lock = threading.Lock()
+
+        def blocking_handler(req):
+            act = req.get("action")
+            with seen_lock:
+                seen_actions.append(act)
+            if act == "click":
+                in_click.set()
+                release_click.wait(timeout=3.0)
+            return {"ok": True, "action": act}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, handler=blocking_handler, dedup=True, require_v2=True) as srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
+                client_a = self.cli.PersistentClient()
+                client_b = self.cli.PersistentClient()
+                res_a = []
+                try:
+                    t_a = threading.Thread(target=lambda: res_a.append(client_a.send(cfg, {"action": "click", "x": 1, "y": 2}, token=tok, timeout=3.0)))
+                    t_a.start()
+                    self.assertTrue(in_click.wait(timeout=2.0), "First connection did not enter click handler")
+                    # While connection A is blocked inside handler, connection B must be accepted and served immediately
+                    r_b = client_b.send(cfg, {"action": "ping", "req_id": "conc0001" * 4}, token=tok, timeout=2.0)
+                    r_b_dup = client_b.send(cfg, {"action": "ping", "req_id": "conc0001" * 4}, token=tok, timeout=2.0)
+                    self.assertTrue(r_b["ok"])
+                    self.assertIs(r_b_dup.get("deduplicated"), True)
+                    release_click.set()
+                    t_a.join(timeout=2.0)
+                    self.assertEqual(len(res_a), 1)
+                    self.assertTrue(res_a[0]["ok"])
+                    self.assertEqual(srv.accept_count, 2)
+                finally:
+                    release_click.set()
+                    client_a.close()
+                    client_b.close()
+
+    def test_linear_scanned_cursor_handles_multichunk_and_coalesced_lines(self):
+        # 1. Verify _PipeStreamReader.readline handles many small chunks + coalesced lines cleanly
+        reader = self.cli._PipeStreamReader.__new__(self.cli._PipeStreamReader)
+        reader._q = self.cli.queue.Queue()
+        reader._buf = bytearray()
+        reader._eof = False
+        reader._closed = threading.Event()
+        for _ in range(256):
+            reader._q.put(b"A" * 4096)
+        reader._q.put(b"END\nSECOND_LINE\n")
+        line1 = reader.readline(timeout=2.0, max_bytes=2 * 1024 * 1024)
+        self.assertEqual(len(line1), 256 * 4096 + 4)
+        self.assertTrue(line1.endswith(b"END\n"))
+        line2 = reader.readline(timeout=2.0, max_bytes=2 * 1024 * 1024)
+        self.assertEqual(line2, b"SECOND_LINE\n")
+
+        # 2. Verify PersistentClient._read_line handles multi-chunk TCP payload without O(N^2) rescanning
+        tok = "a" * 48
+        big_blob = "X" * (512 * 1024)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_path = Path(tmpdir) / "win-ssh-gui.token"
+            tok_path.write_text(tok + "\n", encoding="utf-8")
+            with MockLocalListener(tok, handler=lambda _req: {"ok": True, "blob": big_blob}) as srv:
+                cfg = self.cli.load_default_config("/nonexistent/config.json", local=True, gui_port=srv.port, token_file=str(tok_path))
+                resp = self.cli.send_request(cfg, {"action": "shot"}, timeout=5)
+                self.assertTrue(resp["ok"])
+                self.assertEqual(len(resp["blob"]), len(big_blob))
+
+        # Verify source retains linear scanned cursor in both readers
+        cli_src = CLI_PATH.read_text(encoding="utf-8")
+        self.assertIn('self._buf.find(b"\\n", scanned)', cli_src)
+        self.assertIn('self._sock_buf.find(b"\\n", scanned)', cli_src)
 
 
 if __name__ == "__main__":

@@ -640,7 +640,7 @@ def configure_runtime(
     recipes=None,
     recipes_dir: str = "",
 ) -> None:
-    _RUNTIME_OPTS["local"] = local
+    _RUNTIME_OPTS["local"] = bool(local) if local is not None else None
     _RUNTIME_OPTS["allow_v1_fallback"] = bool(allow_v1_fallback) if allow_v1_fallback is not None else None
     _RUNTIME_OPTS["auto_init"] = bool(auto_init) if auto_init is not None else None
     if profile is not None:
@@ -1548,8 +1548,10 @@ def reply(obj: dict) -> None:
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="win-ssh-gui-mcp", description="Stdio MCP server for win-ssh-gui")
     p.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
-    p.add_argument("--local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH)")
-    p.add_argument("--auto-init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
+    p.add_argument("--local", dest="local", action="store_true", default=None, help="Direct loopback TCP mode on Windows (zero SSH)")
+    p.add_argument("--no-local", dest="local", action="store_false", default=argparse.SUPPRESS, help="Force SSH mode, overriding WIN_SSH_GUI_LOCAL=1 or config")
+    p.add_argument("--auto-init", dest="auto_init", action="store_true", default=None, help="In --local mode, auto-run 'init --local --no-task' once on first unresponsive call")
+    p.add_argument("--no-auto-init", dest="auto_init", action="store_false", default=argparse.SUPPRESS, help="Disable auto-init, overriding WIN_SSH_GUI_AUTO_INIT=1 or config")
     p.add_argument("--profile", choices=("full", "core"), default=None, help="Tool profile: 'full' (14 tools, default) or 'core' (7 main tools)")
     p.add_argument("--recipes", action="store_true", default=None, help="Opt-in safe JSON recipe tool (win_gui_recipe; default off)")
     p.add_argument("--recipes-dir", default="", help="Directory for --recipes JSON files")

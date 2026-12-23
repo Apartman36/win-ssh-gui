@@ -3,7 +3,6 @@
 
 [![CI](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml/badge.svg)](https://github.com/Apartman36/win-ssh-gui/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/win-ssh-gui?color=blue)](https://pypi.org/project/win-ssh-gui/)
-[![PyPI Downloads](https://img.shields.io/pypi/dm/win-ssh-gui)](https://pypi.org/project/win-ssh-gui/)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Apartman36/win-ssh-gui/badge)](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18632/badge)](https://www.bestpractices.dev/en/projects/18632)
 [![Release](https://img.shields.io/github/v/release/Apartman36/win-ssh-gui)](https://github.com/Apartman36/win-ssh-gui/releases/latest)
@@ -15,11 +14,21 @@
 
 ![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v2.gif)
 
-| Project | Footprint | Idle RAM | MCP Context | Transport | Telemetry | Verified E2E |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`win-ssh-gui v3.1.0`** | **85.0 KB** C# `.exe` (0 deps) | **~7 MB** | **~3.8K tok** (`~2.0K` core) | Local TCP (`0.57 ms`) + SSH | **None (0 outbound)** | **63/63** state-oracle + 136 unit |
-| `Windows-MCP` | 33K LOC Python + 91 packages | ~200-400 MB | Heavy | Local stdio/HTTP | PostHog on by default | Unit tests |
-| `DeskDive` | 14.9 MB Rust binary | Low | Medium | Local daemon | None | Local benchmarks |
+| Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui 3.1.0`** (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
+| :--- | :--- | :--- | :--- | :--- |
+| **Disk / Binary / Deps** | **1.23 MB** / **85.0 KB** `.exe` / **0 deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
+| **Cold start (`tools/list`)** | 68.1 ms (`full`) / 70.8 ms (`core`) | 1,635.4 ms (24x slower) | **28.7 ms** (Rust) | 1,217.6 ms (18x slower) |
+| **MCP context tax** | **~1,974 tok** (`core`, 7) / ~3,812 (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
+| **Idle RAM (RSS / Private)** | Bridge 24.4 / 19.5 MB (tree 55.0 / 31.3 MB) | 155.7 / 120.5 MB | **12.5 / 3.6 MB** (`exe`, tree **20.0 / 4.9**) | 168.1 / 605.1 MB |
+| **Active RAM (RSS / Private)** | Bridge 76.2 / **46.5 MB** (tree 112.7 / **61.1 MB**) | 226.8 / 670.9 MB | **84.6** / 61.9 MB (`exe`, tree **92.2** / 63.1) | 206.7 / 612.2 MB (OCR: 655.7) |
+| **UIA text snapshot** | **22.6 ms** (`CUIAutomation8`) | 127.8 ms (5.7x slower) | N/A (vision-only) | N/A (RapidOCR 3,213 ms) |
+| **Screenshot `2560x1440`** | **40.7 ms** (JPEG, **129 KB**); SoM **65.6 ms** | 125.7 ms (PNG, 567 KB); SoM 273.0 ms | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
+| **Verified click (`5/5`)** | **4.2 ms** (`wait_ms=0`) / 362.2 ms (default) | 570.0 ms | 101.9 ms / 135.7 ms | 107.4 ms |
+| **Type 131 chars RU+EN** | **36.5 ms** (**100%** `5/5`, `55/55` RU) | 749.6 ms (100% `5/5`) | 2,243.8 ms (100% `5/5`) | 123.5 ms (**FAILED: 0% RU**) |
+| **Transport** | **Local TCP (`0.57 ms`) + Remote SSH** | Local stdio/HTTP | Local Rust daemon | Local stdio |
+| **External telemetry** | **None (0)** | **PostHog ON by default** | **None** | **None** |
+
+*\*Measured head-to-head on 2026-12-23 on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). **Honest trade-offs:** `DeskDive 0.4.2` wins cold start (**28.7 ms**) and idle RAM (**12.5 MB** RSS / 3.6 MB Private for `deskdive.exe`) as a cross-platform native Rust binary; `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry) with PostHog telemetry on by default. Full methodology and detailed findings: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
 
 **1-command local quickstart (Windows / Windows VM, zero SSH):**
 ```powershell
@@ -213,7 +222,7 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 | Binary size (`csc.exe /warn:4 /warnaserror`) | **`87,040 B` (`85.0 KB`)** | - | `<88 KB`, 0 warnings, 0 WPF/external deps |
 | MCP context (`tools/list` + instructions) | **`15,249` chars (~3.8K tok)** | **`7,898` chars (`--profile core`)** | **2.6x-5.0x lighter** than v2.6.0 (`39,357` chars) |
 
-Full `v3.0.0` state-oracle + multi-app benchmarks (**63/63 local PASS** + SSH comparison, resource tables, and historical 10-target baseline): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Full head-to-head comparison (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`), state-oracle multi-app benchmarks (**63/63 local PASS** + SSH comparison, resource tables, and historical 10-target baseline): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ---
 
@@ -245,7 +254,7 @@ Yes. `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.ex
 - [`SKILL.md`](SKILL.md) - concise official AI-agent skill (Claude Code, Cursor, Codex, OpenClaw, Antigravity)
 - [`docs/SPEC.md`](docs/SPEC.md) - full JSON protocol, CLI & compact 14-tool (`--profile core`: 7) MCP specification
 - [`docs/SECURITY.md`](docs/SECURITY.md) - threat model (Local, VM & SSH), v2-only HMAC, physical user kill-switch, NTFS ACLs, and `UIPI`/`UAC` boundaries
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) - v3.0.0 live Windows 11 multi-app state-oracle (`--local` vs SSH), 50-op leak stability & 10-target baseline
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) - v3.1.0 head-to-head Windows MCP benchmarks, live state-oracle (`--local` vs SSH), 50-op leak stability & 10-target baseline
 - [`llms.txt`](llms.txt) - concise AI-agent quick reference
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - core boundaries (`<100 KB`, 0 deps, `<=14` tools), testing & PR guidelines
 
