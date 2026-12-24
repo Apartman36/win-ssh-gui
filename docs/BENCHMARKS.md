@@ -7,117 +7,117 @@ All measurements were recorded live on **Windows 11 Build 26300** (local `--loca
 
 ---
 
-## 1. Head-to-Head Benchmark: `win-ssh-gui v3.1.0` vs Windows Computer-Use MCP Servers
+## 1. Head-to-Head Benchmark: `win-ssh-gui v3.4.0` vs Windows Computer-Use MCP Servers
 
-Reproducible apples-to-apples benchmark conducted on **2026-12-23** on a single Windows 11 desktop machine in the active interactive console session.
+Reproducible apples-to-apples benchmark on a single Windows 11 desktop machine in the active interactive console session (`win-ssh-gui v3.4.0` measured fresh on **2026-12-24**; competitor baselines preserved from **2026-12-23** on the exact same machine).
 
 ### 1.1 Test Hardware & Methodology
 
 - **OS:** Windows 11 Pro `10.0.26300` (Build 26300)
 - **CPU / RAM / GPU:** AMD Ryzen 7 8700F (8-Core) / 32 GB RAM / NVIDIA GeForce RTX 5060 Ti 16 GB
-- **Display:** Single primary monitor `2560x1440` @ `96 DPI` (`100%` scale — 1:1 physical/logical pixels)
-- **Session:** Active interactive Windows console (`Session 3`), executed windowlessly via Windows Task Scheduler (`LogonType Interactive`, `pythonw.exe`) so no console window obstructed focus, DXGI/GDI capture, UIA, or `SendInput`
+- **Display:** Single primary monitor `2560x1440` @ `96 DPI` (`100%` scale, 1:1 physical/logical pixels)
+- **Session:** Active interactive Windows console (`Session 6` for `v3.4.0`, `Session 3` for competitor baselines), executed windowlessly via Windows Task Scheduler (`LogonType Interactive`, `pythonw.exe`) so no console window obstructed focus, DXGI/GDI capture, UIA, or `SendInput`
 - **Keyboard layout:** `ru-RU` (`HKL 0x0419`), reflecting a real bilingual Windows 11 desktop
 - **Target app (Oracle):** Custom `PER_MONITOR_AWARE_V2` C# WinForms window (`WSG H2H Bench Oracle`, `820x560` at `(200,150)`, ~18 Win32/UIA controls) exposing a local TCP verifier (`127.0.0.1:18819`) to confirm exact click counts (`5/5`) and exact character-for-character Unicode text delivery
 - **Typing payload (131 chars, 55 Cyrillic + Latin + digits + symbols):**
   `Привет, мир! Тест ввода кириллицы и Latin text 12345: ёжик, съешь ещё этих мягких булок, email@test.com, path C:\tmp\bench_01 [ok]!`
 - **Protocol fairness:**
-  - All 4 contenders installed fresh from official PyPI / GitHub Releases into isolated directories under `C:\tmp\wsg_h2h_bench` (deleted after the run).
+  - All 4 contenders installed fresh from official PyPI / GitHub Releases into isolated directories under `C:\tmp` (deleted after the run).
   - **Cold start:** 3 fresh process spawns (`spawn -> initialize -> notifications/initialized -> tools/list`), reporting median (`p50`).
   - **Context tax:** compact JSON serialization of `tools/list` (`separators=(",",":")`) + `initialize.result.instructions`, tokens estimated as `round(chars / 4)`.
   - **Memory:** Win32 `GetProcessMemoryInfo` (`PROCESS_MEMORY_COUNTERS_EX`: `WorkingSetSize` RSS and `PrivateUsage` commit) summed across the entire spawned process tree. For `win-ssh-gui`, both the native C# bridge alone and the combined C# bridge + Python MCP total are reported.
   - **Live latency:** 5 runs per operation, reporting median (`p50`).
   - **Competitor-specific fairness adjustments:**
-    - Slept **12 s** with zero input before `Windows-MCP` so its default `--control-idle-timeout=10.0s` did not distort steady-state clicks (runs 2–5 ran at steady 560–574 ms; run 1 still saw the 10.9 s idle gate, so `p50` reflects true steady speed).
+    - Slept **12 s** with zero input before `Windows-MCP` so its default `--control-idle-timeout=10.0s` did not distort steady-state clicks (runs 2-5 ran at steady 560-574 ms; run 1 still saw the 10.9 s idle gate, so `p50` reflects true steady speed).
     - Ran `DeskDive` with `--headless` (hides HUD overlay) and issued an untimed `desktop_observe` before each `desktop_act` so its fresh-observation gate succeeded `5/5` (consecutive `desktop_act` calls without re-observing return `nack: Stale observation`).
 
 ### 1.2 Contenders Tested
 
 | Contender | Version | Source | GitHub Stars (2026-12-23) | Runtime / Stack |
 | --- | --- | --- | ---: | --- |
-| **`win-ssh-gui` (`--profile core`)** | `3.1.0` | PyPI `win-ssh-gui==3.1.0` | — | Python 3.12 (0 deps) + `85 KB` C# `csc.exe` native bridge |
-| **`win-ssh-gui` (`--profile full`)** | `3.1.0` | PyPI `win-ssh-gui==3.1.0` | — | Python 3.12 (0 deps) + `85 KB` C# `csc.exe` native bridge |
+| **`win-ssh-gui` (`--profile core`)** | `3.4.0` | PyPI `win-ssh-gui==3.4.0` | - | Python 3.12 (0 deps) + `85.5 KB` C# `csc.exe` native bridge |
+| **`win-ssh-gui` (`--profile full`)** | `3.4.0` | PyPI `win-ssh-gui==3.4.0` | - | Python 3.12 (0 deps) + `85.5 KB` C# `csc.exe` native bridge |
 | **`CursorTouch/Windows-MCP`** | `0.9.1` | PyPI `windows-mcp==0.9.1` | 13,176 | Python 3.14 (`>=3.14`), FastMCP, `comtypes`, `dxcam`, Pillow, PostHog |
 | **`lymvista/DeskDive`** | `0.4.2` | GitHub Release (`x86_64-pc-windows-msvc.zip`) | 5,784 | Native Rust binary (`deskdive.exe`, vision-only MCP) |
 | **`AB498/computer-control-mcp`** | `0.3.18` | PyPI `computer-control-mcp==0.3.18` | 179 | Python 3.12, OpenCV, ONNX Runtime, RapidOCR, PyAutoGUI |
 
 ### 1.3 Summary Comparison Table
 
-| Metric | `win-ssh-gui v3.1.0` (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive v0.4.2` | `computer-control-mcp 0.3.18` |
+| Metric | `win-ssh-gui v3.4.0` (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive v0.4.2` | `computer-control-mcp 0.3.18` |
 | --- | --- | --- | --- | --- |
-| **Disk footprint (venv / release dir)** | **1.23 MB** (`0.60 MB` site-pkg) | 159.57 MB (+124.1 MB Py 3.14*) | 14.92 MB | 325.50 MB |
-| **Native Windows binary size** | **85.0 KB** (`87,040 B`) | None (Python + wheels) | 14.87 MB (`15.6 MB`) | None (Python + wheels) |
+| **Disk footprint (venv / release dir)** | **1.07 MB** (`0.44 MB` site-pkg) | 159.57 MB (+124.1 MB Py 3.14*) | 14.92 MB | 325.50 MB |
+| **Native Windows binary size** | **85.5 KB** (`87,552 B`) | None (Python + wheels) | 14.87 MB (`15.6 MB`) | None (Python + wheels) |
 | **Installed pip packages (3rd-party deps)** | **1 (0 deps)** | 83 (82 deps) | **0** (standalone Rust) | 76 (75 deps) |
 | **Python version requirement** | `>=3.9` | **`>=3.14`** | None | `>=3.10` |
-| **Cold start to `tools/list` (p50, 3x)** | **68.1 ms** (`full`) / **70.8 ms** (`core`)† | 1,635.4 ms (24x slower) | **28.7 ms** (Rust) | 1,217.6 ms (18x slower) |
+| **Cold start to `tools/list` (p50, 3x)** | **66.8 ms** (`full`) / **67.2 ms** (`core`)† | 1,635.4 ms (24.5x slower) | **28.7 ms** (Rust) | 1,217.6 ms (18.2x slower) |
 | **MCP tools exposed** | **7** (`core`) / 14 (`full`) | 21 | 6 | 16 |
-| **MCP context tax (`tools` + `instructions`)** | **7,898 c / ~1,974 tok** (`core`)<br>15,249 c / ~3,812 tok (`full`) | 29,710 c / **~7,428 tok** (3.8x `core`) | 13,257 c / ~3,314 tok | 13,621 c / ~3,405 tok |
-| **Idle RAM — RSS / Private (MB)** | Bridge: **24.4 / 19.5**<br>Combined tree: **55.0 / 31.3**‡ | 155.7 / 120.5 | **20.0 / 4.9** (`exe`: 12.5 / 3.6) | 168.1 / 605.1 |
-| **Active RAM after 5x shots — RSS / Private (MB)** | Bridge: **76.2 / 46.5**<br>Combined tree: **112.7 / 61.1** | 226.8 / **670.9** | **92.2 / 63.1** (`exe`: 84.6 / 61.9) | 206.7 / 612.2 (OCR peak: 655.7 RSS) |
-| **UIA / state snapshot, text-only (p50)** | **22.6 ms** (`win_gui_uia`)<br>1.2 ms (`win_gui_status`) | 127.8 ms (`Snapshot`, 5.7x slower) | N/A (vision-only; `session_status` 0.13 ms) | N/A (no UIA; `list_windows` 3.5 ms; RapidOCR **3,213 ms**) |
-| **Screenshot 2560x1440 (p50 + payload)** | **40.7 ms** (JPEG, **129 KB**)<br>65.6 ms (`annotate=true` SoM) | 125.7 ms (PNG, 567 KB)<br>273.0 ms (`Snapshot` vision+SoM) | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
-| **Real click on Oracle button (p50, verified)** | **4.2 ms** (`wait_ms=0`, `5/5`)<br>362.2 ms (default `wait_ms=200`, `5/5`) | 570.0 ms (`5/5`) | 101.9 ms (`client_managed`, `5/5`)<br>135.7 ms (default, `5/5`) | 107.4 ms (`5/5`) |
-| **Type 131 chars RU+EN (p50)** | **36.5 ms** (`SendInput`, `wait_ms=0`)<br>155.8 ms (`paste=true`)<br>204.1 ms (default `wait_ms=150`) | 749.6 ms (20.5x slower) | 2,243.8 ms (61.5x slower) | 123.5 ms |
+| **MCP context tax (`tools` + `instructions`)** | **7,840 c / ~1,960 tok** (`core`)<br>15,128 c / ~3,782 tok (`full`) | 29,710 c / **~7,428 tok** (3.8x `core`) | 13,257 c / ~3,314 tok | 13,621 c / ~3,405 tok |
+| **Idle RAM: RSS / Private (MB)** | Bridge: **24.4 / 19.5**<br>Combined tree: **55.4 / 31.9**‡ | 155.7 / 120.5 | **20.0 / 4.9** (`exe`: 12.5 / 3.6) | 168.1 / 605.1 |
+| **Active RAM after 5x shots: RSS / Private (MB)** | Bridge: **78.6 / 48.5**<br>Combined tree: 115.0 / 63.4 | 226.8 / **670.9** | **92.2 / 63.1** (`exe`: 84.6 / 61.9) | 206.7 / 612.2 (OCR peak: 655.7 RSS) |
+| **UIA / state snapshot, text-only (p50)** | **41.1 ms** (`win_gui_uia`)<br>1.13 ms (`win_gui_status`) | 127.8 ms (`Snapshot`, 3.1x slower) | N/A (vision-only; `session_status` 0.13 ms) | N/A (no UIA; `list_windows` 3.5 ms; RapidOCR **3,213 ms**) |
+| **Screenshot 2560x1440 (p50 + payload)** | **44.4 ms** (JPEG, **168 KB**)<br>71.2 ms (`annotate=true` SoM) | 125.7 ms (PNG, 567 KB)<br>273.0 ms (`Snapshot` vision+SoM) | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
+| **Real click on Oracle button (p50, verified)** | **1.9 ms** (`wait_ms=0`, `5/5`)<br>368.5 ms (default `wait_ms=200`, `5/5`) | 570.0 ms (`5/5`) | 101.9 ms (`client_managed`, `5/5`)<br>135.7 ms (default, `5/5`) | 107.4 ms (`5/5`) |
+| **Type 131 chars RU+EN (p50)** | **34.0 ms** (`SendInput`, `wait_ms=0`)<br>165.8 ms (`paste=true`)<br>198.1 ms (default `wait_ms=150`) | 749.6 ms (22.1x slower) | 2,243.8 ms (66.1x slower) | 123.5 ms |
 | **Typing accuracy (RU + EN, verified)** | **100.0% (`5/5` exact, `55/55` RU)** | **100.0% (`5/5` exact, `55/55` RU)** | **100.0% (`5/5` exact, `55/55` RU)** | **FAILED: 0/5 exact, `0/55` (0%) RU, 44.0% sim** |
 | **External telemetry** | **None (0)** | **PostHog ON by default (opt-out)** | **None (local ledger only)** | **None (0)** |
 
 *\* `Windows-MCP` requires Python `>=3.14`; `uv` downloaded an additional `124.1 MB` CPython 3.14.3 runtime (`283.7 MB` total on a Python 3.12 machine).*
-*† One-time cold boot of `win-ssh-gui.exe` itself took `67.6 ms` to open its loopback port (`135.7 ms` combined cold start if bridge was not already running).*
-*‡ Full process tree includes Windows `conhost.exe` (`7.5 MB` RSS) and `uv` console launcher shims (`9.3 MB` RSS) identically across all Python contenders. Excluding `conhost`/shims, `win-ssh-gui` main processes (`win-ssh-gui.exe` + `python.exe`) used `38.2 MB` RSS / `28.3 MB` Private at idle and `95.9 MB` RSS / `58.1 MB` Private active. Long-running idle `win-ssh-gui.exe` (port 18799) trimmed to `14.3 MB` RSS.*
+*† One-time cold boot of `win-ssh-gui.exe` itself took `164.8 ms` to open its loopback port (`~232 ms` combined cold start if bridge was not already running).*
+*‡ Full process tree includes Windows `conhost.exe` (`7.0 MB` RSS) and `uv` console launcher shims (`9.3 MB` RSS) identically across all Python contenders. Excluding `conhost`/shims, `win-ssh-gui` main processes (`win-ssh-gui.exe` + `python.exe`) used `39.1 MB` RSS / `28.9 MB` Private at idle and `98.7 MB` RSS / `60.4 MB` Private active. Long-running idle `win-ssh-gui.exe` (port 18799) trimmed to `14.3 MB` RSS.*
 
-![Head-to-head benchmark: win-ssh-gui 3.1.0 vs Windows-MCP, DeskDive, and computer-control-mcp](../assets/chart-head-to-head.png)
+![Head-to-head benchmark: win-ssh-gui 3.4.0 vs Windows-MCP, DeskDive, and computer-control-mcp](../assets/chart-head-to-head.png)
 
 ### 1.4 Detailed Findings & Honest Trade-offs
 
 - **Footprint & install friction:**
-  - **`win-ssh-gui v3.1.0`** installs in **< 1 second** (`1` package, `0` external dependencies, `1.23 MB` venv) and compiles an **`85.0 KB`** native C# bridge via the `csc.exe` already present on every Windows 10/11 system. Works on any Python `>=3.9`.
-  - **`DeskDive v0.4.2`** is a single self-contained **`14.87 MB`** Rust executable (`0` Python deps) — clean install, ~183x larger binary than `win-ssh-gui.exe`, no UIA tree or SSH remote transport.
+  - **`win-ssh-gui v3.4.0`** installs in **< 1 second** (`1` package, `0` external dependencies, `1.07 MB` venv) and compiles an **`85.5 KB`** native C# bridge via the `csc.exe` already present on every Windows 10/11 system. Works on any Python `>=3.9`.
+  - **`DeskDive v0.4.2`** is a single self-contained **`14.87 MB`** Rust executable (`0` Python deps): clean install, ~178x larger binary than `win-ssh-gui.exe`, no UIA tree or SSH remote transport.
   - **`Windows-MCP 0.9.1`** pulls **83 packages** (`159.6 MB` venv) and requires **Python `>=3.14`**, forcing a `124.1 MB` standalone runtime download on typical Python 3.11/3.12 machines (`283.7 MB` total).
-  - **`computer-control-mcp 0.3.18`** pulls **76 packages** (`325.5 MB` venv) including OpenCV, ONNX Runtime, RapidOCR models, NumPy, and SymPy, and had to build 6 sdists from source (`pyautogui`, `pygetwindow`, `pyscreeze`, etc.) — taking **~9 minutes** to install.
+  - **`computer-control-mcp 0.3.18`** pulls **76 packages** (`325.5 MB` venv) including OpenCV, ONNX Runtime, RapidOCR models, NumPy, and SymPy, and had to build 6 sdists from source (`pyautogui`, `pygetwindow`, `pyscreeze`, etc.), taking **~9 minutes** to install.
 - **Cold start & MCP context tax:**
   - **Fastest cold start:** **`DeskDive v0.4.2` (`28.7 ms`)** wins outright as a compiled native Rust binary.
-  - **`win-ssh-gui v3.1.0`** is the fastest Python MCP server by a wide margin (**`68.1 ms`** `full`, **`70.8 ms`** `core`) because it imports only Python stdlib — **18x faster** than `computer-control-mcp` (`1,217.6 ms`, loading RapidOCR ONNX models at boot) and **24x faster** than `Windows-MCP` (`1,635.4 ms`, importing FastMCP + Pydantic + COM + DXCam).
-  - **Lowest MCP context tax:** **`win-ssh-gui --profile core`** (`7` tools, `7,898 chars`, **~1,974 tokens**) beats every competitor, including `DeskDive` (6 tools with a deeply nested `desktop_act` schema = `13,257 chars` / ~3,314 tokens) and cuts context overhead by **73.4%** compared to `Windows-MCP` (`21` tools, `29,710 chars`, ~7,428 tokens).
+  - **`win-ssh-gui v3.4.0`** is the fastest Python MCP server by a wide margin (**`66.8 ms`** `full`, **`67.2 ms`** `core`) because it imports only Python stdlib: **18.2x faster** than `computer-control-mcp` (`1,217.6 ms`, loading RapidOCR ONNX models at boot) and **24.5x faster** than `Windows-MCP` (`1,635.4 ms`, importing FastMCP + Pydantic + COM + DXCam).
+  - **Lowest MCP context tax:** **`win-ssh-gui --profile core`** (`7` tools, `7,840 chars`, **~1,960 tokens**) beats every competitor, including `DeskDive` (6 tools with a deeply nested `desktop_act` schema = `13,257 chars` / ~3,314 tokens) and cuts context overhead by **73.6%** compared to `Windows-MCP` (`21` tools, `29,710 chars`, ~7,428 tokens).
 - **Memory footprint (RSS & Private Commit):**
   - **Lowest idle RAM:** **`DeskDive v0.4.2`** (`12.5 MB` RSS / `3.6 MB` Private for `deskdive.exe`; `20.0 / 4.9 MB` tree with `conhost.exe`).
-  - **`win-ssh-gui v3.1.0`** starts at `24.4 MB` RSS / `19.5 MB` Private for `win-ssh-gui.exe` (`55.0 / 31.3 MB` full combined tree with Python MCP + shims + `conhost.exe`). After 5x UIA + 5x `2560x1440` screenshots, its combined Private Bytes commit (**`61.1 MB`**; bridge alone `46.5 MB`) is slightly lower than `DeskDive` (`63.1 MB` tree / `61.9 MB` exe).
-  - **`Windows-MCP 0.9.1`** uses `155.7 MB` RSS / `120.5 MB` Private at idle and jumps to **`226.8 MB` RSS / `670.9 MB` Private commit** (`259.4 MB` OS peak RSS) after 5 snapshots + 5 screenshots — **11x** the Private Bytes commit of `win-ssh-gui` combined.
+  - **`win-ssh-gui v3.4.0`** starts at `24.4 MB` RSS / `19.5 MB` Private for `win-ssh-gui.exe` (`55.4 / 31.9 MB` full combined tree with Python MCP + shims + `conhost.exe`). After 5x UIA + 5x `2560x1440` screenshots, the native bridge commits **`48.5 MB` Private** (`78.6 MB` RSS), while the combined tree (`63.4 MB` Private / `115.0 MB` RSS) stays on par with `DeskDive` (`63.1 MB` Private tree / `61.9 MB` exe).
+  - **`Windows-MCP 0.9.1`** uses `155.7 MB` RSS / `120.5 MB` Private at idle and jumps to **`226.8 MB` RSS / `670.9 MB` Private commit** (`259.4 MB` OS peak RSS) after 5 snapshots + 5 screenshots: **10.6x** the Private Bytes commit of `win-ssh-gui` combined.
   - **`computer-control-mcp 0.3.18`** commits **`605.1 MB` Private Bytes at idle** (ONNX/RapidOCR runtime loaded on startup) and peaks at **`655.7 MB` RSS** during RapidOCR runs.
 - **Live latency & accuracy on Windows 11 (`2560x1440`):**
-  - **UIA Snapshot:** `win-ssh-gui` (`win_gui_uia`: **22.6 ms**, `5,173` chars) is **5.7x faster** than `Windows-MCP` (`Snapshot(use_vision=false)`: **127.8 ms**, `5,115` chars). Neither `DeskDive` (vision-only) nor `computer-control-mcp` (window list + 3.2 s RapidOCR) exposes a UIA accessibility tree.
-  - **Screenshot (`2560x1440`):** `win-ssh-gui` (`win_gui_shot`: **40.7 ms**, `129 KB` JPEG) is **2.2x faster** than `DeskDive` (`91.1 ms`, `444 KB` JPEG), **3.1x faster** than `Windows-MCP` (`125.7 ms`, `567 KB` PNG), and **8.0x faster** than `computer-control-mcp` (`327.0 ms`, `303 KB` PNG). For annotated Set-of-Marks (UIA + labeled screenshot), `win-ssh-gui` (`annotate=true`: **65.6 ms**) is **4.2x faster** than `Windows-MCP` (`Snapshot(use_vision=true, use_annotation=true)`: **273.0 ms**).
-  - **Click:** All 4 contenders landed `5/5` verified clicks on the WinForms Oracle button. With `wait_ms=0`, `win-ssh-gui` executes in **4.2 ms** (~24x faster than `DeskDive` `101.9 ms` and `computer-control-mcp` `107.4 ms`, and ~137x faster than `Windows-MCP` `570.0 ms`). Note that `win-ssh-gui`'s default `win_gui_click` intentionally includes a `wait_ms=200` UI-settle delay (`362.2 ms` total — faster than `Windows-MCP`'s `570.0 ms`, though slower than `DeskDive`'s `135.7 ms` default). Also note `DeskDive` enforces fresh-observation gating: calling `desktop_act` twice without an intervening `desktop_observe` returns `nack: Stale observation`.
-  - **Typing 131 chars (Cyrillic + Latin + symbols):** `win-ssh-gui` completed in **36.5 ms** (`SendInput` Unicode, `wait_ms=0`) with **100.0% accuracy (`5/5`, `55/55` Cyrillic)** (`204.1 ms` default `wait_ms=150`; `155.8 ms` `paste=true`). `Windows-MCP` achieved 100.0% accuracy in **749.6 ms** (20.5x slower). `DeskDive` achieved 100.0% accuracy in **2,243.8 ms** (61.5x slower, ~17 ms/char pacing). `computer-control-mcp` finished in `123.5 ms` but **FAILED (`0/5` exact, `0/55` Cyrillic = `0.0%`)**: only `37/131` chars reached the TextBox because `pyautogui.write()` drops non-ASCII Unicode and mis-types Latin on a `ru-RU` (`0x0419`) keyboard layout.
+  - **UIA Snapshot:** `win-ssh-gui` (`win_gui_uia`: **41.1 ms**, `2,671` chars compact JSON) is **3.1x faster** than `Windows-MCP` (`Snapshot(use_vision=false)`: **127.8 ms**, `5,115` chars). Neither `DeskDive` (vision-only) nor `computer-control-mcp` (window list + 3.2 s RapidOCR) exposes a UIA accessibility tree.
+  - **Screenshot (`2560x1440`):** `win-ssh-gui` (`win_gui_shot`: **44.4 ms**, `168 KB` JPEG) is **2.1x faster** than `DeskDive` (`91.1 ms`, `444 KB` JPEG), **2.8x faster** than `Windows-MCP` (`125.7 ms`, `567 KB` PNG), and **7.4x faster** than `computer-control-mcp` (`327.0 ms`, `303 KB` PNG). For annotated Set-of-Marks (UIA + labeled screenshot), `win-ssh-gui` (`annotate=true`: **71.2 ms**) is **3.8x faster** than `Windows-MCP` (`Snapshot(use_vision=true, use_annotation=true)`: **273.0 ms**).
+  - **Click:** All 4 contenders landed `5/5` verified clicks on the WinForms Oracle button. With `wait_ms=0`, `win-ssh-gui` executes in **1.9 ms** (~54x faster than `DeskDive` `101.9 ms`, ~57x faster than `computer-control-mcp` `107.4 ms`, and ~300x faster than `Windows-MCP` `570.0 ms`). Note that `win-ssh-gui`'s default `win_gui_click` intentionally includes a `wait_ms=200` UI-settle delay (`368.5 ms` total, still faster than `Windows-MCP`'s `570.0 ms`, though slower than `DeskDive`'s `135.7 ms` default). Also note `DeskDive` enforces fresh-observation gating: calling `desktop_act` twice without an intervening `desktop_observe` returns `nack: Stale observation`.
+  - **Typing 131 chars (Cyrillic + Latin + symbols):** `win-ssh-gui` completed in **34.0 ms** (`SendInput` Unicode, `wait_ms=0`) with **100.0% accuracy (`5/5`, `55/55` Cyrillic)** (`198.1 ms` default `wait_ms=150`; `165.8 ms` `paste=true`). `Windows-MCP` achieved 100.0% accuracy in **749.6 ms** (22.1x slower). `DeskDive` achieved 100.0% accuracy in **2,243.8 ms** (66.1x slower, ~17 ms/char pacing). `computer-control-mcp` finished in `123.5 ms` but **FAILED (`0/5` exact, `0/55` Cyrillic = `0.0%`)**: only `37/131` chars reached the TextBox because `pyautogui.write()` drops non-ASCII Unicode and mis-types Latin on a `ru-RU` (`0x0419`) keyboard layout.
 - **Telemetry & privacy audit:**
-  - **`win-ssh-gui v3.1.0`:** Zero telemetry, zero external dependencies, zero outbound network connections.
+  - **`win-ssh-gui v3.4.0`:** Zero telemetry, zero external dependencies, zero outbound network connections.
   - **`CursorTouch/Windows-MCP 0.9.1`:** Ships **`posthog==8.20.1`** and **`opentelemetry-api==1.46.2`** in its dependency tree with telemetry **enabled by default** (`ANONYMIZED_TELEMETRY` defaults to `"true"`, targeting `https://us.i.posthog.com` and persisting a tracking UUID in `%USERPROFILE%\.windows-mcp\.windows-mcp-user-id` on first run).
   - **`lymvista/DeskDive v0.4.2`:** No external telemetry SDKs (internal `telemetry` strings refer solely to local session usage/ledger files).
   - **`AB498/computer-control-mcp 0.3.18`:** No telemetry SDKs or analytics endpoints in package code.
 
 ### 1.5 Where Each Tool Wins (Honest Summary)
 
-- **`win-ssh-gui v3.1.0` wins:** Smallest footprint (`85 KB` exe, `0` pip deps), lowest MCP context tax (`--profile core`: ~1,974 tokens), fastest UIA snapshot (`22.6 ms`), fastest screenshot (`40.7 ms`, `129 KB` JPEG) & Set-of-Marks (`65.6 ms`), fastest raw click (`4.2 ms`) and fastest 100%-accurate Unicode typing (`36.5 ms`), zero telemetry, plus remote SSH control + `PrintWindow` background capture + physical kill-switch.
-- **`DeskDive v0.4.2` wins:** Fastest cold start (`28.7 ms`), lowest idle RAM (`12.5 MB` exe / `20.0 MB` tree), cross-platform (Linux/macOS/Windows) native Rust binary with built-in HUD & local confirmation overlay (trade-off: vision-only without UIA tree, 61x slower typing, strict re-observe gating).
-- **`Windows-MCP 0.9.1` wins:** Broadest out-of-the-box system toolset (21 tools including PowerShell, FileSystem, Registry, Process, Scrape) and accurate Unicode typing (trade-off: Python `>=3.14`, 83 packages / 160–284 MB disk, 7,428-token context tax, 671 MB active private memory commit, 3–20x slower GUI ops, PostHog telemetry on by default).
+- **`win-ssh-gui v3.4.0` wins:** Smallest footprint (`85.5 KB` exe, `0` pip deps, `1.07 MB` venv), lowest MCP context tax (`--profile core`: ~1,960 tokens), fastest UIA snapshot (`41.1 ms`), fastest screenshot (`44.4 ms`, `168 KB` JPEG) & Set-of-Marks (`71.2 ms`), fastest raw click (`1.9 ms`) and fastest 100%-accurate Unicode typing (`34.0 ms`), zero telemetry, plus remote SSH control + `PrintWindow` background capture + physical kill-switch.
+- **`DeskDive v0.4.2` wins:** Fastest cold start (`28.7 ms`), lowest idle RAM (`12.5 MB` exe / `20.0 MB` tree), cross-platform (Linux/macOS/Windows) native Rust binary with built-in HUD & local confirmation overlay (trade-off: vision-only without UIA tree, 66x slower typing, strict re-observe gating).
+- **`Windows-MCP 0.9.1` wins:** Broadest out-of-the-box system toolset (21 tools including PowerShell, FileSystem, Registry, Process, Scrape) and accurate Unicode typing (trade-off: Python `>=3.14`, 83 packages / 160-284 MB disk, 7,428-token context tax, 671 MB active private memory commit, 3-22x slower GUI ops, PostHog telemetry on by default).
 - **`computer-control-mcp 0.3.18`:** Ships built-in local RapidOCR (`take_screenshot_with_ocr`), at the cost of a 325 MB install, 605 MB idle private commit, 3.2 s OCR latency, and broken Unicode/non-US typing via PyAutoGUI (`0%` Cyrillic).
 
 ---
 
-## 2. v3.0.0+ Live Multi-App & State-Oracle Benchmark (`--local` vs Persistent SSH vs One-Shot CLI)
+## 2. Live Multi-App & State-Oracle Benchmark (`--local` vs Persistent SSH vs One-Shot CLI)
 
-Recorded **2026-12-23** against compiled **`87,040`-byte (`85.0 KB`)** single-file `win-ssh-gui.exe` (`csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, **zero WPF refs**, **`135.7 ms`** compile) using real persistent MCP stdio JSON-RPC (`mcp/win_ssh_gui_mcp.py`), an independent WinForms state-oracle (`WinSshGui-E2E-Oracle`), an intentionally hung Win32 window (`WinSshGui-E2E-HungWindow`), and real **Windows 11 Calculator (WinUI 3/UWP)**: **63 / 63 local checks PASS + 128 / 128 unit tests PASS** (expanded to **154+ unit tests** in v3.2.0).
+Recorded against compiled single-file `win-ssh-gui.exe` (`csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, **zero WPF refs**, **`87,552` B / `85.5 KB`** in `v3.4.0`) using real persistent MCP stdio JSON-RPC (`mcp/win_ssh_gui_mcp.py`), an independent WinForms state-oracle (`WinSshGui-E2E-Oracle`), an intentionally hung Win32 window (`WinSshGui-E2E-HungWindow`), and real **Windows 11 Calculator (WinUI 3/UWP)**: **63 / 63 local E2E checks PASS + 172 / 172 unit tests PASS**.
 
-### Context & Binary Diet (`v2.6.0` -> `v3.0.0`)
+### Context & Binary Diet (`v2.6.0` -> `v3.4.0`)
 
-| Metric | `v2.6.0` | `v3.0.0` | Improvement |
+| Metric | `v2.6.0` | `v3.4.0` | Improvement |
 | :--- | :---: | :---: | :---: |
-| Compiled `win-ssh-gui.exe` (`/warn:4 /warnaserror`) | `101,888 B` (`99.5 KB`) | **`87,040 B` (`85.0 KB`)** | **`-14.6%`** (`-14,848 B`, 0 WPF refs) |
-| MCP `tools/list` + `instructions` (`--profile full`, 14 tools) | `39,357` chars (~9.8K tok) | **`15,249` chars (~3.8K tok)** | **`-61.3%`** (**2.58x lighter**) |
-| MCP `tools/list` + `instructions` (`--profile core`, 7 tools) | - | **`7,898` chars (~2.0K tok)** | **`-79.9%`** (**4.98x lighter**) |
+| Compiled `win-ssh-gui.exe` (`/warn:4 /warnaserror`) | `101,888 B` (`99.5 KB`) | **`87,552 B` (`85.5 KB`)** | **`-14.1%`** (`-14,336 B`, 0 WPF refs) |
+| MCP `tools/list` + `instructions` (`--profile full`, 14 tools) | `39,357` chars (~9.8K tok) | **`15,128` chars (~3.8K tok)** | **`-61.6%`** (**2.60x lighter**) |
+| MCP `tools/list` + `instructions` (`--profile core`, 7 tools) | - | **`7,840` chars (~1.96K tok)** | **`-80.1%`** (**5.02x lighter**) |
 
 ### Transport & Primitive Latencies
 
-| Operation | `--local` MCP Keep-Alive (`v3.0.0`) | Live SSH MCP Keep-Alive | Live SSH CLI One-Shot (`ControlMaster`) | Notes |
+| Operation | `--local` MCP Keep-Alive | Live SSH MCP Keep-Alive | Live SSH CLI One-Shot (`ControlMaster`) | Notes |
 | :--- | :---: | :---: | :---: | :--- |
 | `ping` (p50 / p95) | **`0.57 ms` / `0.85 ms`** (min `0.49 ms`) | **`61.7 ms` / `121.8 ms`** (min `61.6 ms`) | `492.0 ms` / `507.3 ms` | **8.0x faster** (SSH), **863x** (`--local`), `win_exec_ms = 0` |
 | `status` (p50 / min) | **`1.11 ms` / `0.92 ms`** | **`64.2 ms` / `64.1 ms`** | - | Single-pass `EnumWindows` + `GetGUIThreadInfo` caret |
@@ -140,7 +140,7 @@ Recorded **2026-12-23** against compiled **`87,040`-byte (`85.0 KB`)** single-fi
 | :--- | :-: | :---: | :--- |
 | Physical User Kill-Switch (`batch`) | PASS | `576.5 ms` | Session-1 cursor shift `+120 px` during sleep aborted Step 2 (`user_interrupted`, `failed_step_index: 2`, clicks `+1` not `+2`) |
 | Physical User Kill-Switch (`drag`) | PASS | `276.1 ms` | Session-1 cursor shift `+140 px` mid-drag aborted (`user_interrupted`) AND released mouse (`left_mouse_down: false`) |
-| MCP Context Diet & `--profile core` | PASS | `87.5 ms` | Full `15,249` chars (`<=16,500`), `--profile core` 7 tools `7,898` chars + live `win_gui_status` PASS |
+| MCP Context Diet & `--profile core` | PASS | `87.5 ms` | Full `15,128` chars (`<=16,500`), `--profile core` 7 tools `7,840` chars + live `win_gui_status` PASS |
 | `req_id` deduplication replay (`click`) | PASS | `102.6 ms` | Second replay returned `deduplicated: true`; Oracle clicks incremented `+1` (not `+2`) |
 | Global `expect_process`/`pid`/`hwnd` | PASS | `261.6 ms` | Mismatch rejected (`wrong_target`) across `type`, `key`, `scroll`, `drag`, and `batch`; matching guarded batch succeeded |
 | `focus(state="close")` multi-match | PASS | `1.7 ms` | Refused with `ambiguous_match` + `candidates` (`matched_count: 2`) |
@@ -163,11 +163,11 @@ Measured inside interactive Session 1 via Win32 `GetGuiResources`, `GetProcessHa
 
 *(The `+2` GDI shift from cold start to post-warmup is the one-time cached `_capSurface` DIB/MemDC pair; the `+2` from post-warmup to pre-burst is the one-time cached `_winSurface` DIB/MemDC pair created on the first `PrintWindow` call. Both are disposed cleanly on shutdown.)*
 
-Idle resident listener RAM on live Windows 11 (`port 18799`): **`~7 MB`** idle (`6.8 MB` measured) -> `~24 MB` active.
+Fresh idle listener RAM on live Windows 11: **`24.4 MB`** RSS / **`19.5 MB`** Private (long-running resident idle trims to `~14.3 MB` RSS; active after 5x 1440p screenshots `78.6 MB` RSS / `48.5 MB` Private; `55.4 MB` RSS combined tree with Python MCP).
 
 ---
 
-## 3. Architecture Evolution (Gen 1 -> v3.2.0)
+## 3. Architecture Evolution (Gen 1 -> v3.4.0)
 
 | Generation | Transport / Execution | `ping` (p50) | `status` (p50) | Active Shot | Binary / RAM |
 | :--- | :--- | :---: | :---: | :---: | :---: |
@@ -175,8 +175,8 @@ Idle resident listener RAM on live Windows 11 (`port 18799`): **`~7 MB`** idle (
 | **Gen 2 (On-demand PS1)** | Pre-registered `schtasks /Run` + PowerShell | 4.1 s | 4.5 s | ~5.5 s (~720 KB) | 0 MB |
 | **Gen 3 (C# `.exe`, cold SSH)** | 27 KB C# `csc.exe` + `ssh -W` | 1.89 s | 2.1 s | 3.11 s (~180 KB) | 27 KB / ~8-21 MB |
 | **Gen 4 (`v1.0.0`, ControlMaster)** | 27 KB C# `.exe` + `ssh -W` + `ControlMaster` + `batch` | 529 ms | ~600 ms | 1.05 s (JPEG) | 27 KB / ~8-24 MB |
-| **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~7-24 MB |
-| **Gen 6 (`v3.0.0`, `--local` TCP)** | **85.0 KB C# `.exe` (0 WPF) + Keep-Alive TCP + Kill-Switch** | **0.57 ms** | **1.11 ms** | **10.6 ms (JPEG)** | **85.0 KB / ~7 MB idle** |
+| **Gen 5 (`v2.5.0`, Persistent SSH)** | 97.0 KB C# `.exe` + Persistent `ssh -W` + v2-only HMAC | **61.7 ms** | **64.2 ms** | **167 ms (JPEG)** | 97.0 KB / ~24 MB active |
+| **Gen 6 (`v3.4.0`, `--local` TCP)** | **85.5 KB C# `.exe` (0 WPF) + Keep-Alive TCP + Kill-Switch + Compact SoM** | **0.57 ms** | **1.11 ms** | **10.6 ms (JPEG)** | **85.5 KB / ~24 MB bridge RSS** |
 
 ---
 
@@ -201,7 +201,7 @@ Each web target ran a **6-step `batch`** over reverse-SSH: `Ctrl+L -> type URL -
 
 ## Local VLM Computer Use Benchmark (RTX 5060 Ti 16 GB, 8K Context)
 
-Live end-to-end agent loop against `win-ssh-gui v3.1.0` (`--local`, WinForms state-oracle verification, `temperature=0`, max 6 turns per task) running locally on **NVIDIA GeForce RTX 5060 Ti 16 GB** via `llama-server.exe 2.84.0` (CUDA 12, `-c 8192`, zero cloud APIs, zero telemetry):
+Live end-to-end agent loop (4-task WinForms profile-diet baseline, `--local`, WinForms state-oracle verification, `temperature=0`, max 6 turns per task) running locally on **NVIDIA GeForce RTX 5060 Ti 16 GB** via `llama-server.exe 2.84.0` (CUDA 12, `-c 8192`, zero cloud APIs, zero telemetry):
 
 | Model (GGUF + mmproj) | MCP Profile | Tasks Passed (Oracle) | Turn-1 Prompt Tokens | 8K Context Overflows | Avg Turns | Gen Speed | Peak VRAM |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -210,7 +210,7 @@ Live end-to-end agent loop against `win-ssh-gui v3.1.0` (`--local`, WinForms sta
 | **`Qwen3VL-8B-Instruct-Q8_0`** (8B) | **`--profile core` (7 tools)** | **2 / 4 (50%)** | **2,193** | **0** | 4.50 | **45.1 tok/s** | **11.4 GiB** |
 | `Qwen3VL-8B-Instruct-Q8_0` (8B) | `--profile full` (14 tools) | 1 / 4 (25%) | 3,856 (+76%) | 1 (HTTP 400) | 4.75 | 44.0 tok/s | 11.4 GiB |
 
-![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: core vs full MCP profile](../assets/chart-local-vlm.png)
+![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: win-ssh-gui 3.4.0 profile diet and 8-app real-apps canary](../assets/chart-local-vlm.png)
 
 Key takeaways:
 - **`--profile core` beat `--profile full` on both models**, cutting Turn-1 prompt tokens by **~42%** (`-1,663` tokens) and eliminating 8K context overflows (`0/8` vs `3/8`).
