@@ -247,7 +247,9 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 | Binary size (`csc.exe /warn:4 /warnaserror`) | **`87,040 B` (`85.0 KB`)** | - | `<88 KB`, 0 warnings, 0 WPF/external deps |
 | MCP context (`tools/list` + instructions) | **`15,016` chars (~3.8K tok)** | **`7,728` chars (`--profile core`)** | **2.6x-5.1x lighter** than v2.6.0 (`39,357` chars) |
 
-Full head-to-head comparison (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`), state-oracle multi-app benchmarks (**154+ unit + 63/63 local E2E PASS**, **OpenSSF Scorecard 8.1/10** with 12 checks at 10/10, keyless **Sigstore + SLSA v1.0** release provenance, and **ClusterFuzzLite + Atheris** fuzzing 10/10): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and [`docs/SECURITY.md`](docs/SECURITY.md).
+Full head-to-head comparison (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`), state-oracle multi-app benchmarks (**163 unit + 63/63 local E2E PASS**, **OpenSSF Scorecard 8.1/10** with 12 checks at 10/10, keyless **Sigstore + SLSA v1.0** release provenance, and **ClusterFuzzLite + Atheris** fuzzing 10/10): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and [`docs/SECURITY.md`](docs/SECURITY.md).
+
+Reproduce MCP context token tax, cold start, RSS RAM, and Glama schema hygiene with [`mcp-ctx`](https://github.com/Apartman36/mcp-ctx): `uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile core" "uvx --from win-ssh-gui win-ssh-gui-mcp --local"`.
 
 ![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: core vs full MCP profile](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-local-vlm.png)
 
