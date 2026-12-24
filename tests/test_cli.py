@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v3.2.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors & zero-WPF build)."""
+"""Unit tests for cli/win-ssh-gui (v3.3.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, batch key alias & zero-WPF build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "3.2.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "3.3.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "3.2.0",
+                        "version": "3.3.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "3.2.0")
+        self.assertEqual(self.cli.VERSION, "3.3.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("3.2.0", p.stdout)
+        self.assertIn("3.3.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -508,7 +508,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "3.2.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "3.3.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -1433,6 +1433,78 @@ class TestCliV20(unittest.TestCase):
         self.assertEqual(sent[0]["window_closed"], "Saving")
         self.assertEqual(sent[0]["process"], "notepad")
         self.assertEqual(sent[0]["timeout_ms"], 2000)
+
+    def test_v330_batch_key_keys_alias_normalization(self):
+        raw_steps = [
+            {"action": "key", "key": "Ctrl+t"},
+            {"action": "key", "keys": "Ctrl+Shift+T", "wait_ms": 100},
+            {"action": "key", "combo": "Enter", "key": "Esc"},
+            {"action": "key", "combo": "   ", "keys": "Alt+F4"},
+            {"action": "KEY", "key": "Tab"},
+            {"action": "key", "key": 123},
+            {"action": "type", "text": "keep"},
+        ]
+        norm = self.cli.normalize_batch_steps(raw_steps)
+        # Input dicts must not be mutated
+        self.assertIn("key", raw_steps[0])
+        self.assertNotIn("combo", raw_steps[0])
+        self.assertEqual(norm[0], {"action": "key", "combo": "Ctrl+t"})
+        self.assertEqual(norm[1], {"action": "key", "combo": "Ctrl+Shift+T", "wait_ms": 100})
+        self.assertEqual(norm[2], {"action": "key", "combo": "Enter", "key": "Esc"})
+        self.assertEqual(norm[3], {"action": "key", "combo": "Alt+F4"})
+        self.assertEqual(norm[4], {"action": "KEY", "combo": "Tab"})
+        self.assertEqual(norm[5], {"action": "key", "key": 123})
+        self.assertEqual(norm[6], {"action": "type", "text": "keep"})
+
+        # End-to-end CLI batch dispatch normalizes key/keys -> combo before sending
+        sent = []
+        with mock.patch.object(
+            self.cli,
+            "send_request",
+            side_effect=lambda cfg, payload, **kw: (sent.append(dict(payload)), {"ok": True})[1],
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = self.cli.main([
+                    "--local",
+                    "batch",
+                    json.dumps([
+                        {"action": "key", "key": "Ctrl+l"},
+                        {"action": "key", "keys": "Enter"},
+                    ]),
+                ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(sent[0]["steps"], [
+            {"action": "key", "combo": "Ctrl+l"},
+            {"action": "key", "combo": "Enter"},
+        ])
+
+    def test_v330_send_request_isolated_persistent_clients(self):
+        tok_a = "a" * 48
+        tok_b = "b" * 48
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_a_p = Path(tmpdir) / "a.token"
+            tok_b_p = Path(tmpdir) / "b.token"
+            tok_a_p.write_text(tok_a + "\n", encoding="utf-8")
+            tok_b_p.write_text(tok_b + "\n", encoding="utf-8")
+            with MockLocalListener(tok_a, handler=lambda req: {"ok": True, "who": "a", "action": req["action"]}) as srv_a:
+                with MockLocalListener(tok_b, handler=lambda req: {"ok": True, "who": "b", "action": req["action"]}) as srv_b:
+                    cfg_a = self.cli.load_default_config("/nonexistent/a.json", local=True, gui_port=srv_a.port, token_file=str(tok_a_p))
+                    cfg_b = self.cli.load_default_config("/nonexistent/b.json", local=True, gui_port=srv_b.port, token_file=str(tok_b_p))
+                    client_a = self.cli.PersistentClient()
+                    client_b = self.cli.PersistentClient()
+                    try:
+                        r1 = self.cli.send_request(cfg_a, {"action": "ping"}, timeout=5, client=client_a)
+                        r2 = self.cli.send_request(cfg_b, {"action": "ping"}, timeout=5, client=client_b)
+                        r3 = self.cli.send_request(cfg_a, {"action": "status"}, timeout=5, client=client_a)
+                        r4 = self.cli.execute_click_uia(cfg_b, query="OK", client=client_b)
+                    finally:
+                        client_a.close()
+                        client_b.close()
+                    self.assertEqual((r1["who"], r2["who"], r3["who"], r4["who"]), ("a", "b", "a", "b"))
+                    # Alternating targets must NOT tear down each other's persistent connections
+                    self.assertEqual(srv_a.accept_count, 1)
+                    self.assertEqual(srv_b.accept_count, 1)
 
 
 if __name__ == "__main__":

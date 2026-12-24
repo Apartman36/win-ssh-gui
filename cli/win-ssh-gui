@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v3.2.0 - Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v3.3.0 - Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -29,7 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -521,6 +521,29 @@ def _clamp_wait_ms(val, default: int) -> int:
 
 def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0) -> int:
     return max(20, int((_clamp_wait_ms(wait_ms, 0) + max(0, int(extra_ms))) / 1000.0) + 15)
+
+
+def normalize_batch_steps(steps: list) -> list:
+    """Normalize ergonomic batch step aliases (key/keys -> combo) without mutating inputs."""
+    out = []
+    for st in steps:
+        if not isinstance(st, dict):
+            out.append(st)
+            continue
+        step_copy = dict(st)
+        act = step_copy.get("action")
+        if isinstance(act, str) and act.strip().lower() == "key":
+            cur = step_copy.get("combo")
+            if cur is None or (isinstance(cur, str) and not cur.strip()):
+                for alias in ("key", "keys"):
+                    alt = step_copy.get(alias)
+                    if isinstance(alt, str) and alt.strip():
+                        step_copy["combo"] = alt
+                        step_copy.pop("key", None)
+                        step_copy.pop("keys", None)
+                        break
+        out.append(step_copy)
+    return out
 
 
 def estimate_batch_timeout(steps: list) -> int:
@@ -1178,10 +1201,14 @@ def _try_auto_init_local_once(cfg: dict) -> int:
         return cmd_init_local(cfg, "", no_task=True, quiet=True)
 
 
-def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20) -> dict:
+def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20, client=None) -> dict:
     if "req_id" not in payload:
         payload = dict(payload)
         payload["req_id"] = uuid.uuid4().hex
+    active_client = client if client is not None else _PERSISTENT_CLIENT
+    retry_kw = {"retry_autostart": False, "timeout": timeout}
+    if client is not None:
+        retry_kw["client"] = client
     try:
         token = fetch_local_token(cfg)
     except FileNotFoundError:
@@ -1192,12 +1219,12 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                     start_local_listener(cfg)
                 except Exception as exc:
                     return {"ok": False, "error": str(exc)}
-                return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+                return send_request_local(cfg, payload, **retry_kw)
             if cfg.get("auto_init"):
                 rc = _try_auto_init_local_once(cfg)
                 if rc != 0:
                     return {"ok": False, "error": "Auto-init failed for local listener"}
-                return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+                return send_request_local(cfg, payload, **retry_kw)
             return {
                 "ok": False,
                 "error_code": "not_initialized",
@@ -1212,7 +1239,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
         return {"ok": False, "error": str(exc)}
 
     try:
-        resp = _PERSISTENT_CLIENT.send(cfg, payload, token=token, timeout=float(timeout))
+        resp = active_client.send(cfg, payload, token=token, timeout=float(timeout))
     except UntrustedListenerError as exc:
         if retry_autostart:
             # Re-read token in case listener just rotated its token file
@@ -1221,11 +1248,11 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
             except Exception:
                 fresh_tok = token
             if fresh_tok != token:
-                return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+                return send_request_local(cfg, payload, **retry_kw)
         return {"ok": False, "error_code": "untrusted_listener", "error": str(exc)}
     except UnauthorizedError:
         if retry_autostart:
-            return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+            return send_request_local(cfg, payload, **retry_kw)
         return {"ok": False, "error": "Unauthorized"}
     except (socket.timeout, TimeoutError):
         return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
@@ -1239,7 +1266,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                     rc = _try_auto_init_local_once(cfg)
                     if rc != 0:
                         return {"ok": False, "error": "Auto-init failed for local listener"}
-                    return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+                    return send_request_local(cfg, payload, **retry_kw)
                 return {
                     "ok": False,
                     "error_code": "not_initialized",
@@ -1249,7 +1276,7 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
                 start_local_listener(cfg)
             except Exception as start_exc:
                 return {"ok": False, "error": str(start_exc)}
-            return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+            return send_request_local(cfg, payload, **retry_kw)
         return {"ok": False, "error": f"Local listener not reachable on 127.0.0.1:{cfg['gui_port']}: {exc}"}
     except (EOFError, OSError) as exc:
         return {"ok": False, "error": f"Local TCP error on 127.0.0.1:{cfg['gui_port']}: {exc}"}
@@ -1257,17 +1284,22 @@ def send_request_local(cfg: dict, payload: dict, retry_autostart: bool = True, t
         return {"ok": False, "error": str(exc)}
 
     if not resp.get("ok") and resp.get("error") == "Unauthorized" and retry_autostart:
-        return send_request_local(cfg, payload, retry_autostart=False, timeout=timeout)
+        return send_request_local(cfg, payload, **retry_kw)
     return resp
 
 
-def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20) -> dict:
+def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout: int = 20, client=None) -> dict:
     if cfg.get("local"):
-        return send_request_local(cfg, payload, retry_autostart=retry_autostart, timeout=timeout)
+        return send_request_local(cfg, payload, retry_autostart=retry_autostart, timeout=timeout, client=client)
 
     if "req_id" not in payload:
         payload = dict(payload)
         payload["req_id"] = uuid.uuid4().hex
+
+    active_client = client if client is not None else _PERSISTENT_CLIENT
+    retry_kw = {"retry_autostart": False, "timeout": timeout}
+    if client is not None:
+        retry_kw["client"] = client
 
     try:
         token = fetch_token(cfg)
@@ -1275,14 +1307,14 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
         return {"ok": False, "error": str(exc)}
 
     try:
-        resp = _PERSISTENT_CLIENT.send(cfg, payload, token=token, timeout=float(timeout))
+        resp = active_client.send(cfg, payload, token=token, timeout=float(timeout))
     except UntrustedListenerError as exc:
         if retry_autostart:
             try:
                 fetch_token(cfg, refresh=True)
             except Exception as fexc:
                 return {"ok": False, "error": str(fexc)}
-            return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+            return send_request(cfg, payload, **retry_kw)
         return {"ok": False, "error_code": "untrusted_listener", "error": str(exc)}
     except UnauthorizedError:
         if retry_autostart:
@@ -1290,7 +1322,7 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
                 fetch_token(cfg, refresh=True)
             except Exception as fexc:
                 return {"ok": False, "error": str(fexc)}
-            return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+            return send_request(cfg, payload, **retry_kw)
         return {"ok": False, "error": "Unauthorized"}
     except (socket.timeout, TimeoutError, subprocess.TimeoutExpired):
         return {"ok": False, "error_code": "read_timeout", "error": f"Request timed out after {timeout}s"}
@@ -1303,7 +1335,7 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
                 start_remote_listener(cfg)
             except Exception as start_exc:
                 return {"ok": False, "error": str(start_exc)}
-            return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+            return send_request(cfg, payload, **retry_kw)
         return {"ok": False, "error": f"No response from listener on 127.0.0.1:{cfg['gui_port']}: {err}"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -1313,7 +1345,7 @@ def send_request(cfg: dict, payload: dict, retry_autostart: bool = True, timeout
             fetch_token(cfg, refresh=True)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
-        return send_request(cfg, payload, retry_autostart=False, timeout=timeout)
+        return send_request(cfg, payload, **retry_kw)
     return resp
 
 
@@ -1909,6 +1941,7 @@ def execute_click_uia(
     expected_layout_hash: str = "",
     require_active_console: bool = False,
     timeout: int = None,
+    client=None,
 ) -> dict:
     clean_query = str(query or "").strip()
     if not clean_query:
@@ -1959,9 +1992,12 @@ def execute_click_uia(
         if shot_annotate:
             payload["annotate"] = True
     apply_guard_fields(payload, expected_layout_hash, require_active_console)
-    resp = send_request(cfg, payload, timeout=timeout)
+    send_kw = {"timeout": timeout}
+    if client is not None:
+        send_kw["client"] = client
+    resp = send_request(cfg, payload, **send_kw)
     if not resp.get("ok") and resp.get("error") == "Unknown action: click_uia":
-        uia_resp = send_request(cfg, {"action": "uia", "max": int(max_items), "depth": int(depth)}, timeout=timeout)
+        uia_resp = send_request(cfg, {"action": "uia", "max": int(max_items), "depth": int(depth)}, **send_kw)
         if not uia_resp.get("ok"):
             return uia_resp
         q = clean_query.lower()
@@ -2019,7 +2055,7 @@ def execute_click_uia(
         if int(expect_hwnd or 0) > 0:
             click_payload["expect_hwnd"] = int(expect_hwnd)
         apply_guard_fields(click_payload, expected_layout_hash, require_active_console)
-        click_resp = send_request(cfg, click_payload, timeout=timeout)
+        click_resp = send_request(cfg, click_payload, **send_kw)
         click_resp["action"] = "click_uia"
         click_resp["matched"] = matched
         return click_resp
@@ -2523,7 +2559,8 @@ def main(argv=None) -> int:
         except Exception as exc:
             print(json.dumps({"ok": False, "error": f"Invalid batch JSON: {exc}"}, ensure_ascii=False))
             return 2
-        payload = {"action": "batch", "steps": steps}
+        norm_steps = normalize_batch_steps(steps)
+        payload = {"action": "batch", "steps": norm_steps}
         try:
             apply_expect_target_fields(payload, args)
         except ValueError as exc:
@@ -2531,7 +2568,7 @@ def main(argv=None) -> int:
             return 2
         apply_post_shot_fields(payload, args, fmt)
         apply_guard_fields(payload, args.expect_layout, args.require_active_console)
-        timeout = estimate_batch_timeout(steps)
+        timeout = estimate_batch_timeout(norm_steps)
         shot_dest = args.shot
     elif args.cmd == "shutdown":
         payload = {"action": "shutdown"}

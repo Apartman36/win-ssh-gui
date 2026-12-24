@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.2.0 compact 14 tools, coord_space='shot', wait_for window_closed, --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.3.0 compact 14 tools, batch key alias, opt-in --targets multi-target routing, coord_space='shot', wait_for window_closed, --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -62,6 +62,7 @@ class TestMcpServerV20(unittest.TestCase):
             profile="full",
             recipes=False,
             recipes_dir="",
+            targets="",
             config="",
             gui_port=None,
             local_dir="",
@@ -72,11 +73,12 @@ class TestMcpServerV20(unittest.TestCase):
         )
 
     def tearDown(self):
+        self.mcp.close_target_clients()
         if self.mcp._CLI_MOD is not None:
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "3.2.0")
+        self.assertEqual(self.mcp.VERSION, "3.3.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -315,7 +317,7 @@ class TestMcpServerV20(unittest.TestCase):
                 lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
                 self.assertEqual(len(lines), 7)
                 self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.2.0")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.3.0")
                 self.assertIn("instructions", lines[0]["result"])
                 self.assertIn("shot_rect", lines[0]["result"]["instructions"])
                 self.assertEqual(lines[1]["result"], {})
@@ -348,7 +350,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.2.0")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.3.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -919,7 +921,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertFalse(cfg.get("auto_init"), "MCP must own auto_init without delegating back to CLI")
             if send_calls[0] == 1:
                 return {"ok": False, "error_code": "not_initialized", "error": "missing token"}
-            return {"ok": True, "action": payload["action"], "version": "3.2.0"}
+            return {"ok": True, "action": payload["action"], "version": "3.3.0"}
 
         with mock.patch.object(cli, "cmd_init_local", side_effect=fake_init):
             with mock.patch.object(cli, "send_request", side_effect=fake_send):
@@ -1339,6 +1341,368 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertTrue(ok_next)
         self.assertEqual((next_sent[0]["x"], next_sent[0]["y"]), (500, 300))
         self.assertEqual(next_sent[0]["expected_layout_hash"], "layout_v320_b")
+
+    def test_v330_batch_key_keys_alias_normalization_mcp_and_recipes(self):
+        cli = self.mcp._get_cli_module()
+        orig_steps = [
+            {"action": "key", "key": "Ctrl+t"},
+            {"action": "key", "keys": "Ctrl+Shift+T", "wait_ms": 120},
+            {"action": "key", "combo": "Enter", "key": "Esc"},
+            {"action": "key", "combo": "   ", "keys": "Alt+F4"},
+            {"action": "key", "key": 42},
+        ]
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok, _ = self.mcp.dispatch_tool("win_gui_batch", {"steps": orig_steps})
+        self.assertTrue(ok)
+        # Caller input must not be mutated
+        self.assertIn("key", orig_steps[0])
+        self.assertNotIn("combo", orig_steps[0])
+        self.assertEqual(sent[0]["steps"], [
+            {"action": "key", "combo": "Ctrl+t"},
+            {"action": "key", "combo": "Ctrl+Shift+T", "wait_ms": 120},
+            {"action": "key", "combo": "Enter", "key": "Esc"},
+            {"action": "key", "combo": "Alt+F4"},
+            {"action": "key", "key": 42},
+        ])
+
+        # Also works in --recipes dry_run / run compilation
+        with tempfile.TemporaryDirectory() as rdir:
+            self.mcp.configure_runtime(recipes=True, recipes_dir=rdir, targets="")
+            ok_s, _ = self.mcp.dispatch_tool("win_gui_recipe", {
+                "mode": "save",
+                "name": "open_tab",
+                "steps": [{"action": "key", "key": "{hotkey}"}],
+                "params": {"hotkey": "Ctrl+t"},
+            })
+            self.assertTrue(ok_s)
+            ok_r, blocks = self.mcp.dispatch_tool("win_gui_recipe", {
+                "mode": "run",
+                "name": "open_tab",
+                "dry_run": True,
+            })
+            self.assertTrue(ok_r)
+            data = json.loads(blocks[0]["text"])
+            self.assertEqual(data["batch"]["steps"], [{"action": "key", "combo": "Ctrl+t"}])
+
+    def test_v330_targets_zero_overhead_when_omitted(self):
+        env_clean = {k: v for k, v in os.environ.items() if k != "WIN_SSH_GUI_TARGETS"}
+        reqs = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "win_gui_targets", "arguments": {}}}),
+        ]) + "\n"
+        p_full = subprocess.run([sys.executable, str(MCP_PATH)], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
+        lines_full = [json.loads(l) for l in p_full.stdout.strip().splitlines()]
+        tools_full = lines_full[1]["result"]["tools"]
+        instr_full = lines_full[0]["result"]["instructions"]
+        self.assertEqual(len(tools_full), 14)
+        self.assertEqual(tools_full, self.mcp.TOOLS)
+        full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
+        self.assertEqual(full_chars, 15016)
+        for t in tools_full:
+            self.assertNotIn("target", t["inputSchema"].get("properties", {}))
+            self.assertNotEqual(t["name"], "win_gui_targets")
+        # Calling win_gui_targets when --targets is off fails with JSON-RPC -32602
+        self.assertEqual(lines_full[2]["error"]["code"], -32602)
+
+        # Core profile also byte-identical (7,728 chars)
+        p_core = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "core"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
+        lines_core = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
+        tools_core = lines_core[1]["result"]["tools"]
+        core_chars = len(json.dumps(tools_core, separators=(",", ":"))) + len(lines_core[0]["result"]["instructions"])
+        self.assertEqual(len(tools_core), 7)
+        self.assertEqual(core_chars, 7728)
+
+        # Explicitly passing target= when --targets is off fails closed with unknown_target
+        cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("must fail closed")):
+            ok_u, blocks = self.mcp.dispatch_tool("win_gui_ping", {"target": "rtx"})
+        self.assertFalse(ok_u)
+        self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "unknown_target")
+
+    def test_v330_targets_schema_glama_a_profiles_policy_and_list_tool(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base_cfg = Path(tmpdir) / "laptop.json"
+            base_cfg.write_text(json.dumps({
+                "host": "79601@127.0.0.1",
+                "ssh_port": "2224",
+                "gui_port": 18799,
+                "task_name": "HOH-Home-Laptop-GUI",
+            }), encoding="utf-8")
+
+            targets_file = Path(tmpdir) / "targets.json"
+            targets_file.write_text(json.dumps({
+                "default": "rtx",
+                "rtx": {
+                    "host": "127.0.0.1",
+                    "user": "hustlePC",
+                    "port": 2223,
+                    "identity": "~/.ssh/id_ed25519_rtx",
+                    "description": "Home RTX desktop",
+                },
+                "laptop": {
+                    "config": "laptop.json",
+                    "description": "Personal laptop",
+                },
+                "local-vm": {
+                    "local": True,
+                    "port": 18811,
+                    "auto_init": True,
+                },
+            }), encoding="utf-8")
+
+            # Verify via WIN_SSH_GUI_TARGETS env var too
+            with mock.patch.dict(os.environ, {"WIN_SSH_GUI_TARGETS": str(targets_file)}, clear=False):
+                self.mcp.configure_runtime(profile="full", read_only=False, recipes=False, disable_tools=set(), targets=None)
+                tools_full = self.mcp.get_active_tools()
+                self.assertEqual(len(tools_full), 15)
+                names = [t["name"] for t in tools_full]
+                self.assertIn("win_gui_targets", names)
+                for t in tools_full:
+                    self.assertTrue(t.get("title"))
+                    props = t["inputSchema"].get("properties", {})
+                    for p_name, p_schema in props.items():
+                        self.assertTrue(p_schema.get("description"), f"{t['name']}.{p_name} missing description")
+                    if t["name"] == "win_gui_targets":
+                        self.assertNotIn("target", props)
+                        self.assertIn("outputSchema", t)
+                    else:
+                        self.assertIn("target", props)
+                        self.assertEqual(props["target"]["enum"], ["rtx", "laptop", "local-vm"])
+                        self.assertIn("rtx", props["target"]["description"])
+
+                # Global TOOLS constant must remain completely unmutated
+                for base_tool in self.mcp.TOOLS:
+                    self.assertNotIn("target", base_tool["inputSchema"].get("properties", {}))
+
+                # Call win_gui_targets and verify structuredContent + no secret leakage
+                ok_t, blocks_t = self.mcp.dispatch_tool("win_gui_targets", {})
+                self.assertTrue(ok_t)
+                res_t = self.mcp.build_tool_call_result("win_gui_targets", ok_t, blocks_t)
+                self.assertIn("structuredContent", res_t)
+                sc = res_t["structuredContent"]
+                self.assertEqual(sc["default"], "rtx")
+                self.assertEqual(sc["count"], 3)
+                by_name = {item["name"]: item for item in sc["targets"]}
+                self.assertEqual(by_name["rtx"]["host"], "hustlePC@127.0.0.1")
+                self.assertEqual(by_name["rtx"]["ssh_port"], 2223)
+                self.assertTrue(by_name["rtx"]["default"])
+                self.assertEqual(by_name["rtx"]["description"], "Home RTX desktop")
+                self.assertNotIn("key", by_name["rtx"])
+                self.assertEqual(by_name["laptop"]["host"], "79601@127.0.0.1")
+                self.assertEqual(by_name["laptop"]["ssh_port"], 2224)
+                self.assertEqual(by_name["local-vm"]["mode"], "local")
+                self.assertEqual(by_name["local-vm"]["gui_port"], 18811)
+
+            # Profile core + read-only + recipes + disable-tools interactions
+            self.mcp.configure_runtime(profile="core", targets=str(targets_file))
+            self.assertEqual(len(self.mcp.get_active_tools()), 8)
+
+            self.mcp.configure_runtime(profile="full", read_only=True, targets=str(targets_file))
+            ro_names = {t["name"] for t in self.mcp.get_active_tools()}
+            self.assertEqual(ro_names, {"win_gui_ping", "win_gui_status", "win_gui_shot", "win_gui_uia", "win_gui_wait_for", "win_gui_targets"})
+
+            self.mcp.configure_runtime(profile="full", recipes=True, targets=str(targets_file))
+            rec_tools = {t["name"]: t for t in self.mcp.get_active_tools()}
+            self.assertEqual(len(rec_tools), 16)
+            self.assertIn("target", rec_tools["win_gui_recipe"]["inputSchema"]["properties"])
+            self.assertNotIn("target", self.mcp.RECIPE_TOOL["inputSchema"]["properties"])
+
+            self.mcp.configure_runtime(profile="full", disable_tools="win_gui_targets", targets=str(targets_file))
+            self.assertEqual(len(self.mcp.get_active_tools()), 14)
+            ok_dis, b_dis = self.mcp.dispatch_tool("win_gui_targets", {})
+            self.assertFalse(ok_dis)
+            self.assertEqual(json.loads(b_dis[0]["text"])["error_code"], "tool_disabled")
+
+            # Nested {"targets": {...}} layout without explicit "default" defaults to first key
+            nested_file = Path(tmpdir) / "nested.json"
+            nested_file.write_text(json.dumps({
+                "targets": {
+                    "first": {"local": True, "gui_port": 18812},
+                    "second": {"host": "u@10.0.0.2"},
+                }
+            }), encoding="utf-8")
+            self.mcp.configure_runtime(targets=str(nested_file))
+            ok_n, b_n = self.mcp.dispatch_tool("win_gui_targets", {})
+            self.assertTrue(ok_n)
+            self.assertEqual(json.loads(b_n[0]["text"])["default"], "first")
+
+    def test_v330_targets_live_routing_isolated_clients_and_isolated_shot_meta(self):
+        tok_a = "1" * 48
+        tok_b = "2" * 48
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+
+        def make_handler(label, x0, y0, w, h, ow, oh, sx, sy, lhash):
+            def _h(req):
+                act = req.get("action")
+                if act == "shot":
+                    return {
+                        "ok": True,
+                        "action": "shot",
+                        "machine": label,
+                        "layout_hash": lhash,
+                        "image": {
+                            "format": "jpeg",
+                            "bytes": 4,
+                            "x": x0,
+                            "y": y0,
+                            "width": w,
+                            "height": h,
+                            "orig_width": ow,
+                            "orig_height": oh,
+                            "scale_x": sx,
+                            "scale_y": sy,
+                            "data_b64": b64,
+                        },
+                    }
+                return {"ok": True, "action": act, "machine": label, "layout_hash": lhash, "echo": dict(req)}
+            return _h
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tok_a_p = Path(tmpdir) / "alpha.token"
+            tok_b_p = Path(tmpdir) / "beta.token"
+            tok_a_p.write_text(tok_a + "\n", encoding="utf-8")
+            tok_b_p.write_text(tok_b + "\n", encoding="utf-8")
+
+            with MockLocalListener(tok_a, handler=make_handler("alpha", 0, 0, 960, 540, 1920, 1080, 2.0, 2.0, "hash_alpha")) as srv_a:
+                with MockLocalListener(tok_b, handler=make_handler("beta", -2560, 100, 1280, 720, 2560, 1440, 2.0, 2.0, "hash_beta")) as srv_b:
+                    targets_file = Path(tmpdir) / "targets.json"
+                    targets_file.write_text(json.dumps({
+                        "default": "alpha",
+                        "alpha": {"local": True, "gui_port": srv_a.port, "token_file": str(tok_a_p)},
+                        "beta": {"local": True, "gui_port": srv_b.port, "token_file": str(tok_b_p)},
+                    }), encoding="utf-8")
+                    self.mcp.configure_runtime(targets=str(targets_file))
+
+                    # 1. Default target (omitted) routes to alpha; explicit beta routes to beta
+                    ok1, b1 = self.mcp.dispatch_tool("win_gui_ping", {})
+                    ok2, b2 = self.mcp.dispatch_tool("win_gui_ping", {"target": "beta"})
+                    ok3, b3 = self.mcp.dispatch_tool("win_gui_status", {"target": "alpha"})
+                    ok4, b4 = self.mcp.dispatch_tool("win_gui_click_uia", {"target": "beta", "query": "OK"})
+                    self.assertTrue(all((ok1, ok2, ok3, ok4)))
+                    self.assertEqual((json.loads(b1[0]["text"])["machine"], json.loads(b1[0]["text"])["target"]), ("alpha", "alpha"))
+                    self.assertEqual((json.loads(b2[0]["text"])["machine"], json.loads(b2[0]["text"])["target"]), ("beta", "beta"))
+                    self.assertEqual(json.loads(b3[0]["text"])["machine"], "alpha")
+                    self.assertEqual(json.loads(b4[0]["text"])["machine"], "beta")
+
+                    # 2. Shot on alpha populates ONLY alpha's shot_meta; beta still has no_shot_context!
+                    ok_sa, _ = self.mcp.dispatch_tool("win_gui_shot", {"target": "alpha"})
+                    self.assertTrue(ok_sa)
+                    ok_cb_no, blocks_cb_no = self.mcp.dispatch_tool("win_gui_click", {"target": "beta", "x": 100, "y": 100, "coord_space": "shot"})
+                    self.assertFalse(ok_cb_no)
+                    self.assertEqual(json.loads(blocks_cb_no[0]["text"])["error_code"], "no_shot_context")
+
+                    # 3. Shot on beta populates ONLY beta's shot_meta without clobbering alpha!
+                    ok_sb, _ = self.mcp.dispatch_tool("win_gui_shot", {"target": "beta"})
+                    self.assertTrue(ok_sb)
+
+                    ok_ca, blocks_ca = self.mcp.dispatch_tool("win_gui_click", {"target": "alpha", "x": 100, "y": 50, "coord_space": "shot"})
+                    ok_cb, blocks_cb = self.mcp.dispatch_tool("win_gui_batch", {
+                        "target": "beta",
+                        "coord_space": "shot",
+                        "steps": [
+                            {"action": "click", "x": 100, "y": 50},
+                            {"action": "key", "key": "Ctrl+t"},
+                        ],
+                    })
+                    self.assertTrue(ok_ca and ok_cb)
+                    ca_echo = json.loads(blocks_ca[0]["text"])["echo"]
+                    cb_echo = json.loads(blocks_cb[0]["text"])["echo"]
+                    self.assertEqual((ca_echo["x"], ca_echo["y"], ca_echo["expected_layout_hash"]), (200, 100, "hash_alpha"))
+                    self.assertEqual(cb_echo["expected_layout_hash"], "hash_beta")
+                    self.assertEqual((cb_echo["steps"][0]["x"], cb_echo["steps"][0]["y"]), (-2360, 200))
+                    self.assertEqual(cb_echo["steps"][1], {"action": "key", "combo": "Ctrl+t"})
+
+                    # 4. Isolated PersistentClient per target: both kept single keep-alive TCP connection!
+                    self.assertEqual(srv_a.accept_count, 1)
+                    self.assertEqual(srv_b.accept_count, 1)
+
+                    # 5. Fail-closed unknown_target & invalid target types
+                    for bad_t in ("gamma", "", " alpha ", "../alpha"):
+                        with self.subTest(unknown_target=bad_t):
+                            ok_u, blocks_u = self.mcp.dispatch_tool("win_gui_ping", {"target": bad_t})
+                            self.assertFalse(ok_u)
+                            meta_u = json.loads(blocks_u[0]["text"])
+                            self.assertEqual(meta_u["error_code"], "unknown_target")
+                            self.assertIs(meta_u["retryable"], False)
+                    for bad_type in (123, True, ["alpha"]):
+                        with self.subTest(bad_type=bad_type):
+                            ok_bt, blocks_bt = self.mcp.dispatch_tool("win_gui_ping", {"target": bad_type})
+                            self.assertFalse(ok_bt)
+                            self.assertEqual(json.loads(blocks_bt[0]["text"])["error_code"], "invalid_argument")
+
+    def test_v330_targets_rejects_path_traversal_symlinks_and_malformed_configs_on_startup(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td = Path(tmpdir)
+
+            # 1. Path traversal and empty --targets rejected on CLI startup (exit code 2)
+            for bad_arg in ("", "../targets.json", "sub/../../targets.json", r"..\targets.json"):
+                with self.subTest(cli_bad_targets=bad_arg):
+                    p = subprocess.run(
+                        [sys.executable, str(MCP_PATH), "--targets", bad_arg],
+                        input="",
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(p.returncode, 2)
+                    self.assertTrue(p.stderr.strip())
+
+            # 2. Malformed JSON / schema / path-traversal / option-injection configs fail closed
+            bad_configs = {
+                "not_json": "{broken",
+                "not_object": "[]",
+                "empty_obj": "{}",
+                "unknown_default": json.dumps({"default": "missing", "a": {"local": True}}),
+                "non_str_default": json.dumps({"default": 1, "a": {"local": True}}),
+                "bad_target_name_traversal": json.dumps({"../evil": {"local": True}}),
+                "bad_target_name_space": json.dumps({"bad name": {"local": True}}),
+                "unknown_field": json.dumps({"a": {"local": True, "bogus": 1}}),
+                "missing_host_ssh": json.dumps({"a": {"port": 2222}}),
+                "host_opt_inject": json.dumps({"a": {"host": "-oProxyCommand=id"}}),
+                "user_opt_inject": json.dumps({"a": {"host": "127.0.0.1", "user": "-oBad"}}),
+                "identity_traversal": json.dumps({"a": {"host": "u@127.0.0.1", "identity": "../secret.key"}}),
+                "identity_opt_inject": json.dumps({"a": {"host": "u@127.0.0.1", "identity": "-oBad"}}),
+                "local_dir_traversal": json.dumps({"a": {"local": True, "local_dir": "/tmp/../etc"}}),
+                "token_file_traversal": json.dumps({"a": {"local": True, "token_file": "../tok"}}),
+                "config_traversal": json.dumps({"a": {"config": "../other.json"}}),
+                "bad_port_bool": json.dumps({"a": {"host": "u@127.0.0.1", "port": True}}),
+                "bad_port_range": json.dumps({"a": {"host": "u@127.0.0.1", "port": 70000}}),
+                "bad_local_type": json.dumps({"a": {"local": "true"}}),
+                "conflict_ports": json.dumps({"a": {"host": "u@127.0.0.1", "port": 2222, "ssh_port": 2223}}),
+                "conflict_user_host": json.dumps({"a": {"host": "alice@127.0.0.1", "user": "bob"}}),
+                "bad_control_persist": json.dumps({"a": {"host": "u@127.0.0.1", "control_persist": "-oBad"}}),
+            }
+            for case_name, content in bad_configs.items():
+                with self.subTest(bad_config=case_name):
+                    fp = td / f"{case_name}.json"
+                    fp.write_text(content, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        self.mcp.configure_runtime(targets=str(fp))
+
+            # Startup subprocess check on a malformed config returns exit code 2
+            malformed_p = td / "not_json.json"
+            proc = subprocess.run(
+                [sys.executable, str(MCP_PATH), "--targets", str(malformed_p)],
+                input="",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("error:", proc.stderr.lower())
+
+            # 3. Symlink targets file refused on startup (where platform supports symlinks)
+            real_t = td / "real.json"
+            real_t.write_text(json.dumps({"a": {"local": True}}), encoding="utf-8")
+            sym_t = td / "link.json"
+            try:
+                os.symlink(str(real_t), str(sym_t))
+                symlink_created = True
+            except (OSError, NotImplementedError):
+                symlink_created = False
+            if symlink_created:
+                with self.assertRaises(ValueError):
+                    self.mcp.configure_runtime(targets=str(sym_t))
 
 
 if __name__ == "__main__":

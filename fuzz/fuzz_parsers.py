@@ -138,6 +138,30 @@ def _fuzz_mcp_coords_and_args(fdp: atheris.FuzzedDataProvider) -> None:
     assert isinstance(mcp_mod._step_truthy_for_csharp(parsed), bool)
     assert isinstance(mcp_mod._step_positive_int_for_csharp(parsed), bool)
 
+    # Multi-target name/path/port validators must fail closed without filesystem I/O
+    cand_name = fdp.ConsumeUnicodeNoSurrogates(80)
+    try:
+        safe_t = mcp_mod._validate_target_name(cand_name)
+    except ValueError:
+        safe_t = None
+    if safe_t is not None:
+        assert mcp_mod.TARGET_NAME_RE.match(safe_t) and ".." not in safe_t and safe_t != "default"
+
+    cand_path = fdp.ConsumeUnicodeNoSurrogates(96)
+    try:
+        safe_p = mcp_mod._validate_safe_path_str(cand_path, "fuzz_path", allow_empty=True, reject_leading_dash=True)
+    except ValueError:
+        safe_p = None
+    if safe_p:
+        assert ".." not in Path(safe_p).parts and not safe_p.startswith("-") and "\x00" not in safe_p
+
+    try:
+        port_val = mcp_mod._parse_port_field(parsed, "fuzz_port", allow_str=True)
+    except ValueError:
+        pass
+    else:
+        assert 1 <= port_val <= 65535
+
     try:
         rect = mcp_mod._parse_rect_param(parsed, "region")
     except (ValueError, TypeError):

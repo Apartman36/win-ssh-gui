@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       sign_release_tag:
-        description: 'Existing GitHub release tag to sign & attest only (e.g. v3.2.0; skips PyPI/MCP republish)'
+        description: 'Existing GitHub release tag to sign & attest only (e.g. v3.3.0; skips PyPI/MCP republish)'
         required: false
         default: ''
         type: string
