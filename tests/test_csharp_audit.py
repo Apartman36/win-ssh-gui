@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v3.3.1 features, packaging & C# 5 compatibility."""
+"""Static audit of windows/win-ssh-gui.cs for v3.4.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -32,18 +32,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "3.3.1"', pyproject)
-        self.assertIn('__version__ = "3.3.1"', pkg_init)
-        self.assertIn('VERSION = "3.3.1"', cli_src)
-        self.assertIn('VERSION = "3.3.1"', mcp_src)
-        self.assertIn('private const string VERSION = "3.3.1";', self.src)
+        self.assertIn('version = "3.4.0"', pyproject)
+        self.assertIn('__version__ = "3.4.0"', pkg_init)
+        self.assertIn('VERSION = "3.4.0"', cli_src)
+        self.assertIn('VERSION = "3.4.0"', mcp_src)
+        self.assertIn('private const string VERSION = "3.4.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "3.3.1";',
+            'private const string VERSION = "3.4.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -518,7 +518,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
         self.assertEqual(srv["title"], "win-ssh-gui")
-        self.assertEqual(srv["version"], "3.3.1")
+        self.assertEqual(srv["version"], "3.4.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -527,7 +527,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "win-ssh-gui")
-        self.assertEqual(pkg["version"], "3.3.1")
+        self.assertEqual(pkg["version"], "3.4.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -725,6 +725,61 @@ class TestCSharpV20Audit(unittest.TestCase):
             "g.DrawRectangle(whitePen, bx, by, bw, bh);",
         ):
             self.assertIn(tok, body, f"Missing {tok!r} in AnnotateBitmapWithUia")
+
+    def test_v340_chromium_lazy_axtree_retry_and_som_priority_cap(self):
+        m_uia = re.search(
+            r"private static List<Dictionary<string, object>> GetUiaElements\(.*?\n        \}",
+            self.src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_uia, "Missing GetUiaElements method")
+        uia_body = m_uia.group(0)
+        for tok in (
+            "for (int attempt = 0; attempt < 2; attempt++)",
+            "res.Count > 8",
+            'rl == "Document"',
+            '"Chrome_WidgetWin_1"',
+            '"|chrome|msedge|electron|code|"',
+            "Thread.Sleep(150);",
+        ):
+            self.assertIn(tok, uia_body, f"Missing {tok!r} in GetUiaElements")
+
+        m_ann = re.search(
+            r"private static List<Dictionary<string, object>> AnnotateBitmapWithUia\(.*?\n        \}",
+            self.src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(m_ann, "Missing AnnotateBitmapWithUia method")
+        ann_body = m_ann.group(0)
+        self.assertIn("for (int pass = 0; pass < 2 && nextIdx < maxN; pass++)", ann_body)
+        self.assertIn('"Text"', ann_body)
+        self.assertIn('GetInt(req, "annotate_max", 60)', self.src)
+
+    def test_v340_fail_closed_drag_non_editable_type_warning_and_open_windows_hint(self):
+        m_drag = re.search(r'case "drag":(.*?)case "scroll":', self.src, re.DOTALL)
+        self.assertIsNotNone(m_drag, 'Missing case "drag": block')
+        drag_body = m_drag.group(1)
+        for tok in (
+            'ReqInt(req, "x1", out dragX1)',
+            'ReqInt(req, "y1", out dragY1)',
+            'ReqInt(req, "x2", out dragX2)',
+            'ReqInt(req, "y2", out dragY2)',
+            'Fail(resp, "invalid_argument"',
+        ):
+            self.assertIn(tok, drag_body, f"Missing {tok!r} in case drag")
+        self.assertNotIn('GetInt(req, "x1", 0)', drag_body)
+
+        m_type = re.search(r'case "type":(.*?)case "key":', self.src, re.DOTALL)
+        self.assertIsNotNone(m_type, 'Missing case "type": block')
+        type_body = m_type.group(1)
+        self.assertIn('resp["warning"] = "uia_index matched non-editable role=" + mRole;', type_body)
+        self.assertIn('"|edit|document|combobox|spinner|"', type_body)
+
+        m_focus = re.search(r'case "focus":(.*?)case "click":', self.src, re.DOTALL)
+        self.assertIsNotNone(m_focus, 'Missing case "focus": block')
+        self.assertIn('resp["open_windows"] = OpenWins();', m_focus.group(1))
+        self.assertIn('else if (aex.ErrorCode == "window_not_found") { resp["open_windows"] = OpenWins(); }', self.src)
+        self.assertIn("Win32.EnumerateTopLevelWindows(null, 5, true)", self.src)
 
 
 if __name__ == "__main__":

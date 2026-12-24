@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui v3.3.1.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v3.4.0.
 
 Compatible with Antigravity CLI, Claude Code, Codex, Cursor, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without external MCP SDK packages.
@@ -24,7 +24,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-VERSION = "3.3.1"
+VERSION = "3.4.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 
@@ -52,7 +52,7 @@ ERROR_HINTS = {
     "inactive_session": ("Session is not the active Windows console; stop and ask the user to activate it.", False),
     "point_off_screen": ("Coordinates lie outside all active monitors; use physical pixels inside shot_rect.", False),
     "no_shot_context": ("No screenshot transform cached yet; call win_gui_shot first before using coord_space='shot'.", True),
-    "window_not_found": ("No visible window matched query; call win_gui_status to list open windows.", True),
+    "window_not_found": ("No visible window matched query; check open_windows or call win_gui_status to list open windows.", True),
     "window_minimized": ("Target window is minimized; call win_gui_focus(state='restore') before PrintWindow capture.", True),
     "element_not_found": ("UI element not found; call win_gui_shot(annotate=true) or win_gui_uia to inspect elements.", True),
     "wait_timeout": ("Condition was not met before timeout_ms; call win_gui_shot to inspect current state.", True),
@@ -338,6 +338,7 @@ TOOLS = [
                 "max_width": {"type": "integer", "minimum": 0, "description": "Max width px."},
                 "quality": {"type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality 1..100."},
                 "annotate": {"type": "boolean", "description": "Overlay SoM badges."},
+                "annotate_max": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Max SoM items."},
                 "if_changed_from": {"type": "string", "description": "Skip unchanged frame_hash."},
             }),
         },
@@ -403,7 +404,7 @@ TOOLS = [
                 "x": {"type": "integer", "description": "X coordinate px."},
                 "y": {"type": "integer", "description": "Y coordinate px."},
                 **COORD_SPACE_SCHEMA_PROPERTIES,
-                "uia_index": {"type": "integer", "minimum": 0, "description": "1-based SoM index."},
+                "uia_index": {"type": "integer", "minimum": 1, "description": "1-based SoM index."},
                 "annotation_id": {"type": "string", "description": "Annotation ID."},
                 "right": {"type": "boolean", "description": "Right button."},
                 "double": {"type": "boolean", "description": "Double click."},
@@ -477,7 +478,7 @@ TOOLS = [
             "type": "object",
             "properties": _with_target_guard_and_shot_props({
                 "text": {"type": "string", "description": "Unicode text."},
-                "uia_index": {"type": "integer", "minimum": 0, "description": "SoM badge index."},
+                "uia_index": {"type": "integer", "minimum": 1, "description": "1-based SoM index."},
                 "annotation_id": {"type": "string", "description": "Annotation ID."},
                 "clear": {"type": "boolean", "description": "Clear first."},
                 "paste": {"type": "boolean", "description": "Use clipboard."},
@@ -519,7 +520,7 @@ TOOLS = [
     {
         "name": "win_gui_batch",
         "title": "Run Batched Steps",
-        "description": "Run 1..100 GUI steps fail-fast in one call with inherited target guards, wait_for, and kill-switch.",
+        "description": "Run 1..100 GUI steps fail-fast with target guards & kill-switch (drag:{x1,y1,x2,y2}, scroll:{x,y,delta}, key:{combo}).",
         "annotations": ANNOT_MUTATING,
         "inputSchema": {
             "type": "object",
@@ -1679,17 +1680,29 @@ def _map_shot_point(img_x: int, img_y: int, target: str = None) -> tuple:
 
 def _normalize_batch_step(step_copy: dict) -> dict:
     act = step_copy.get("action")
-    if isinstance(act, str) and act.strip().lower() == "key":
-        cur = step_copy.get("combo")
-        if cur is None or (isinstance(cur, str) and not cur.strip()):
-            for alias in ("key", "keys"):
-                alt = step_copy.get(alias)
-                if isinstance(alt, str) and alt.strip():
-                    step_copy["combo"] = alt
-                    step_copy.pop("key", None)
-                    step_copy.pop("keys", None)
-                    break
+    if isinstance(act, str):
+        act_norm = act.strip().lower()
+        if act_norm == "key":
+            cur = step_copy.get("combo")
+            if cur is None or (isinstance(cur, str) and not cur.strip()):
+                for alias in ("key", "keys"):
+                    alt = step_copy.get(alias)
+                    if isinstance(alt, str) and alt.strip():
+                        step_copy["combo"] = alt
+                        step_copy.pop("key", None)
+                        step_copy.pop("keys", None)
+                        break
+        elif act_norm == "click_uia":
+            q = step_copy.get("query")
+            idx = step_copy.get("uia_index")
+            if (q is None or (isinstance(q, str) and not q.strip())) and _is_strict_int(idx) and idx >= 1:
+                step_copy["action"] = "click"
+                step_copy.pop("query", None)
     return step_copy
+
+
+def _default_annotate_max() -> int:
+    return 40 if _get_profile() == "core" else 60
 
 
 def _resolve_batch_coord_space(steps: list, top_coord_space: str, target: str = None) -> tuple:
@@ -1700,7 +1713,19 @@ def _resolve_batch_coord_space(steps: list, top_coord_space: str, target: str = 
         step_cs = _parse_coord_space(step_copy, default=top_coord_space)
         step_copy.pop("coord_space", None)
         act_norm = step_copy["action"].strip().lower()
-        if step_cs == "shot":
+        if act_norm == "drag":
+            x1 = _as_int(step_copy, "x1", required=True)
+            y1 = _as_int(step_copy, "y1", required=True)
+            x2 = _as_int(step_copy, "x2", required=True)
+            y2 = _as_int(step_copy, "y2", required=True)
+            if step_cs == "shot":
+                px1, py1, lhash1 = _map_shot_point(x1, y1, target=target)
+                px2, py2, lhash2 = _map_shot_point(x2, y2, target=target)
+                step_copy["x1"], step_copy["y1"] = px1, py1
+                step_copy["x2"], step_copy["y2"] = px2, py2
+                if (lhash1 or lhash2) and not inferred_layout:
+                    inferred_layout = lhash1 or lhash2
+        elif step_cs == "shot":
             if act_norm == "click" and not _step_positive_int_for_csharp(step_copy.get("uia_index")):
                 px, py, lhash = _map_shot_point(_as_int(step_copy, "x", required=True), _as_int(step_copy, "y", required=True), target=target)
                 step_copy["x"], step_copy["y"] = px, py
@@ -1711,13 +1736,8 @@ def _resolve_batch_coord_space(steps: list, top_coord_space: str, target: str = 
                 step_copy["x"], step_copy["y"] = px, py
                 if lhash and not inferred_layout:
                     inferred_layout = lhash
-            elif act_norm == "drag":
-                px1, py1, lhash1 = _map_shot_point(_as_int(step_copy, "x1", required=True), _as_int(step_copy, "y1", required=True), target=target)
-                px2, py2, lhash2 = _map_shot_point(_as_int(step_copy, "x2", required=True), _as_int(step_copy, "y2", required=True), target=target)
-                step_copy["x1"], step_copy["y1"] = px1, py1
-                step_copy["x2"], step_copy["y2"] = px2, py2
-                if (lhash1 or lhash2) and not inferred_layout:
-                    inferred_layout = lhash1 or lhash2
+        if act_norm == "shot" and _step_truthy_for_csharp(step_copy.get("annotate")) and "annotate_max" not in step_copy and _get_profile() == "core":
+            step_copy["annotate_max"] = 40
         resolved.append(step_copy)
     return resolved, inferred_layout
 
@@ -1775,7 +1795,11 @@ def _apply_post_shot_args(payload: dict, a: dict) -> dict:
     if _as_bool(a, "shot_active_window", default=False):
         payload["shot_active_window"] = True
     if shot_annotate:
+        annot_max = _as_int(a, "annotate_max", default=_default_annotate_max())
+        if annot_max < 1 or annot_max > 300:
+            raise ValueError("annotate_max must be between 1 and 300")
         payload["annotate"] = True
+        payload["annotate_max"] = annot_max
     return payload
 
 
@@ -1816,9 +1840,58 @@ def _attach_error_hint(meta: dict) -> dict:
     return meta
 
 
+_EDITABLE_UIA_ROLES = frozenset({"edit", "document", "combobox", "spinner"})
+
+
+def _compact_element(el):
+    if not isinstance(el, dict):
+        return el
+    out = {}
+    has_rect = "rect" in el and el["rect"] is not None
+    for k, v in el.items():
+        if k == "center" and has_rect:
+            continue
+        if k == "enabled" and v is True:
+            continue
+        if k in ("id", "name", "value", "access_key", "accelerator_key") and (v is None or v == ""):
+            continue
+        out[k] = v
+    return out
+
+
+def _compact_response_meta(meta: dict, ok: bool) -> None:
+    act = str(meta.get("action") or "").strip().lower()
+    elems = meta.get("elements")
+    if isinstance(elems, list):
+        if _get_profile() == "core" and meta.get("annotated") is True and len(elems) > 40:
+            non_text = [e for e in elems if not (isinstance(e, dict) and str(e.get("role") or "").lower() == "text")]
+            text_only = [e for e in elems if isinstance(e, dict) and str(e.get("role") or "").lower() == "text"]
+            elems = (non_text + text_only)[:40]
+        meta["elements"] = [_compact_element(e) for e in elems]
+    matched = meta.get("matched")
+    if isinstance(matched, dict):
+        if ok and act == "type" and "warning" not in meta:
+            m_role = str(matched.get("role") or "").strip()
+            if m_role and m_role.lower() not in _EDITABLE_UIA_ROLES:
+                meta["warning"] = f"uia_index matched non-editable role={m_role}"
+        meta["matched"] = _compact_element(matched)
+    if act not in ("ping", "status") and meta.get("locked") is False:
+        meta.pop("locked", None)
+    scr = meta.get("screen")
+    if isinstance(scr, dict):
+        scr_copy = dict(scr)
+        if scr_copy.get("in_menu_mode") is False:
+            scr_copy.pop("in_menu_mode", None)
+        if scr_copy.get("in_popup_menu") is False:
+            scr_copy.pop("in_popup_menu", None)
+        if scr_copy.get("active_window_on_current_desktop") is True:
+            scr_copy.pop("active_window_on_current_desktop", None)
+        meta["screen"] = scr_copy
+
+
 def _error_block(error_code: str, message: str) -> tuple:
     payload = _attach_error_hint({"ok": False, "error_code": error_code, "error": message})
-    return False, [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]
+    return False, [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}]
 
 
 def build_tool_call_result(tool_name: str, ok: bool, content: list) -> dict:
@@ -1843,6 +1916,7 @@ def response_to_content(resp: dict, target: str = None) -> tuple:
         meta["target"] = target
     if not ok:
         _attach_error_hint(meta)
+    _compact_response_meta(meta, ok)
     img = meta.pop("image", None)
     blocks = []
     if isinstance(img, dict) and img.get("data_b64"):
@@ -1867,10 +1941,10 @@ def response_to_content(resp: dict, target: str = None) -> tuple:
                 meta[key] = img[key]
         if img.get("orig_width"):
             meta["shot_orig_size"] = [img.get("orig_width"), img.get("orig_height")]
-        blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False)})
+        blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False, separators=(",", ":"))})
         blocks.append({"type": "image", "data": img["data_b64"], "mimeType": mime})
     else:
-        blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False)})
+        blocks.append({"type": "text", "text": json.dumps(meta, ensure_ascii=False, separators=(",", ":"))})
     return ok, blocks
 
 
@@ -1925,6 +1999,11 @@ def _validate_batch_steps_policy(steps, *, max_steps: int = 100):
             return _error_block(
                 "tool_disabled",
                 "Batch step 'type' with uia_index blocked because win_gui_click is disabled by server policy",
+            )
+        if act_norm == "click_uia" and not (isinstance(st.get("query"), str) and st.get("query").strip()) and _step_positive_int_for_csharp(st.get("uia_index")) and not _is_tool_enabled("win_gui_click"):
+            return _error_block(
+                "tool_disabled",
+                "Batch step 'click_uia' with uia_index blocked because win_gui_click is disabled by server policy",
             )
     return None
 
@@ -2057,8 +2136,11 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if _as_bool(a, "annotate", default=False):
                 if not _is_tool_enabled("win_gui_uia"):
                     raise _ToolDisabledError("win_gui_shot with annotate blocked because win_gui_uia is disabled by server policy")
+                annot_max = _as_int(a, "annotate_max", default=_default_annotate_max())
+                if annot_max < 1 or annot_max > 300:
+                    raise ValueError("annotate_max must be between 1 and 300")
                 payload["annotate"] = True
-                payload["annotate_max"] = _as_int(a, "annotate_max", default=60)
+                payload["annotate_max"] = annot_max
             if_changed = _as_str(a, "if_changed_from", default="").strip()
             if if_changed:
                 payload["if_changed_from"] = if_changed
@@ -2139,9 +2221,12 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             _apply_post_shot_args(payload, a)
             _apply_guard_args(payload, a)
         elif name == "win_gui_click":
-            uia_idx = _as_int(a, "uia_index", default=0)
-            if uia_idx < 0:
-                raise ValueError("uia_index must be >= 0")
+            if "uia_index" in a and a["uia_index"] is not None:
+                uia_idx = _as_int(a, "uia_index")
+                if uia_idx < 1:
+                    raise ValueError("uia_index must be >= 1")
+            else:
+                uia_idx = 0
             coord_space = _parse_coord_space(a)
             wait_ms = _as_int(a, "wait_ms", default=350)
             payload = {
@@ -2287,9 +2372,12 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             paste = _as_bool(a, "paste", default=False)
             paste_delay = _as_int(a, "paste_delay_ms", default=150)
             payload = {"action": "type", "text": txt, "wait_ms": wait_ms}
-            uia_idx = _as_int(a, "uia_index", default=0)
-            if uia_idx < 0:
-                raise ValueError("uia_index must be >= 0")
+            if "uia_index" in a and a["uia_index"] is not None:
+                uia_idx = _as_int(a, "uia_index")
+                if uia_idx < 1:
+                    raise ValueError("uia_index must be >= 1")
+            else:
+                uia_idx = 0
             if uia_idx > 0:
                 if not _is_tool_enabled("win_gui_click"):
                     return _error_block(

@@ -1,2 +1,2 @@
 """Zero-dependency packaging shim for win-ssh-gui (CLI + MCP)."""
-__version__ = "3.3.1"
+__version__ = "3.4.0"

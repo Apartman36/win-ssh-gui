@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.4.0 - 2026-12-24
+8K local-VLM context diet, Chromium/Edge/Electron lazy AXTree warm-up, fail-closed `batch drag` validation, and ergonomics fixes from the 32-run Windows 11 canary matrix (`87,552` bytes / `85.5 KB` `< 88 KB`, `0` compiler warnings, `172` unit tests):
+
+- **Compact Set-of-Marks (`win_gui_shot(annotate=true)`) JSON Diet & Interactive Role Priority (`mcp/win_ssh_gui_mcp.py`, `windows/win-ssh-gui.cs`):**
+  - Switched MCP tool text responses to compact JSON (`separators=(",", ":")`) and stripped redundant/default element fields (`center` derivable from `rect`, `enabled: true`, empty `id`/`name`/`value`/`access_key`/`accelerator_key`).
+  - Added optional `annotate_max` parameter (`1..120` in `win_gui_shot`, default `40` in `--profile core` / `60` in `--profile full`) and updated `AnnotateBitmapWithUia` to prioritize interactive roles ahead of decorative `Text` nodes before capping, slashing annotated `elements[]` payload size by ~65-75% on rich Win11 UIs (Paint, Save Dialog, File Explorer).
+- **Chromium / Edge / Electron Lazy AXTree Retry (`windows/win-ssh-gui.cs`):**
+  - Updated `GetUiaElements` to detect fresh Chromium-family windows (`Chrome_WidgetWin_1` or `chrome`/`msedge`/`electron`/`code`) whose first COM `CUIAutomation8` walk returns `<= 8` controls with no `Document`/`Hyperlink` nodes, sleeping `150 ms` once and re-walking so DOM controls appear on the very first `win_gui_shot(annotate=true)` or `win_gui_uia`.
+- **Fail-Closed `batch drag` Validation & Batch Ergonomics (`windows/win-ssh-gui.cs`, `mcp/win_ssh_gui_mcp.py`, `cli/win-ssh-gui`):**
+  - Enforced explicit integer `x1, y1, x2, y2` on `drag` and `batch` `"drag"` steps in both `coord_space="screen"` and `coord_space="shot"`, returning `invalid_argument` instead of silently dragging `(0,0)->(0,0)`.
+  - Added compact step parameter legend (`drag:{x1,y1,x2,y2}, scroll:{x,y,delta}, key:{combo}`) to `win_gui_batch.description` for `--profile core` (`7,840` chars core / `15,128` chars full, 100% Glama Quality A).
+  - Normalized `{"action": "click_uia", "uia_index": N}` (without `query`) in `batch` steps to `{"action": "click", "uia_index": N}` across MCP and CLI while preserving `--disable-tools win_gui_click` policy enforcement.
+- **Action Response Diet, Non-Editable `win_gui_type` Warning & Localized `window_not_found` Hints (`mcp/win_ssh_gui_mcp.py`, `windows/win-ssh-gui.cs`):**
+  - Trimmed noisy default booleans (`locked: false`, `screen.in_menu_mode: false`, `screen.in_popup_menu: false`, `screen.active_window_on_current_desktop: true`) and redundant `matched.center`/`matched.enabled` from action responses while preserving `ok`, `action`, `screen.active_window`/`active_process`, `matched`, errors, `shot_meta`, and `ping`/`status` `locked`.
+  - Emitted compact `"warning": "uia_index matched non-editable role=<Role>"` when `win_gui_type(uia_index=...)` clicks a non-editable control (`Button`, `MenuItem`, `TabItem`, etc.).
+  - Tightened `uia_index` schema and runtime validation to `minimum: 1` across `win_gui_click` and `win_gui_type`.
+  - Included up to 5 visible `open_windows` titles on `window_not_found` errors (`focus` and background `shot`) for immediate recovery on localized desktops.
+
 ## 3.3.1 - 2026-12-24
 Real-app Windows 11 reliability fixes caught during live local VLM benchmarking (`87,552` bytes / `85.5 KB` `< 88 KB`, `0` compiler warnings, `0` MCP token overhead, `165` unit tests):
 
