@@ -12,7 +12,7 @@
 
 **Control any Windows 10/11 desktop locally with `--local --auto-init` or remotely over SSH. Single 85.0 KB (<88 KB) C# `.exe` compiled with built-in `csc.exe`, zero dependencies, ~7 MB idle RAM, physical user kill-switch, zero telemetry, no exposed ports.**
 
-![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v2.gif)
+![Live Windows 11 demo: win-ssh-gui v3.2.0 clicking, typing, dragging, scrolling and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v3.gif)
 
 | Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui 3.1.0`** (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
 | :--- | :--- | :--- | :--- | :--- |
@@ -208,7 +208,7 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 
 ## Benchmarks (`v3.0.0` Live Windows 11 `--local` & SSH)
 
-![Benchmark: win-ssh-gui v1.5 vs v2.x speedups](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v2.gif)
+![Animated head-to-head benchmark: win-ssh-gui v3.2.0 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v3.gif)
 
 | Operation | `--local` MCP Keep-Alive (`v3.0.0`) | Live SSH MCP Keep-Alive | Notes |
 | :--- | :---: | :---: | :--- |
