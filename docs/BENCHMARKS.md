@@ -65,6 +65,8 @@ Reproducible apples-to-apples benchmark conducted on **2026-12-23** on a single 
 *† One-time cold boot of `win-ssh-gui.exe` itself took `67.6 ms` to open its loopback port (`135.7 ms` combined cold start if bridge was not already running).*
 *‡ Full process tree includes Windows `conhost.exe` (`7.5 MB` RSS) and `uv` console launcher shims (`9.3 MB` RSS) identically across all Python contenders. Excluding `conhost`/shims, `win-ssh-gui` main processes (`win-ssh-gui.exe` + `python.exe`) used `38.2 MB` RSS / `28.3 MB` Private at idle and `95.9 MB` RSS / `58.1 MB` Private active. Long-running idle `win-ssh-gui.exe` (port 18799) trimmed to `14.3 MB` RSS.*
 
+![Head-to-head benchmark: win-ssh-gui 3.1.0 vs Windows-MCP, DeskDive, and computer-control-mcp](../assets/chart-head-to-head.png)
+
 ### 1.4 Detailed Findings & Honest Trade-offs
 
 - **Footprint & install friction:**
@@ -207,6 +209,8 @@ Live end-to-end agent loop against `win-ssh-gui v3.1.0` (`--local`, WinForms sta
 | `Qwen3.5-4B-Q8_0` (4B, thinking) | `--profile full` (14 tools) | 2 / 4 (50%) | 3,977 (+72%) | 2 (HTTP 400) | 3.50 | 75.8 tok/s | 7.1 GiB |
 | **`Qwen3VL-8B-Instruct-Q8_0`** (8B) | **`--profile core` (7 tools)** | **2 / 4 (50%)** | **2,193** | **0** | 4.50 | **45.1 tok/s** | **11.4 GiB** |
 | `Qwen3VL-8B-Instruct-Q8_0` (8B) | `--profile full` (14 tools) | 1 / 4 (25%) | 3,856 (+76%) | 1 (HTTP 400) | 4.75 | 44.0 tok/s | 11.4 GiB |
+
+![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: core vs full MCP profile](../assets/chart-local-vlm.png)
 
 Key takeaways:
 - **`--profile core` beat `--profile full` on both models**, cutting Turn-1 prompt tokens by **~42%** (`-1,663` tokens) and eliminating 8K context overflows (`0/8` vs `3/8`).

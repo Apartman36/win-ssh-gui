@@ -30,6 +30,8 @@
 
 *\*Measured head-to-head on 2026-12-23 on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). **Honest trade-offs:** `DeskDive 0.4.2` wins cold start (**28.7 ms**) and idle RAM (**12.5 MB** RSS / 3.6 MB Private for `deskdive.exe`) as a cross-platform native Rust binary; `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry) with PostHog telemetry on by default. Full methodology and detailed findings: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
 
+![Head-to-head benchmark: win-ssh-gui 3.1.0 vs Windows-MCP, DeskDive, and computer-control-mcp](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-head-to-head.png)
+
 **1-command local quickstart (Windows / Windows VM, zero SSH):**
 ```powershell
 claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init
@@ -224,6 +226,8 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 | MCP context (`tools/list` + instructions) | **`15,249` chars (~3.8K tok)** | **`7,898` chars (`--profile core`)** | **2.6x-5.0x lighter** than v2.6.0 (`39,357` chars) |
 
 Full head-to-head comparison (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`), state-oracle multi-app benchmarks (**63/63 local PASS** + SSH comparison, resource tables, and historical 10-target baseline): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
+![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: core vs full MCP profile](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-local-vlm.png)
 
 ---
 
