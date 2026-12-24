@@ -12,8 +12,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-RECIPE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
-PARAM_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+RECIPE_NAME_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
+PARAM_NAME_RE = re.compile(r"\A[a-zA-Z_][a-zA-Z0-9_]{0,63}\Z")
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}")
 EXACT_PLACEHOLDER_RE = re.compile(r"\A\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\Z")
 _WIN_RESERVED_DEVICE_NAMES = frozenset(
@@ -66,8 +66,8 @@ def _is_reparse_or_symlink(path: Path) -> bool:
 
 
 def validate_recipe_name(name: Any) -> str:
-    if not isinstance(name, str) or not RECIPE_NAME_RE.match(name):
-        raise RecipeError("invalid_recipe_name", "Recipe name must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+    if not isinstance(name, str) or not RECIPE_NAME_RE.match(name) or ".." in name or name.endswith("."):
+        raise RecipeError("invalid_recipe_name", "Recipe name must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ without '..' or trailing '.'")
     if name.split(".", 1)[0].lower() in _WIN_RESERVED_DEVICE_NAMES:
         raise RecipeError("invalid_recipe_name", f"Recipe name uses reserved Windows device name: {name!r}")
     return name

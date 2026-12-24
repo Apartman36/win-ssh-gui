@@ -32,6 +32,7 @@ def _fuzz_recipes(fdp: atheris.FuzzedDataProvider) -> None:
     if safe is not None:
         assert recipes.RECIPE_NAME_RE.match(safe), f"regex mismatch: {safe!r}"
         assert "/" not in safe and "\\" not in safe and ".." not in safe
+        assert "\n" not in safe and "\r" not in safe and not safe.endswith(".")
         assert safe.split(".", 1)[0].lower() not in recipes._WIN_RESERVED_DEVICE_NAMES
 
     raw_bytes = fdp.ConsumeBytes(min(fdp.remaining_bytes(), _MAX_JSON_BYTES))
