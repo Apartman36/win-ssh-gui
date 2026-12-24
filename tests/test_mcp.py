@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.1.0 compact 14 tools, --profile core, --recipes, --auto-init, user_interrupted & Glama TDQS schemas)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.2.0 compact 14 tools, coord_space='shot', wait_for window_closed, --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -76,7 +76,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "3.1.0")
+        self.assertEqual(self.mcp.VERSION, "3.2.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -315,7 +315,7 @@ class TestMcpServerV20(unittest.TestCase):
                 lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
                 self.assertEqual(len(lines), 7)
                 self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.1.0")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.2.0")
                 self.assertIn("instructions", lines[0]["result"])
                 self.assertIn("shot_rect", lines[0]["result"]["instructions"])
                 self.assertEqual(lines[1]["result"], {})
@@ -348,7 +348,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.1.0")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.2.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -919,7 +919,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertFalse(cfg.get("auto_init"), "MCP must own auto_init without delegating back to CLI")
             if send_calls[0] == 1:
                 return {"ok": False, "error_code": "not_initialized", "error": "missing token"}
-            return {"ok": True, "action": payload["action"], "version": "3.1.0"}
+            return {"ok": True, "action": payload["action"], "version": "3.2.0"}
 
         with mock.patch.object(cli, "cmd_init_local", side_effect=fake_init):
             with mock.patch.object(cli, "send_request", side_effect=fake_send):
@@ -1155,6 +1155,190 @@ class TestMcpServerV20(unittest.TestCase):
                     with mock.patch.object(cli, "send_request", return_value={"ok": False, "error_code": "not_initialized", "error": "missing token"}):
                         ok_res, _ = self.mcp.dispatch_tool("win_gui_ping", {})
                 self.assertFalse(ok_res)
+
+    def test_v320_wait_for_window_closed_schema_and_dispatch(self):
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        wf_props = tools_by_name["win_gui_wait_for"]["inputSchema"]["properties"]
+        self.assertIn("window_closed", wf_props)
+        self.assertTrue(wf_props["window_closed"].get("description"))
+
+        cli = self.mcp._get_cli_module()
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True, "matched": True})[1]):
+            ok1, _ = self.mcp.dispatch_tool("win_gui_wait_for", {"window_closed": "Save As", "timeout_ms": 3000})
+            ok2, _ = self.mcp.dispatch_tool("win_gui_wait_for", {"window_closed": "Progress", "process": "msiexec", "exclude_title": "Main", "want_shot": True})
+        self.assertTrue(ok1 and ok2)
+        self.assertEqual(sent[0]["window_closed"], "Save As")
+        self.assertEqual(sent[1]["window_closed"], "Progress")
+        self.assertEqual(sent[1]["process"], "msiexec")
+        self.assertEqual(sent[1]["exclude_title"], "Main")
+        self.assertIs(sent[1]["want_shot"], True)
+
+        for bad_args in (
+            {"window_closed": 123},
+            {"window_closed": True},
+            {"window_closed": "   "},
+        ):
+            with self.subTest(bad_args=bad_args):
+                ok_b, blocks = self.mcp.dispatch_tool("win_gui_wait_for", bad_args)
+                self.assertFalse(ok_b)
+                self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+    def test_v320_coord_space_shot_mapping_bounds_layout_and_batch(self):
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        for tname in ("win_gui_click", "win_gui_drag", "win_gui_scroll", "win_gui_batch"):
+            cs_schema = tools_by_name[tname]["inputSchema"]["properties"].get("coord_space")
+            self.assertIsInstance(cs_schema, dict, f"{tname} missing coord_space")
+            self.assertEqual(cs_schema.get("enum"), ["screen", "shot"])
+            self.assertTrue(cs_schema.get("description"))
+
+        self.assertIn("no_shot_context", self.mcp.ERROR_HINTS)
+        self.assertIn("no_shot_context", self.mcp._AUTO_INIT_NEVER_CODES)
+        self.assertIn("coord_space='shot'", self.mcp.SERVER_INSTRUCTIONS)
+
+        cli = self.mcp._get_cli_module()
+        # 1. Fail closed with no_shot_context before any screenshot is cached
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("must fail before send_request")):
+            for tname, targs in (
+                ("win_gui_click", {"x": 100, "y": 200, "coord_space": "shot"}),
+                ("win_gui_drag", {"x1": 10, "y1": 20, "x2": 30, "y2": 40, "coord_space": "shot"}),
+                ("win_gui_scroll", {"x": 50, "y": 60, "coord_space": "shot"}),
+                ("win_gui_batch", {"coord_space": "shot", "steps": [{"action": "click", "x": 10, "y": 20}]}),
+            ):
+                with self.subTest(no_shot=tname):
+                    ok_ns, blocks = self.mcp.dispatch_tool(tname, targs)
+                    self.assertFalse(ok_ns)
+                    meta = json.loads(blocks[0]["text"])
+                    self.assertEqual(meta["error_code"], "no_shot_context")
+                    self.assertIs(meta["retryable"], True)
+
+        # 2. Failed shot with image must NOT populate cache
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        failed_shot = {
+            "ok": False,
+            "error_code": "capture_failed",
+            "image": {"format": "jpeg", "x": 0, "y": 0, "width": 100, "height": 100, "data_b64": b64},
+        }
+        with mock.patch.object(cli, "send_request", return_value=failed_shot):
+            ok_fs, _ = self.mcp.dispatch_tool("win_gui_shot", {})
+        self.assertFalse(ok_fs)
+        ok_still_ns, blocks = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 10, "coord_space": "shot"})
+        self.assertFalse(ok_still_ns)
+        self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "no_shot_context")
+
+        # 3. Populate cache from multi-monitor negative-origin scaled shot (-1920, 120, 1920x1200 -> 1280x800, 1.5x)
+        shot_resp = {
+            "ok": True,
+            "action": "shot",
+            "layout_hash": "layout_v320_a",
+            "image": {
+                "format": "jpeg",
+                "bytes": 4,
+                "x": -1920,
+                "y": 120,
+                "width": 1280,
+                "height": 800,
+                "orig_width": 1920,
+                "orig_height": 1200,
+                "scale_x": 1.5,
+                "scale_y": 1.5,
+                "frame_hash": "0123456789abcdef",
+                "data_b64": b64,
+            },
+        }
+        with mock.patch.object(cli, "send_request", return_value=shot_resp):
+            ok_s, _ = self.mcp.dispatch_tool("win_gui_shot", {"max_width": 1280})
+        self.assertTrue(ok_s)
+
+        # 4. Unchanged shot keeps previous cached shot transform intact
+        with mock.patch.object(cli, "send_request", return_value={"ok": True, "unchanged": True, "frame_hash": "0123456789abcdef"}):
+            ok_u, _ = self.mcp.dispatch_tool("win_gui_shot", {"if_changed_from": "0123456789abcdef"})
+        self.assertTrue(ok_u)
+
+        # 5. click, drag, scroll map accurately, auto-attach expected_layout_hash, and respect explicit override
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok_c1, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 640, "y": 400, "coord_space": "shot"})
+            ok_c2, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 0, "y": 0, "coord_space": "shot", "expected_layout_hash": "custom_hash"})
+            ok_d, _ = self.mcp.dispatch_tool("win_gui_drag", {"x1": 100, "y1": 200, "x2": 1279, "y2": 799, "coord_space": "shot"})
+            ok_sc, _ = self.mcp.dispatch_tool("win_gui_scroll", {"x": 200, "y": 100, "delta": -120, "coord_space": "shot"})
+            ok_uia, _ = self.mcp.dispatch_tool("win_gui_click", {"uia_index": 3, "coord_space": "shot"})
+        self.assertTrue(all((ok_c1, ok_c2, ok_d, ok_sc, ok_uia)))
+        self.assertEqual((sent[0]["x"], sent[0]["y"]), (-960, 720))
+        self.assertEqual(sent[0]["expected_layout_hash"], "layout_v320_a")
+        self.assertNotIn("coord_space", sent[0])
+        self.assertEqual((sent[1]["x"], sent[1]["y"]), (-1920, 120))
+        self.assertEqual(sent[1]["expected_layout_hash"], "custom_hash")
+        self.assertEqual((sent[2]["x1"], sent[2]["y1"], sent[2]["x2"], sent[2]["y2"]), (-1770, 420, -2, 1318))
+        self.assertEqual(sent[2]["expected_layout_hash"], "layout_v320_a")
+        self.assertEqual((sent[3]["x"], sent[3]["y"]), (-1620, 270))
+        self.assertEqual(sent[3]["expected_layout_hash"], "layout_v320_a")
+        self.assertEqual(sent[4]["uia_index"], 3)
+        self.assertNotIn("x", sent[4])
+
+        # 6. Out-of-bounds shot coordinates fail closed with point_off_screen; invalid coord_space -> invalid_argument
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("invalid coord must not send")):
+            for bad_x, bad_y in ((-1, 0), (0, -1), (1280, 100), (100, 800)):
+                with self.subTest(oob=(bad_x, bad_y)):
+                    ok_o, blocks = self.mcp.dispatch_tool("win_gui_click", {"x": bad_x, "y": bad_y, "coord_space": "shot"})
+                    self.assertFalse(ok_o)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "point_off_screen")
+            for bad_cs in ("window", 123, True):
+                with self.subTest(bad_cs=bad_cs):
+                    ok_i, blocks = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 10, "coord_space": bad_cs})
+                    self.assertFalse(ok_i)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+        # 7. Batch top-level inheritance, per-step override, uia_index bypass, non-mutation & post-action want_shot cache refresh
+        orig_steps = [
+            {"action": "click", "x": 100, "y": 100},
+            {"action": "click", "x": 500, "y": 600, "coord_space": "screen"},
+            {"action": "drag", "x1": 10, "y1": 20, "x2": 30, "y2": 40},
+            {"action": "scroll", "x": 40, "y": 50, "delta": -120},
+            {"action": "click", "uia_index": 2},
+            {"action": "type", "text": "ok"},
+        ]
+        new_shot_resp = {
+            "ok": True,
+            "action": "batch",
+            "layout_hash": "layout_v320_b",
+            "image": {
+                "format": "jpeg",
+                "bytes": 4,
+                "x": 0,
+                "y": 0,
+                "width": 1000,
+                "height": 500,
+                "orig_width": 2000,
+                "orig_height": 1000,
+                "scale_x": 2.0,
+                "scale_y": 2.0,
+                "data_b64": b64,
+            },
+        }
+        batch_sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (batch_sent.append(dict(p)), new_shot_resp)[1]):
+            ok_b, _ = self.mcp.dispatch_tool("win_gui_batch", {"coord_space": "shot", "steps": orig_steps, "want_shot": True})
+        self.assertTrue(ok_b)
+        # Caller's steps were not mutated
+        self.assertEqual(orig_steps[0]["x"], 100)
+        self.assertEqual(orig_steps[1]["coord_space"], "screen")
+        sent_steps = batch_sent[0]["steps"]
+        self.assertEqual((sent_steps[0]["x"], sent_steps[0]["y"]), (-1770, 270))
+        self.assertEqual((sent_steps[1]["x"], sent_steps[1]["y"]), (500, 600))
+        self.assertNotIn("coord_space", sent_steps[1])
+        self.assertEqual((sent_steps[2]["x1"], sent_steps[2]["y1"], sent_steps[2]["x2"], sent_steps[2]["y2"]), (-1905, 150, -1875, 180))
+        self.assertEqual((sent_steps[3]["x"], sent_steps[3]["y"]), (-1860, 195))
+        self.assertEqual(sent_steps[4]["uia_index"], 2)
+        self.assertEqual(batch_sent[0]["expected_layout_hash"], "layout_v320_a")
+
+        # Next click automatically uses the refreshed 2.0x post-action shot cache
+        next_sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (next_sent.append(dict(p)), {"ok": True})[1]):
+            ok_next, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 250, "y": 150, "coord_space": "shot"})
+        self.assertTrue(ok_next)
+        self.assertEqual((next_sent[0]["x"], next_sent[0]["y"]), (500, 300))
+        self.assertEqual(next_sent[0]["expected_layout_hash"], "layout_v320_b")
 
 
 if __name__ == "__main__":

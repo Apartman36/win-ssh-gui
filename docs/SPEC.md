@@ -1,4 +1,4 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.1.0)
+# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.2.0)
 
 ## 1. Transport Architecture
 
@@ -66,9 +66,10 @@ Captures primary monitor (`monitor: -1`), explicit monitor (`0, 1, ...`), full d
 Walks the foreground window's UI Automation tree (plus visible popup menus/dropdowns via `FindVisiblePopupMenuWindows`) using pure native COM **`CUIAutomation8` (`IUIAutomation2`)** with `put_ConnectionTimeout(500)` and `put_TransactionTimeout(500)` (zero WPF `UIAutomationClient.dll` dependency; never uses `TreeScope.Subtree`). Enforces `IsHungAppWindow` (`target_hung`), `RuntimeId` cycle guard, `IsPassword` value redaction, interactive control types (`Button`, `Edit`, `CheckBox`, `RadioButton`, `MenuItem`, `TabItem`, `Hyperlink`, `ListItem`, `ComboBox`, `TreeItem`, `Document`, `Text`, `DataItem`, `Slider`, `Spinner`, `SplitButton`, `HeaderItem`), **`accelerator_key`** (`30006`) & **`access_key`** (`30007`) extraction (omitted when empty), hard outer wall-clock `timeout_ms` (`200..10000`), and `_uiaGate` concurrency cap. Reports `uia_backend: "com_uia8"`.
 
 ### `wait_for`
-Polls on the Windows side **outside `_inputLock`** until all specified conditions match (`window_title`, `active_window`, structured window selectors `process`/`title_regex`/`exclude_title`/`hwnd`, `uia_text` + optional `role`, `frame_change` + optional `from_frame_hash`/`monitor`/`region`/`capture_active_window`/`max_width`) within `timeout_ms` (`200..30000` top-level; clamped `<= 15000` inside `batch` with a 60 s cumulative budget) at `poll_ms` (`50..2000`, default `200`).
+Polls on the Windows side **outside `_inputLock`** until all specified conditions match (`window_title`, `active_window`, `window_closed`, structured window selectors `process`/`title_regex`/`exclude_title`/`hwnd`, `uia_text` + optional `role`, `frame_change` + optional `from_frame_hash`/`monitor`/`region`/`capture_active_window`/`max_width`) within `timeout_ms` (`200..30000` top-level; clamped `<= 15000` inside `batch` with a 60 s cumulative budget) at `poll_ms` (`50..2000`, default `200`).
+- `window_closed`: matches once no visible non-cloaked top-level window matches the substring (combinable with structured selectors `process`/`title_regex`/`exclude_title`/`hwnd` and other predicates).
 - Uses `SetWinEventHook` (`EVENT_SYSTEM_FOREGROUND`, `EVENT_OBJECT_NAMECHANGE`, `WINEVENT_OUTOFCONTEXT`) when waiting on window predicates (`event_driven: true`), waking immediately on window events rather than burning CPU polling.
-- Supports fused `want_shot` (`shot_active_window` without colliding with `active_window` wait query); fails cleanly with `error_code: "wait_timeout"` on timeout.
+- Supports fused `want_shot` (`shot_active_window` without colliding with `active_window` wait query, and `shot_max_width` without overwriting `frame_change`'s `max_width`); fails cleanly with `error_code: "wait_timeout"` on timeout.
 
 ### `focus`
 Single-pass `EnumWindows` (or O(1) exact `hwnd` lookup) matching `query` and/or structured selectors (`process`, `title_regex` with 200 ms timeout, `exclude_title`, `hwnd`), skipping suspended `DWM_CLOAKED_APP` ghosts and preferring the current virtual desktop. Supports `state` (`focus`, `maximize`, `minimize`, `restore`, `close`), optional physical `rect`, fail-closed guardrails, and fused `want_shot`.
@@ -99,8 +100,9 @@ Strictly validates `mode` (`"get"` or `"set"`, else `invalid_argument`), runs on
 
 ## 4. MCP Server Adapter (`win-ssh-gui-mcp`)
 
-Exposes **14 tools** (`--profile full`, default, **`15,249` chars / ~3.8K tokens**) or **7 main tools** (`--profile core`, **`7,898` chars / ~2.0K tokens**) over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` newest-first) with:
-- `InitializeResult.instructions` (optimal agent loop, physical coordinate formula, error recovery, untrusted screen data rule).
+Exposes **14 tools** (`--profile full`, default, **`15,016` chars / ~3.8K tokens**) or **7 main tools** (`--profile core`, **`7,728` chars / ~1.9K tokens**) over stdio JSON-RPC 2.0 (negotiating `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` newest-first) with:
+- `InitializeResult.instructions` (optimal agent loop, `coord_space='shot'` and physical coordinate formula, error recovery, untrusted screen data rule).
+- **Shot-space coordinate mapping (`coord_space: "shot"`):** supported in Python MCP on `win_gui_click`, `win_gui_drag`, `win_gui_scroll`, `win_gui_batch` (top-level and per-step), and `win_gui_recipe` with zero C# binary overhead. Maps `[0..width-1, 0..height-1]` coordinates from the most recent screenshot (`win_gui_shot` or fused `want_shot=true`) via `shot_rect[0] + img_x * scale_x` / `shot_rect[1] + img_y * scale_y`, auto-attaches the shot's `expected_layout_hash` when omitted, and fails closed with `no_shot_context` (no cached shot) or `point_off_screen` (out of shot bounds).
 - 100% parameter descriptions across all tool `inputSchema`, compact `win_gui_batch.steps.items` (`additionalProperties: true`, zero `oneOf`/`anyOf`), and all 4 `outputSchema`s; strict validators (`_as_bool`, `_as_int`, `_as_str`); standard MCP `title` & `annotations`; JSON-RPC `-32602` for unknown tool names.
 - **`outputSchema` + `structuredContent` strictly on the 4 non-image tools** (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) when `ok: true`; **never** emitted on `win_gui_shot`, `want_shot` tools, or error responses (preserving Codex CLI image rendering).
 - **1-command `--auto-init` (`--local` mode):** automatically invokes `init --local --no-task` (quiet, race-safe locked, once per endpoint) if the local listener is not yet initialized or unreachable on the first tool call, then retries the call seamlessly. Never triggers on `untrusted_listener`, `locked`, `unauthorized`, `read_timeout`, or `user_interrupted`.
@@ -123,7 +125,7 @@ Every error response includes structured `error_code`, concise `error`, and (enr
 - `locked`: `OpenInputDesktop` detected lock screen, UAC `Consent.exe` secure desktop, secure screensaver, or disconnected session.
 - `target_elevated` / `input_blocked` / `target_hung`: target runs elevated (UIPI/Admin), `SendInput`/`WM_CLOSE`/`SetWindowPos` blocked by UIPI/UAC, or `IsHungAppWindow` detected an unresponsive window.
 - `wrong_target` / `ambiguous_match` / `clipboard_private`: `expect_process`/`expect_pid`/`expect_hwnd` mismatch before input (`click`/`click_uia`/`drag`/`scroll`/`type`/`key`/`batch`), >1 window matched `focus(state="close")`, or clipboard marked private by a password manager.
-- `point_off_screen` / `stale_layout` / `inactive_session` / `stale_element` / `element_not_found` / `window_not_found` / `window_minimized`: fail-closed coordinate, session, layout, annotation, or window guards.
+- `point_off_screen` / `no_shot_context` / `stale_layout` / `inactive_session` / `stale_element` / `element_not_found` / `window_not_found` / `window_minimized`: fail-closed coordinate, session, layout, annotation, or window guards.
 - `invalid_monitor` / `invalid_region` / `invalid_window_rect` / `invalid_argument` / `nested_batch` / `request_too_large`: explicit validation error (no silent fallback).
 - `invalid_recipe_name` / `path_outside_recipes_dir` / `symlink_refused` / `recipe_not_found` / `recipe_too_large` / `recipe_invalid` / `missing_recipe_param`: fail-closed `--recipes` validation and containment errors.
 - `wait_timeout` / `capture_failed` / `read_timeout` / `truncated_request` / `server_busy` / `internal_error`.

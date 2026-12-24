@@ -1,6 +1,6 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.1.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single 85.0 KB (`87,040` bytes) C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
+> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.2.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
 
 ## Quickstart
 
@@ -17,15 +17,15 @@
 1. Call `win_gui_status` to inspect `locked`, `layout_hash`, monitors with DPI, caret focus, and up to 30 open windows.
 2. Call `win_gui_shot(annotate=true)` for a physical-pixel screenshot with Set-of-Marks `[1..N]` UIA badges and `annotation_id` (or `win_gui_shot(window="...")` to capture an occluded background window via `PrintWindow` without stealing focus).
 3. Act with `win_gui_click(uia_index=N, annotation_id=..., expect_process=..., expected_layout_hash=..., want_shot=true)`, `win_gui_click_uia`, `win_gui_type(paste=true for long quoted paths)`, `win_gui_key`, `win_gui_scroll(delta, delta_x)`, `win_gui_drag`, or `win_gui_focus(process=..., title_regex=..., exclude_title=..., hwnd=...)`.
-4. Use `win_gui_wait_for` (standalone or as conditional steps inside `win_gui_batch`, clamped `<= 15 s` without holding `_inputLock`) for async window/UIA/frame conditions instead of sleep loops, and top-level `expect_process`/`expect_pid`/`expect_hwnd` on `win_gui_batch` (1..100 steps, fail-fast) to guard every input step.
-5. Convert downscaled image coordinates to physical screen pixels: `screen_x = shot_rect[0] + image_x * scale_x`, `screen_y = shot_rect[1] + image_y * scale_y`.
+4. Use `win_gui_wait_for` (`window_title`, `active_window`, `window_closed`, `uia_text`, `frame_change`, standalone or as conditional steps inside `win_gui_batch`, clamped `<= 15 s` without holding `_inputLock`) instead of sleep loops, and top-level `expect_process`/`expect_pid`/`expect_hwnd` on `win_gui_batch` (1..100 steps, fail-fast) to guard every input step.
+5. Pass `coord_space="shot"` on `win_gui_click`, `win_gui_drag`, `win_gui_scroll`, or `win_gui_batch` to auto-map downscaled image pixels via the last screenshot's `shot_rect`/`scale_x`/`scale_y`, or compute manually: `screen_x = shot_rect[0] + image_x * scale_x`, `screen_y = shot_rect[1] + image_y * scale_y`.
 
 ## MCP Tools & Profiles
 
-- `--profile full` (default, 14 tools, `15,249` chars / ~3.8K tokens):
+- `--profile full` (default, 14 tools, `15,016` chars / ~3.8K tokens):
   - Read-only (5): `win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`
   - Mutating (9): `win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`
-- `--profile core` (7 tools, `7,898` chars / ~2.0K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps).
+- `--profile core` (7 tools, `7,728` chars / ~1.9K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps).
 - `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`): opt-in safe parameterized JSON recipe tool (`win_gui_recipe`: `list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for 0 token overhead.
 - Non-image tools (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) expose `outputSchema` + `structuredContent`; image/`want_shot` tools emit MCP image + JSON text blocks without `structuredContent`.
 - Policy flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.
@@ -40,9 +40,9 @@
 
 ## Error Recovery
 
-- `stale_layout` / `stale_element` / `wrong_target`: capture a new annotated screenshot (`win_gui_shot(annotate=true)`) or focus the intended window.
+- `stale_layout` / `stale_element` / `wrong_target` / `no_shot_context`: capture a new annotated screenshot (`win_gui_shot(annotate=true)`) or focus the intended window.
 - `ambiguous_match`: multiple windows matched `win_gui_focus(state='close')`; pass a unique title from `candidates`.
-- `locked` / `inactive_session` / `target_elevated` / `input_blocked` / `clipboard_private` / `user_interrupted`: fail-closed OS/human boundary — stop and ask the user.
+- `locked` / `inactive_session` / `target_elevated` / `input_blocked` / `clipboard_private` / `user_interrupted`: fail-closed OS/human boundary; stop and ask the user.
 - `wait_timeout` / `target_hung`: take a screenshot and re-plan or switch windows.
 
 ## Documentation

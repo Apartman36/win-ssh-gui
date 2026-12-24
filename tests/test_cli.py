@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v3.1.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors & zero-WPF build)."""
+"""Unit tests for cli/win-ssh-gui (v3.2.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors & zero-WPF build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "3.1.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "3.2.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "3.1.0",
+                        "version": "3.2.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "3.1.0")
+        self.assertEqual(self.cli.VERSION, "3.2.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("3.1.0", p.stdout)
+        self.assertIn("3.2.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -508,7 +508,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "3.1.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "3.2.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
@@ -1416,6 +1416,23 @@ class TestCliV20(unittest.TestCase):
         cli_src = CLI_PATH.read_text(encoding="utf-8")
         self.assertIn('self._buf.find(b"\\n", scanned)', cli_src)
         self.assertIn('self._sock_buf.find(b"\\n", scanned)', cli_src)
+
+    def test_v320_cli_wait_for_window_closed_flag(self):
+        sent = []
+        with mock.patch.object(
+            self.cli,
+            "send_request",
+            side_effect=lambda cfg, payload, **kw: (sent.append(dict(payload)), {"ok": True, "matched": True, "match": {"window_closed": "Saving"}})[1],
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = self.cli.main(["--local", "wait-for", "--window-closed", "Saving", "--process", "notepad", "--timeout-ms", "2000"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["action"], "wait_for")
+        self.assertEqual(sent[0]["window_closed"], "Saving")
+        self.assertEqual(sent[0]["process"], "notepad")
+        self.assertEqual(sent[0]["timeout_ms"], 2000)
 
 
 if __name__ == "__main__":
