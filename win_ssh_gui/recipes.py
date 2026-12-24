@@ -12,8 +12,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-RECIPE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
-PARAM_NAME_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]{0,63}$")
+RECIPE_NAME_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
+PARAM_NAME_RE = re.compile(r"\A[a-zA-Z_][a-zA-Z0-9_]{0,63}\Z")
 PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}")
 EXACT_PLACEHOLDER_RE = re.compile(r"\A\{([a-zA-Z_][a-zA-Z0-9_]{0,63})\}\Z")
 _WIN_RESERVED_DEVICE_NAMES = frozenset(
@@ -26,6 +26,7 @@ MAX_RECIPE_BYTES = 32 * 1024
 MAX_COMPILED_RECIPE_BYTES = 1024 * 1024
 MAX_DESCRIPTION_LEN = 200
 MAX_PROCESS_LEN = 128
+MAX_RECIPE_DEPTH = 32
 ALLOWED_STEP_ACTIONS = frozenset({
     "ping", "status", "shot", "uia", "wait_for", "focus",
     "click", "click_uia", "drag", "scroll", "type", "key", "clipboard", "sleep",
@@ -65,8 +66,8 @@ def _is_reparse_or_symlink(path: Path) -> bool:
 
 
 def validate_recipe_name(name: Any) -> str:
-    if not isinstance(name, str) or not RECIPE_NAME_RE.match(name):
-        raise RecipeError("invalid_recipe_name", "Recipe name must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+    if not isinstance(name, str) or not RECIPE_NAME_RE.match(name) or ".." in name or name.endswith("."):
+        raise RecipeError("invalid_recipe_name", "Recipe name must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ without '..' or trailing '.'")
     if name.split(".", 1)[0].lower() in _WIN_RESERVED_DEVICE_NAMES:
         raise RecipeError("invalid_recipe_name", f"Recipe name uses reserved Windows device name: {name!r}")
     return name
@@ -307,7 +308,9 @@ def delete_recipe(recipes_dir: str | Path, name: Any) -> dict:
     return {"ok": True, "action": "recipe", "mode": "delete", "name": resolved.stem, "deleted": True}
 
 
-def _substitute_value(val: Any, values: dict) -> Any:
+def _substitute_value(val: Any, values: dict, _depth: int = 0) -> Any:
+    if _depth > MAX_RECIPE_DEPTH:
+        raise RecipeError("recipe_invalid", f"Recipe nesting depth exceeds {MAX_RECIPE_DEPTH}")
     if isinstance(val, str):
         exact = EXACT_PLACEHOLDER_RE.fullmatch(val)
         if exact is not None:
@@ -324,9 +327,9 @@ def _substitute_value(val: Any, values: dict) -> Any:
             return ("true" if v else "false") if isinstance(v, bool) else str(v)
         return PLACEHOLDER_RE.sub(_repl, val)
     if isinstance(val, list):
-        return [_substitute_value(item, values) for item in val]
+        return [_substitute_value(item, values, _depth + 1) for item in val]
     if isinstance(val, dict):
-        return {k: _substitute_value(v, values) for k, v in val.items()}
+        return {k: _substitute_value(v, values, _depth + 1) for k, v in val.items()}
     return val
 
 

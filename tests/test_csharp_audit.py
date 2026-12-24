@@ -633,6 +633,34 @@ class TestCSharpV20Audit(unittest.TestCase):
         ):
             self.assertIn(tok, body, f"Missing {tok!r} in HandleWaitFor")
 
+    def test_scorecard_fuzzing_and_signed_release_controls(self):
+        for rel in (
+            "fuzz/fuzz_parsers.py",
+            ".clusterfuzzlite/project.yaml",
+            ".clusterfuzzlite/Dockerfile",
+            ".clusterfuzzlite/build.sh",
+            ".github/workflows/cifuzz.yml",
+        ):
+            self.assertTrue((REPO_ROOT / rel).is_file(), f"Missing {rel}")
+
+        fuzz_src = (REPO_ROOT / "fuzz" / "fuzz_parsers.py").read_text(encoding="utf-8")
+        self.assertIn("import atheris", fuzz_src)
+        with tempfile.TemporaryDirectory() as td:
+            py_compile.compile(str(REPO_ROOT / "fuzz" / "fuzz_parsers.py"), cfile=os.path.join(td, "fuzz_parsers.pyc"), doraise=True)
+
+        cfl_df = (REPO_ROOT / ".clusterfuzzlite" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertRegex(cfl_df, r"^FROM\s+gcr\.io/oss-fuzz-base/base-builder-python@sha256:[0-9a-f]{64}\b")
+
+        for wf in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+            txt = wf.read_text(encoding="utf-8")
+            self.assertRegex(txt, r"(?m)^permissions:\s*\n\s+contents:\s*read\b", f"Missing read-only top-level permissions in {wf.name}")
+            for m in re.finditer(r"uses:\s*([^\s#]+)", txt):
+                self.assertRegex(m.group(1), r"^[^@]+@[0-9a-f]{40}$", f"Unpinned action in {wf.name}: {m.group(1)}")
+
+        pub = (REPO_ROOT / ".github" / "workflows" / "publish-pypi.yml").read_text(encoding="utf-8")
+        for tok in ("sigstore/cosign-installer@", "actions/attest-build-provenance@", "cosign sign-blob", ".sigstore.json", ".intoto.jsonl"):
+            self.assertIn(tok, pub, f"Missing {tok!r} in publish-pypi.yml")
+
 
 if __name__ == "__main__":
     unittest.main()

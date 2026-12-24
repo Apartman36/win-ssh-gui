@@ -1014,6 +1014,8 @@ def _record_shot_meta(resp: dict, img: dict) -> None:
         return
     if w <= 0 or h <= 0 or orig_w <= 0 or orig_h <= 0:
         return
+    if any(abs(v) > 10**9 for v in (x, y, w, h, orig_w, orig_h)):
+        return
     raw_sx = img.get("scale_x")
     raw_sy = img.get("scale_y")
     if not isinstance(raw_sx, bool) and isinstance(raw_sx, (int, float)) and math.isfinite(raw_sx) and raw_sx > 0:
@@ -1063,8 +1065,21 @@ def _map_shot_point(img_x: int, img_y: int) -> tuple:
             "point_off_screen",
             f"Shot coordinate ({img_x}, {img_y}) is outside last shot_size [{w}, {h}]",
         )
-    px = int(round(shot["x"] + img_x * shot["scale_x"]))
-    py = int(round(shot["y"] + img_y * shot["scale_y"]))
+    try:
+        raw_x = shot["x"] + img_x * shot["scale_x"]
+        raw_y = shot["y"] + img_y * shot["scale_y"]
+    except OverflowError:
+        raise _ShotCoordError(
+            "point_off_screen",
+            f"Shot coordinate ({img_x}, {img_y}) overflowed transform",
+        )
+    if not (math.isfinite(raw_x) and math.isfinite(raw_y)):
+        raise _ShotCoordError(
+            "point_off_screen",
+            f"Shot coordinate ({img_x}, {img_y}) produced non-finite transform",
+        )
+    px = int(round(raw_x))
+    py = int(round(raw_y))
     px = max(shot["x"], min(shot["x"] + shot["orig_width"] - 1, px))
     py = max(shot["y"], min(shot["y"] + shot["orig_height"] - 1, py))
     return px, py, shot["layout_hash"]
