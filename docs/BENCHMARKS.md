@@ -217,3 +217,22 @@ Key takeaways:
 - **Set-of-Marks (`T4`: `shot --annotate` -> `uia_index` click):** **4 / 4 (100%)** across all runs in exactly 3 turns (`3.56-7.99 s` wall clock, of which MCP tool calls took `< 2.3 s` total across all 4 tasks).
 - **Single-batch Cyrillic + click (`T3`):** **2 / 2 (100%)** in `--profile core` on both models.
 - **4B thinking beat 8B non-thinking** on accuracy (`75%` vs `50%`), throughput (`1.7x` faster), and VRAM (`-4.3 GiB`).
+
+### Real-Apps Canary Before vs After (`v3.3.1` -> `v3.4.0`, 8 Native Windows 11 Apps)
+
+Live end-to-end stress test conducted on **2026-12-24** on the same RTX 5060 Ti 16 GB desktop (`--local --profile core`, `7` tools, `max_turns=8`, `per_task_timeout=45s`, `temperature=0`, `-c 8192`, `llama-server.exe 2.89.0`, `only_n_most_recent_images=1`) across `8` real Windows 11 apps (`WinUI3 Notepad`, `Calculator`, `File Explorer`, `Chrome Incognito`, `Command Prompt`, `Modal Save Dialog`, `Microsoft Paint`, `Multi-App Focus Notepad -> Calculator`):
+
+| Model (GGUF + mmproj) | Version | Oracle PASS | Clean PASS (No 8K OVF) | 8K Overflows (`HTTP 400`) | Max Peak Prompt | Paint (`T7`) | Explorer (`T3`) / Save (`T6`) OVF |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`qwen3.5-4b`** (`4B Q8_0`) | `v3.3.1` | 5 / 8 (62.5%) | 3 / 8 | 4 *(2 post-solve)* | 8,062 | FAIL (OVF T3) | 1 OVF (`>11K` Explorer) |
+| **`qwen3.5-4b`** (`4B Q8_0`) | **`v3.4.0`** | **5 / 8 (62.5%)** | **4 / 8 (+1)** | **2 (-50%)** *(1 post-solve)* | **6,941 (-1,121)** | FAIL (OVF T5)* | **0 OVFs** (Explorer Clean PASS) |
+| **`gemma-4-12b-it`** (`12B Q4_K_S`) | `v3.3.1` | 4 / 8 (50.0%) | 4 / 8 | 2 *(+1 ceiling trunc)* | 8,064 | FAIL (`8,192` trunc) | 2 OVFs (`8.3K` / `11.0K`) |
+| **`gemma-4-12b-it`** (`12B Q4_K_S`) | **`v3.4.0`** | **4 / 8 (50.0%)** | **4 / 8** | **0 (-100%)** | **7,852 (-212)** | **PASS (`17.9s`, `3,951` pk)** | **0 OVFs** |
+
+*\* On `v3.4.0` Paint (`T7`), `qwen3.5-4b` survived Shot 1 (`+2,871` tokens vs `>+5,622` OVF in `v3.3.1`) and attempted `win_gui_batch(drag)` before corrupting its tool-call JSON tail and taking a second annotated shot.*
+
+Key `v3.4.0` verification highlights:
+- **66.7% fewer 8K context overflows (`6 -> 2` across 16 live runs):** `gemma-4-12b-it` dropped to **`0` 8K overflows** across all 8 apps, and `qwen3.5-4b` cut overflows in half (`4 -> 2`) while raising Clean PASS from `3/8` to `4/8`.
+- **Compact SoM JSON diet (`-35%` to `-55%` tokens per annotated shot):** Calculator shot delta fell `-35.4%` (`qwen3.5-4b`: `+3,733 -> +2,410`) and `-38.5%` / `-43.4%` (`gemma-4-12b-it`), File Explorer fell `-55.3%` (`+4,721 -> +2,109`), Common Save Dialog fell `-55.5%` (`11,015` OVF -> `+2,117` / `7,075`), and Paint fell `-48.9%` (`8,865` OVF -> `+2,871`).
+- **First-ever Microsoft Paint (`T7`) PASS:** `gemma-4-12b-it` completed a verified canvas drag stroke in 4 turns (`174` delta pixels, `used_batch_drag=true`, `peak_pt=3,951` vs `8,049` truncation in `v3.3.1`), enabled by compact SoM JSON and `--profile core` `win_gui_batch` drag docs.
+- **Chromium lazy AXTree warm-up (`T4` Chrome Incognito):** `qwen3.5-4b` received DOM buttons (`Enable Mode`, `index=5`) on the very first annotated shot (vs 0 DOM controls on Shot 1 across all models in `v3.3.1`), cutting T4 wall time by `35.1%` (`23.80s -> 15.44s`). On a colder Chrome launch (`gemma-4-12b-it` T4), Shot 1 still caught frame-only controls before Shot 2 returned full DOM, leaving a clean follow-up to extend the retry window beyond `150 ms`.
