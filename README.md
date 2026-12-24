@@ -206,7 +206,7 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 
 ---
 
-## Benchmarks (`v3.0.0` Live Windows 11 `--local` & SSH)
+## Benchmarks (`v3.0.0+` Live Windows 11 `--local` & SSH)
 
 ![Animated head-to-head benchmark: win-ssh-gui v3.2.0 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v3.gif)
 
@@ -223,9 +223,9 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 | User kill-switch (`batch` / `drag`) | **PASS** (`user_interrupted`) | - | Aborts `>40 px` mouse shift + releases buttons |
 | 50-op stress burst resource delta | **`+0` GDI / `+0` USER / `+0` Handles / `+0` Threads** | - | `10x` (SoM + PrintWindow + UIA + clipboard + status) |
 | Binary size (`csc.exe /warn:4 /warnaserror`) | **`87,040 B` (`85.0 KB`)** | - | `<88 KB`, 0 warnings, 0 WPF/external deps |
-| MCP context (`tools/list` + instructions) | **`15,249` chars (~3.8K tok)** | **`7,898` chars (`--profile core`)** | **2.6x-5.0x lighter** than v2.6.0 (`39,357` chars) |
+| MCP context (`tools/list` + instructions) | **`15,016` chars (~3.8K tok)** | **`7,728` chars (`--profile core`)** | **2.6x-5.1x lighter** than v2.6.0 (`39,357` chars) |
 
-Full head-to-head comparison (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`), state-oracle multi-app benchmarks (**63/63 local PASS** + SSH comparison, resource tables, and historical 10-target baseline): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Full head-to-head comparison (`win-ssh-gui 3.1.0` vs `Windows-MCP 0.9.1` vs `DeskDive 0.4.2` vs `computer-control-mcp 0.3.18`), state-oracle multi-app benchmarks (**154+ unit + 63/63 local E2E PASS**, **OpenSSF Scorecard 8.1/10** with 12 checks at 10/10, keyless **Sigstore + SLSA v1.0** release provenance, and **ClusterFuzzLite + Atheris** fuzzing 10/10): see [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) and [`docs/SECURITY.md`](docs/SECURITY.md).
 
 ![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: core vs full MCP profile](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-local-vlm.png)
 
@@ -259,7 +259,7 @@ Yes. `.NET Framework 4.x` (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.ex
 - [`SKILL.md`](SKILL.md) - concise official AI-agent skill (Claude Code, Cursor, Codex, OpenClaw, Antigravity)
 - [`docs/SPEC.md`](docs/SPEC.md) - full JSON protocol, CLI & compact 14-tool (`--profile core`: 7) MCP specification
 - [`docs/SECURITY.md`](docs/SECURITY.md) - threat model (Local, VM & SSH), v2-only HMAC, physical user kill-switch, NTFS ACLs, and `UIPI`/`UAC` boundaries
-- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) - v3.1.0 head-to-head Windows MCP benchmarks, live state-oracle (`--local` vs SSH), 50-op leak stability & 10-target baseline
+- [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) - head-to-head Windows MCP benchmarks, live state-oracle (`--local` vs SSH), 50-op leak stability & 10-target baseline
 - [`llms.txt`](llms.txt) - concise AI-agent quick reference
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) - core boundaries (`<100 KB`, 0 deps, `<=14` tools), testing & PR guidelines
 
