@@ -34,7 +34,7 @@ claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --a
 
 *Measured head-to-head on 2026-12-23 on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry). Full methodology: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
 
-![Head-to-head benchmark: win-ssh-gui 3.1.0 vs Windows-MCP, DeskDive, and computer-control-mcp](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-head-to-head.png)
+![Head-to-head animated dashboard: win-ssh-gui v3.4.0 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v3.gif)
 
 ## Limitations & Trade-offs
 
