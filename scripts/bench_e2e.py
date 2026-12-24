@@ -40,7 +40,7 @@ def detect_repo_version(repo_root: Path) -> str:
         m = re.search(r'^VERSION\s*=\s*"([^"]+)"', cli_path.read_text(encoding="utf-8"), re.MULTILINE)
         if m:
             return m.group(1)
-    return "3.3.1"
+    return "3.4.0"
 
 ORACLE_APP_CS = r'''using System;
 using System.Collections.Generic;

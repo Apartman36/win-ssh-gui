@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v3.3.1`)
+# Security Model & OS Boundaries (`v3.4.0`)
 
 ## Threat Model
 

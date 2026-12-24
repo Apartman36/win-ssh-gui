@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.3.1 compact 14 tools, batch key alias, opt-in --targets multi-target routing, coord_space='shot', wait_for window_closed, --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.4.0 compact 14 tools, SoM JSON diet, fail-closed batch drag, non-editable type warning, uia_index min 1, open_windows hints, --targets, coord_space='shot', --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -78,7 +78,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "3.3.1")
+        self.assertEqual(self.mcp.VERSION, "3.4.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -317,7 +317,7 @@ class TestMcpServerV20(unittest.TestCase):
                 lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
                 self.assertEqual(len(lines), 7)
                 self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.3.1")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.4.0")
                 self.assertIn("instructions", lines[0]["result"])
                 self.assertIn("shot_rect", lines[0]["result"]["instructions"])
                 self.assertEqual(lines[1]["result"], {})
@@ -350,7 +350,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.3.1")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.4.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -921,7 +921,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertFalse(cfg.get("auto_init"), "MCP must own auto_init without delegating back to CLI")
             if send_calls[0] == 1:
                 return {"ok": False, "error_code": "not_initialized", "error": "missing token"}
-            return {"ok": True, "action": payload["action"], "version": "3.3.1"}
+            return {"ok": True, "action": payload["action"], "version": "3.4.0"}
 
         with mock.patch.object(cli, "cmd_init_local", side_effect=fake_init):
             with mock.patch.object(cli, "send_request", side_effect=fake_send):
@@ -1399,20 +1399,20 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(len(tools_full), 14)
         self.assertEqual(tools_full, self.mcp.TOOLS)
         full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
-        self.assertEqual(full_chars, 15016)
+        self.assertEqual(full_chars, 15128)
         for t in tools_full:
             self.assertNotIn("target", t["inputSchema"].get("properties", {}))
             self.assertNotEqual(t["name"], "win_gui_targets")
         # Calling win_gui_targets when --targets is off fails with JSON-RPC -32602
         self.assertEqual(lines_full[2]["error"]["code"], -32602)
 
-        # Core profile also byte-identical (7,728 chars)
+        # Core profile also byte-identical without --targets (7,840 chars)
         p_core = subprocess.run([sys.executable, str(MCP_PATH), "--profile", "core"], input=reqs, capture_output=True, text=True, env=env_clean, check=True)
         lines_core = [json.loads(l) for l in p_core.stdout.strip().splitlines()]
         tools_core = lines_core[1]["result"]["tools"]
         core_chars = len(json.dumps(tools_core, separators=(",", ":"))) + len(lines_core[0]["result"]["instructions"])
         self.assertEqual(len(tools_core), 7)
-        self.assertEqual(core_chars, 7728)
+        self.assertEqual(core_chars, 7840)
 
         # Explicitly passing target= when --targets is off fails closed with unknown_target
         cli = self.mcp._get_cli_module()
@@ -1703,6 +1703,311 @@ class TestMcpServerV20(unittest.TestCase):
             if symlink_created:
                 with self.assertRaises(ValueError):
                     self.mcp.configure_runtime(targets=str(sym_t))
+
+    def test_v340_compact_som_json_diet_and_core_annotate_max_40(self):
+        tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
+        shot_props = tools_by_name["win_gui_shot"]["inputSchema"]["properties"]
+        self.assertIn("annotate_max", shot_props)
+        self.assertEqual(shot_props["annotate_max"]["minimum"], 1)
+        self.assertTrue(shot_props["annotate_max"].get("description"))
+
+        # Build a realistic 60-element Paint/Save-Dialog annotated shot (35 interactive + 25 Text)
+        raw_elements = []
+        for i in range(1, 61):
+            role = "Text" if i <= 25 else "Button"
+            raw_elements.append({
+                "index": i,
+                "role": role,
+                "name": f"Control {i}",
+                "id": "" if i % 2 == 0 else f"btn_{i}",
+                "enabled": False if i == 30 else True,
+                "rect": [100 + i * 10, 200, 80, 28],
+                "center": [140 + i * 10, 214],
+                "value": "",
+                "access_key": "",
+                "accelerator_key": "Ctrl+S" if i == 26 else "",
+            })
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        agent_resp = {
+            "ok": True,
+            "action": "shot",
+            "locked": False,
+            "annotated": True,
+            "annotation_id": "beef1234",
+            "layout_hash": "0123456789ab",
+            "elements": raw_elements,
+            "screen": {
+                "width": 2560,
+                "height": 1440,
+                "active_window": "Paint",
+                "active_process": "mspaint",
+                "in_menu_mode": False,
+                "in_popup_menu": False,
+                "active_window_on_current_desktop": True,
+            },
+            "image": {
+                "format": "jpeg",
+                "bytes": 4,
+                "x": 0,
+                "y": 0,
+                "width": 1280,
+                "height": 720,
+                "orig_width": 2560,
+                "orig_height": 1440,
+                "scale_x": 2.0,
+                "scale_y": 2.0,
+                "frame_hash": "fedcba9876543210",
+                "data_b64": b64,
+            },
+        }
+        legacy_chars = len(json.dumps({k: v for k, v in agent_resp.items() if k != "image"}, ensure_ascii=False))
+
+        cli = self.mcp._get_cli_module()
+        sent = []
+        self.mcp.configure_runtime(profile="core")
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), agent_resp)[1]):
+            ok, blocks = self.mcp.dispatch_tool("win_gui_shot", {"active_window": True, "annotate": True})
+            ok_custom, _ = self.mcp.dispatch_tool("win_gui_shot", {"annotate": True, "annotate_max": 25})
+        self.assertTrue(ok and ok_custom)
+        self.assertEqual(sent[0]["annotate_max"], 40)
+        self.assertEqual(sent[1]["annotate_max"], 25)
+
+        raw_text = blocks[0]["text"]
+        # Compact JSON separators (no spaced key-value punctuation)
+        self.assertNotIn('": ', raw_text)
+        self.assertNotIn('", "', raw_text)
+        # Significant payload reduction (>= 60% chars saved vs legacy spaced 60-element JSON)
+        reduction = 1.0 - (len(raw_text) / float(legacy_chars))
+        self.assertGreaterEqual(reduction, 0.60, f"Expected >=60% SoM JSON reduction, got {reduction:.1%}")
+
+        meta = json.loads(raw_text)
+        self.assertEqual(len(meta["elements"]), 40)
+        # All 35 interactive buttons prioritized ahead of decorative Text nodes
+        btn_count = sum(1 for e in meta["elements"] if e["role"] == "Button")
+        self.assertEqual(btn_count, 35)
+        for el in meta["elements"]:
+            self.assertNotIn("center", el)
+            if el["index"] == 30:
+                self.assertIs(el["enabled"], False)
+            else:
+                self.assertNotIn("enabled", el)
+            if el["index"] % 2 == 0:
+                self.assertNotIn("id", el)
+            else:
+                self.assertEqual(el["id"], f"btn_{el['index']}")
+            self.assertNotIn("value", el)
+            self.assertNotIn("access_key", el)
+            if el["index"] == 26:
+                self.assertEqual(el["accelerator_key"], "Ctrl+S")
+            else:
+                self.assertNotIn("accelerator_key", el)
+        # Preserve shot_meta & active_window/active_process while trimming noisy defaults
+        self.assertEqual(meta["shot_rect"], [0, 0, 2560, 1440])
+        self.assertEqual(meta["shot_size"], [1280, 720])
+        self.assertEqual(meta["annotation_id"], "beef1234")
+        self.assertNotIn("locked", meta)
+        self.assertEqual(meta["screen"]["active_process"], "mspaint")
+        self.assertNotIn("in_menu_mode", meta["screen"])
+        self.assertNotIn("in_popup_menu", meta["screen"])
+        self.assertNotIn("active_window_on_current_desktop", meta["screen"])
+
+        # Full profile keeps default annotate_max=60; invalid annotate_max fails closed
+        self.mcp.configure_runtime(profile="full")
+        sent_full = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent_full.append(dict(p)), {"ok": True})[1]):
+            ok_f, _ = self.mcp.dispatch_tool("win_gui_shot", {"annotate": True})
+        self.assertTrue(ok_f)
+        self.assertEqual(sent_full[0]["annotate_max"], 60)
+        for bad_am in (0, -5, 301, True, "40"):
+            with self.subTest(bad_annotate_max=bad_am):
+                ok_b, b_b = self.mcp.dispatch_tool("win_gui_shot", {"annotate": True, "annotate_max": bad_am})
+                self.assertFalse(ok_b)
+                self.assertEqual(json.loads(b_b[0]["text"])["error_code"], "invalid_argument")
+
+    def test_v340_batch_drag_fail_closed_in_screen_and_shot_and_core_legend(self):
+        self.mcp.configure_runtime(profile="core")
+        core_by_name = {t["name"]: t for t in self.mcp.get_active_tools()}
+        batch_desc = core_by_name["win_gui_batch"]["description"]
+        for tok in ("drag:{x1,y1,x2,y2}", "scroll:{x,y,delta}", "key:{combo}"):
+            self.assertIn(tok, batch_desc)
+
+        cli = self.mcp._get_cli_module()
+        # Populate shot cache so coord_space="shot" reaches drag validation too
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        with mock.patch.object(cli, "send_request", return_value={
+            "ok": True,
+            "action": "shot",
+            "layout_hash": "hash_drag",
+            "image": {"format": "jpeg", "bytes": 4, "x": 0, "y": 0, "width": 1000, "height": 500, "orig_width": 2000, "orig_height": 1000, "scale_x": 2.0, "scale_y": 2.0, "data_b64": b64},
+        }):
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_shot", {})[0])
+
+        bad_drag_steps = [
+            {"action": "drag"},
+            {"action": "drag", "from_x": 10, "from_y": 20, "to_x": 100, "to_y": 200},
+            {"action": "drag", "x1": 10, "y1": 20, "x2": 100},
+            {"action": "drag", "x1": None, "y1": 20, "x2": 100, "y2": 200},
+            {"action": "drag", "x1": True, "y1": 20, "x2": 100, "y2": 200},
+            {"action": "drag", "x1": "10", "y1": 20, "x2": 100, "y2": 200},
+            {"action": "drag", "x1": 10.5, "y1": 20, "x2": 100, "y2": 200},
+        ]
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("invalid drag must fail closed")):
+            for cs in ("screen", "shot"):
+                for st in bad_drag_steps:
+                    with self.subTest(coord_space=cs, step=st):
+                        ok, blocks = self.mcp.dispatch_tool("win_gui_batch", {"coord_space": cs, "steps": [st]})
+                        self.assertFalse(ok)
+                        self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+        # Valid integer drag passes cleanly in both screen and shot modes
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok_scr, _ = self.mcp.dispatch_tool("win_gui_batch", {"coord_space": "screen", "steps": [{"action": "drag", "x1": 10, "y1": 20, "x2": 300, "y2": 400}]})
+            ok_sh, _ = self.mcp.dispatch_tool("win_gui_batch", {"coord_space": "shot", "steps": [{"action": "drag", "x1": 10, "y1": 20, "x2": 300, "y2": 400}]})
+        self.assertTrue(ok_scr and ok_sh)
+        self.assertEqual((sent[0]["steps"][0]["x1"], sent[0]["steps"][0]["y2"]), (10, 400))
+        self.assertEqual((sent[1]["steps"][0]["x1"], sent[1]["steps"][0]["y2"]), (20, 800))
+
+    def test_v340_action_response_diet_and_non_editable_type_warning(self):
+        cli = self.mcp._get_cli_module()
+        # Non-editable controls emit compact warning; editable controls do not
+        for role in ("Button", "MenuItem", "TabItem"):
+            with self.subTest(non_editable=role):
+                resp = {
+                    "ok": True,
+                    "action": "type",
+                    "locked": False,
+                    "matched": {"index": 28, "role": role, "name": "One", "id": "", "enabled": True, "rect": [10, 20, 40, 30], "center": [30, 35]},
+                    "screen": {
+                        "active_window": "Калькулятор",
+                        "active_process": "CalculatorApp",
+                        "in_menu_mode": False,
+                        "in_popup_menu": False,
+                        "active_window_on_current_desktop": True,
+                    },
+                }
+                with mock.patch.object(cli, "send_request", return_value=resp):
+                    ok, blocks = self.mcp.dispatch_tool("win_gui_type", {"text": "17", "uia_index": 28})
+                self.assertTrue(ok)
+                meta = json.loads(blocks[0]["text"])
+                self.assertEqual(meta["warning"], f"uia_index matched non-editable role={role}")
+                self.assertNotIn("locked", meta)
+                self.assertNotIn("center", meta["matched"])
+                self.assertNotIn("enabled", meta["matched"])
+                self.assertNotIn("id", meta["matched"])
+                self.assertEqual(meta["screen"]["active_window"], "Калькулятор")
+                self.assertNotIn("in_menu_mode", meta["screen"])
+                self.assertNotIn("in_popup_menu", meta["screen"])
+                self.assertNotIn("active_window_on_current_desktop", meta["screen"])
+
+        for role in ("Edit", "Document", "ComboBox", "Spinner"):
+            with self.subTest(editable=role):
+                resp = {
+                    "ok": True,
+                    "action": "type",
+                    "matched": {"index": 5, "role": role, "name": "Input", "rect": [0, 0, 200, 30]},
+                }
+                with mock.patch.object(cli, "send_request", return_value=resp):
+                    ok, blocks = self.mcp.dispatch_tool("win_gui_type", {"text": "hello", "uia_index": 5})
+                self.assertTrue(ok)
+                self.assertNotIn("warning", json.loads(blocks[0]["text"]))
+
+        # Non-default booleans (locked=True, in_menu_mode=True, active_window_on_current_desktop=False) & ping/status locked are preserved
+        non_default_resp = {
+            "ok": True,
+            "action": "click",
+            "locked": True,
+            "screen": {
+                "active_window": "Menu",
+                "active_process": "explorer",
+                "in_menu_mode": True,
+                "in_popup_menu": True,
+                "active_window_on_current_desktop": False,
+            },
+        }
+        with mock.patch.object(cli, "send_request", return_value=non_default_resp):
+            _, blocks_nd = self.mcp.dispatch_tool("win_gui_click", {"x": 10, "y": 20})
+        nd = json.loads(blocks_nd[0]["text"])
+        self.assertIs(nd["locked"], True)
+        self.assertIs(nd["screen"]["in_menu_mode"], True)
+        self.assertIs(nd["screen"]["in_popup_menu"], True)
+        self.assertIs(nd["screen"]["active_window_on_current_desktop"], False)
+
+        with mock.patch.object(cli, "send_request", return_value={"ok": True, "action": "ping", "locked": False}):
+            _, blocks_p = self.mcp.dispatch_tool("win_gui_ping", {})
+        self.assertIs(json.loads(blocks_p[0]["text"])["locked"], False)
+
+    def test_v340_uia_index_minimum_1_and_window_not_found_open_windows(self):
+        # Schema minimum: 1 on all MCP tools that expose uia_index
+        uia_index_tools = []
+        for t in self.mcp.TOOLS:
+            props = t["inputSchema"].get("properties", {})
+            if "uia_index" in props:
+                uia_index_tools.append(t["name"])
+                self.assertEqual(props["uia_index"]["minimum"], 1, f"{t['name']}.uia_index must have minimum=1")
+        self.assertEqual(set(uia_index_tools), {"win_gui_click", "win_gui_type"})
+
+        cli = self.mcp._get_cli_module()
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("uia_index < 1 must fail closed")):
+            for tool_name, bad_args in (
+                ("win_gui_click", {"uia_index": 0}),
+                ("win_gui_click", {"uia_index": 0, "x": 100, "y": 100}),
+                ("win_gui_click", {"uia_index": -1}),
+                ("win_gui_type", {"text": "hi", "uia_index": 0}),
+                ("win_gui_type", {"text": "hi", "uia_index": -2}),
+            ):
+                with self.subTest(tool=tool_name, args=bad_args):
+                    ok, blocks = self.mcp.dispatch_tool(tool_name, bad_args)
+                    self.assertFalse(ok)
+                    self.assertEqual(json.loads(blocks[0]["text"])["error_code"], "invalid_argument")
+
+        # Localized window_not_found preserves open_windows list & retryable hint
+        wnf_resp = {
+            "ok": False,
+            "action": "focus",
+            "error_code": "window_not_found",
+            "error": "Window not found",
+            "open_windows": ["Калькулятор", "Безымянный - Блокнот"],
+        }
+        with mock.patch.object(cli, "send_request", return_value=wnf_resp):
+            ok_f, blocks_f = self.mcp.dispatch_tool("win_gui_focus", {"query": "Calculator"})
+        self.assertFalse(ok_f)
+        meta_f = json.loads(blocks_f[0]["text"])
+        self.assertEqual(meta_f["error_code"], "window_not_found")
+        self.assertEqual(meta_f["open_windows"], ["Калькулятор", "Безымянный - Блокнот"])
+        self.assertIn("open_windows", meta_f["hint"])
+        self.assertIs(meta_f["retryable"], True)
+
+    def test_v340_batch_click_uia_with_uia_index_normalizes_to_click(self):
+        cli = self.mcp._get_cli_module()
+        orig_steps = [
+            {"action": "click_uia", "uia_index": 28, "annotation_id": "a1b2c3d4"},
+            {"action": "click_uia", "query": "   ", "uia_index": 7},
+            {"action": "click_uia", "query": "Save", "uia_index": 9},
+            {"action": "click_uia", "query": "OK"},
+        ]
+        sent = []
+        with mock.patch.object(cli, "send_request", side_effect=lambda _c, p, **kw: (sent.append(dict(p)), {"ok": True})[1]):
+            ok, _ = self.mcp.dispatch_tool("win_gui_batch", {"steps": orig_steps})
+        self.assertTrue(ok)
+        # Caller steps must not be mutated
+        self.assertEqual(orig_steps[0]["action"], "click_uia")
+        self.assertEqual(sent[0]["steps"], [
+            {"action": "click", "uia_index": 28, "annotation_id": "a1b2c3d4"},
+            {"action": "click", "uia_index": 7},
+            {"action": "click_uia", "query": "Save", "uia_index": 9},
+            {"action": "click_uia", "query": "OK"},
+        ])
+
+        # CLI normalize_batch_steps matches the same rule
+        self.assertEqual(cli.normalize_batch_steps(orig_steps), sent[0]["steps"])
+
+        # Policy guardrail: --disable-tools win_gui_click still blocks click_uia+uia_index fail-closed
+        self.mcp.configure_runtime(read_only=False, disable_tools="win_gui_click")
+        with mock.patch.object(cli, "send_request", side_effect=AssertionError("blocked step must not send")):
+            ok_dis, b_dis = self.mcp.dispatch_tool("win_gui_batch", {"steps": [{"action": "click_uia", "uia_index": 28}]})
+        self.assertFalse(ok_dis)
+        self.assertEqual(json.loads(b_dis[0]["text"])["error_code"], "tool_disabled")
 
 
 if __name__ == "__main__":

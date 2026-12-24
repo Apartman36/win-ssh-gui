@@ -1,6 +1,6 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.3.1) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
+> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.4.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
 
 ## Quickstart
 
@@ -22,10 +22,10 @@
 
 ## MCP Tools & Profiles
 
-- `--profile full` (default, 14 tools, `15,016` chars / ~3.8K tokens):
+- `--profile full` (default, 14 tools, `15,128` chars / ~3.8K tokens):
   - Read-only (5): `win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`
   - Mutating (9): `win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`
-- `--profile core` (7 tools, `7,728` chars / ~1.9K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps).
+- `--profile core` (7 tools, `7,840` chars / ~1.96K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps; `win_gui_shot(annotate=true)` defaults `annotate_max=40` with interactive role priority and compact JSON).
 - `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`): opt-in safe parameterized JSON recipe tool (`win_gui_recipe`: `list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for 0 token overhead.
 - `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`): opt-in multi-target routing exposing `win_gui_targets` and an optional `target` enum parameter on GUI tools with isolated per-target `PersistentClient` streams and `coord_space="shot"` caches; off by default for 0 token overhead.
 - Non-image tools (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) expose `outputSchema` + `structuredContent`; image/`want_shot` tools emit MCP image + JSON text blocks without `structuredContent`.

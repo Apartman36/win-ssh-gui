@@ -29,7 +29,7 @@ jobs:
           $sz = (Get-Item win-ssh-gui.exe).Length
           Write-Host "Compiled win-ssh-gui.exe successfully ($sz bytes)"
           if ($sz -gt 88000) { throw "Unexpected binary size: $sz bytes (limit 88000)" }
-      - name: Run live Windows --local E2E smoke test (v3.3.1)
+      - name: Run live Windows --local E2E smoke test (v3.4.0)
         shell: pwsh
         run: |
           $tmpDir = Join-Path $env:RUNNER_TEMP 'win-ssh-gui-ci-local'
@@ -48,7 +48,7 @@ jobs:
 
             $pingJson = python cli/win-ssh-gui ping --local --gui-port $port --local-dir $tmpDir | Out-String
             $ping = $pingJson | ConvertFrom-Json
-            if (-not $ping.ok -or $ping.version -ne '3.3.1') { throw "ping failed: $pingJson" }
+            if (-not $ping.ok -or $ping.version -ne '3.4.0') { throw "ping failed: $pingJson" }
 
             $statusJson = python cli/win-ssh-gui status --local --gui-port $port --local-dir $tmpDir | Out-String
             $status = $statusJson | ConvertFrom-Json
@@ -117,7 +117,7 @@ jobs:
               assert chal["ok"] and hmac.compare_digest(chal["proof"], exp_srv), chal
               cli_proof = hmac.new(tok.encode(), ("wsg-cli:" + chal["server_nonce"]).encode(), hashlib.sha256).hexdigest()
               auth = send_one({"action": "auth", "proof": cli_proof, "keep_alive": True})
-              assert auth["ok"] and auth.get("version") == "3.3.1", auth
+              assert auth["ok"] and auth.get("version") == "3.4.0", auth
               rid = secrets.token_hex(16)
               p1 = send_one({"action": "ping", "req_id": rid, "keep_alive": True})
               p2 = send_one({"action": "ping", "req_id": rid, "keep_alive": True})
@@ -198,7 +198,7 @@ jobs:
           lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
           assert len(lines) == 6, lines
           assert lines[0]["result"]["serverInfo"]["name"] == "win-ssh-gui"
-          assert lines[0]["result"]["serverInfo"]["version"] == "3.3.1"
+          assert lines[0]["result"]["serverInfo"]["version"] == "3.4.0"
           assert lines[0]["result"]["protocolVersion"] == "2025-11-25"
           instr = lines[0]["result"]["instructions"]
           assert isinstance(instr, str) and len(instr) > 50

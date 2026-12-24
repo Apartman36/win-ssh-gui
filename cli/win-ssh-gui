@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""win-ssh-gui v3.3.1 - Lightweight native Windows GUI automation (local or over SSH).
+"""win-ssh-gui v3.4.0 - Lightweight native Windows GUI automation (local or over SSH).
 
 Zero-dependency Python 3 client that speaks newline-delimited JSON to a <100 KB
 native C# listener (compiled via built-in csc.exe) running in the Windows
@@ -29,7 +29,7 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "3.3.1"
+VERSION = "3.4.0"
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "win-ssh-gui" / "config.json"
 MAX_RESP_BYTES = 32 * 1024 * 1024
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -524,7 +524,7 @@ def calc_action_timeout(wait_ms: int = 0, extra_ms: int = 0) -> int:
 
 
 def normalize_batch_steps(steps: list) -> list:
-    """Normalize ergonomic batch step aliases (key/keys -> combo) without mutating inputs."""
+    """Normalize ergonomic batch step aliases (key/keys -> combo, click_uia+uia_index -> click) without mutating inputs."""
     out = []
     for st in steps:
         if not isinstance(st, dict):
@@ -532,16 +532,24 @@ def normalize_batch_steps(steps: list) -> list:
             continue
         step_copy = dict(st)
         act = step_copy.get("action")
-        if isinstance(act, str) and act.strip().lower() == "key":
-            cur = step_copy.get("combo")
-            if cur is None or (isinstance(cur, str) and not cur.strip()):
-                for alias in ("key", "keys"):
-                    alt = step_copy.get(alias)
-                    if isinstance(alt, str) and alt.strip():
-                        step_copy["combo"] = alt
-                        step_copy.pop("key", None)
-                        step_copy.pop("keys", None)
-                        break
+        if isinstance(act, str):
+            act_norm = act.strip().lower()
+            if act_norm == "key":
+                cur = step_copy.get("combo")
+                if cur is None or (isinstance(cur, str) and not cur.strip()):
+                    for alias in ("key", "keys"):
+                        alt = step_copy.get(alias)
+                        if isinstance(alt, str) and alt.strip():
+                            step_copy["combo"] = alt
+                            step_copy.pop("key", None)
+                            step_copy.pop("keys", None)
+                            break
+            elif act_norm == "click_uia":
+                q = step_copy.get("query")
+                idx = step_copy.get("uia_index")
+                if (q is None or (isinstance(q, str) and not q.strip())) and isinstance(idx, int) and not isinstance(idx, bool) and idx >= 1:
+                    step_copy["action"] = "click"
+                    step_copy.pop("query", None)
         out.append(step_copy)
     return out
 
