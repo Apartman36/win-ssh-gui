@@ -48,6 +48,7 @@ Most Windows "Computer Use" MCP servers pull in heavy Python/Node stacks (15+ pa
 - **2.6x-5x lighter MCP context + `--profile core` + `coord_space="shot"` (`v3.2.0`):** full 14-tool schema + `InitializeResult.instructions` fits in **`15,016` chars (~3.8K tokens)** with 100% Glama Quality A parameter descriptions, bounds, enums, and `outputSchema` on the 4 non-image tools (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`). Pass **`--profile core`** for the 7 essential tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) in **`7,728` chars (~1.9K tokens)**. Pass **`coord_space="shot"`** on `click`/`drag`/`scroll`/`batch` to auto-map scaled screenshot pixels via the last shot's `shot_rect`/`scale_x`/`scale_y` with zero C# bloat.
 - **Physical User Kill-Switch (`v3.0.0`):** tracks expected cursor position across `batch` and `drag` steps; if a human physically moves the mouse **`> 40 px`** mid-operation, the listener immediately aborts fail-closed (releasing mouse buttons in `finally`) with `error_code: "user_interrupted"` (`retryable: false`).
 - **1-Command Start (`--auto-init`), Official MCP Registry & `SKILL.md` (`v3.1.0`):** `--local --auto-init` automatically runs `init --local --no-task` once (race-safe locked, silent stdio) on the first unresponsive call, so agents connect with a single MCP entry. Ships [`server.json`](server.json) (`io.github.Apartman36/win-ssh-gui`) for the Official MCP Registry and an official root [`SKILL.md`](SKILL.md) for Claude Code, Cursor, Codex, OpenClaw, and Antigravity.
+- **Opt-In Multi-Target Routing (`--targets`, `v3.3.0`):** disabled by default (0 extra tokens in `--profile full` / `--profile core`, 0 C# bytes). Pass `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`) to route one MCP server across multiple local or SSH Windows hosts via an optional `target` enum parameter and a compact `win_gui_targets` tool, with isolated per-target keep-alive `PersistentClient` streams, isolated per-target `coord_space="shot"` caches, fail-closed `unknown_target` errors, and startup path-traversal/symlink/config validation.
 - **Opt-In Parameterized Recipes (`--recipes`, `v3.1.0`):** disabled by default (0 extra tokens in `--profile full` / `--profile core`, 0 C# binary bloat). Pass `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`) to enable a single compact `win_gui_recipe` tool (`list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict regex names + `is_relative_to` containment + symlink/junction refusal, automatic `expect_process` forwarding, and `--read-only`/`--disable-tools` step enforcement via `win_gui_batch`).
 - **Two persistent keep-alive transports:**
   - **Local / Windows VM (`--local` / `WIN_SSH_GUI_LOCAL=1`):** persistent `TCP_NODELAY` loopback connection to `127.0.0.1:18799` with mandatory **v2 mutual HMAC-SHA256 authentication**: **0.57 ms median `ping`** (0.49 ms min), **1.11 ms `status`**, **10.6 ms active-window screenshots**, `CREATE_NO_WINDOW`, UTF-8 stdio.
@@ -160,6 +161,27 @@ uvx win-ssh-gui init
   }
 }
 ```
+
+### 4. Opt-in Multi-Target Routing (`--targets`, v3.3.0)
+Control multiple Windows hosts (SSH and/or local) from a single MCP server with zero schema overhead when disabled. Create `targets.json`:
+```json
+{
+  "default": "rtx",
+  "rtx": {
+    "host": "127.0.0.1",
+    "user": "hustlePC",
+    "port": 2223,
+    "identity": "~/.ssh/id_ed25519_rtx",
+    "description": "Home desktop"
+  },
+  "laptop": {
+    "host": "user@127.0.0.1",
+    "ssh_port": 2224,
+    "key": "~/.ssh/id_ed25519_laptop"
+  }
+}
+```
+Pass `--targets /path/to/targets.json` (or `WIN_SSH_GUI_TARGETS=/path/to/targets.json`) to `win-ssh-gui-mcp`. Each GUI tool gains an optional `target` enum parameter, `win_gui_targets` lists configured targets and default, each target keeps its own persistent keep-alive client and `coord_space="shot"` cache, and unknown targets fail closed with `unknown_target`.
 
 ---
 

@@ -1,4 +1,4 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.2.0)
+# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.3.0)
 
 ## 1. Transport Architecture
 
@@ -88,7 +88,7 @@ Single-pass `EnumWindows` (or O(1) exact `hwnd` lookup) matching `query` and/or 
 
 ### `type` / `key`
 - `type`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (or target point when `uia_index > 0`), failing closed with `wrong_target` before any keystrokes. Uses fast batched `SendInput` (`KEYEVENTF_UNICODE`, 64-char chunks with 5 ms pacing, `[hiD, hiU, loD, loU]` UTF-16 surrogates), optional `uia_index` click-before-type, `clear`, `paste` (recommended for long quoted paths / Run dialogs; multi-format `DataObject` preservation + `SetClipboardTextNoHistory` + `paste_delay_ms` default 150 ms + `GetClipboardSequenceNumber` restore guard), `press_enter`, and `want_shot`.
-- `key`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (`wrong_target`), strict state-machine combo parser (`+`, `Ctrl++`, `Ctrl+Shift++`, `PageUp`, `CapsLock`, `LWin`, `Apps`, `F1`-`F24`, `Num0`-`Num9`, media/browser keys) with `MapVirtualKey` hardware `wScan`.
+- `key`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (`wrong_target`), strict state-machine combo parser (`+`, `Ctrl++`, `Ctrl+Shift++`, `PageUp`, `CapsLock`, `LWin`, `Apps`, `F1`-`F24`, `Num0`-`Num9`, media/browser keys) with `MapVirtualKey` hardware `wScan`. Inside `batch` steps (and in C# `case "key"`), `"key"` and `"keys"` aliases are normalized to `"combo"` when `"combo"` is omitted or empty.
 
 ### `clipboard`
 Strictly validates `mode` (`"get"` or `"set"`, else `invalid_argument`), runs on persistent `StaWorker`, enforces fail-closed `expected_layout_hash` / `require_active_console` guardrails, refuses `mode: "get"` with **`error_code: "clipboard_private"`** when `ExcludeClipboardContentFromMonitorProcessing` is present, and verifies `mode: "set"` via STA readback returning **`clipboard_len`** and **`verified: true`**.
@@ -109,6 +109,7 @@ Exposes **14 tools** (`--profile full`, default, **`15,016` chars / ~3.8K tokens
 - **Profiles & Policy controls:**
   - `--profile core` / `WIN_SSH_GUI_PROFILE=core`: exposes the 7 main tools (`win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch`) while keeping all actions usable as steps inside `win_gui_batch`.
   - `--recipes` / `WIN_SSH_GUI_RECIPES=1` (+ optional `--recipes-dir` / `WIN_SSH_GUI_RECIPES_DIR`): opt-in (default off, 0 default token overhead) safe JSON recipe layer (`win_ssh_gui/recipes.py`) exposing 1 compact tool **`win_gui_recipe`** (`mode`: `list|get|save|delete|run`, `name`, `process`, `description`, `steps`, `params`, `want_shot`, `dry_run`). Enforces regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` confinement, symlink/junction refusal (`symlink_refused` / `path_outside_recipes_dir`), atomic writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, recipe `process` -> `expect_process` propagation, `dry_run` preview, and per-step `--disable-tools`/`--read-only` checks before executing through `win_gui_batch`.
+  - `--targets <json-file>` / `WIN_SSH_GUI_TARGETS`: opt-in (default off, 0 extra tokens and 0 C# bytes when omitted) multi-target routing in the Python MCP layer. Loads a validated JSON map of target names to target configs (`host`, `user`, `port`/`ssh_port`, `identity`/`key`, `gui_port`, `local`, `auto_init`, `config`, `description`, plus optional `"default"`), adds an optional `target` enum parameter to GUI tools, and exposes a compact read-only **`win_gui_targets`** tool (`outputSchema` + `structuredContent`). Each target gets an isolated `PersistentClient` transport and isolated `_shot_meta` cache for `coord_space="shot"`; unrecognized target names fail closed with `unknown_target`, and path traversal, symlinks/junctions, or malformed configs are rejected on startup.
   - `--read-only` / `WIN_SSH_GUI_READ_ONLY=1`: exposes ONLY the **5 read-only tools** (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`; 2 tools when combined with `--profile core`; when combined with `--recipes`, allows `list`/`get` and read-only recipe steps while blocking `save`, `delete`, and mutating steps with `tool_disabled`).
   - `--disable-tools <csv>` / `WIN_SSH_GUI_DISABLE_TOOLS`: hides and blocks named tools (`tool_disabled`), enforced per step inside `win_gui_batch` and blocking `win_gui_type(uia_index>0)` when `win_gui_click` is disabled.
   - `--require-active-console` / `WIN_SSH_GUI_REQUIRE_ACTIVE_CONSOLE=1`: enforces `require_active_console: true` on all 9 mutating tools (including `win_gui_clipboard`).
@@ -128,6 +129,7 @@ Every error response includes structured `error_code`, concise `error`, and (enr
 - `point_off_screen` / `no_shot_context` / `stale_layout` / `inactive_session` / `stale_element` / `element_not_found` / `window_not_found` / `window_minimized`: fail-closed coordinate, session, layout, annotation, or window guards.
 - `invalid_monitor` / `invalid_region` / `invalid_window_rect` / `invalid_argument` / `nested_batch` / `request_too_large`: explicit validation error (no silent fallback).
 - `invalid_recipe_name` / `path_outside_recipes_dir` / `symlink_refused` / `recipe_not_found` / `recipe_too_large` / `recipe_invalid` / `missing_recipe_param`: fail-closed `--recipes` validation and containment errors.
+- `unknown_target`: requested `target` name is not configured (or `--targets` is not enabled).
 - `wait_timeout` / `capture_failed` / `read_timeout` / `truncated_request` / `server_busy` / `internal_error`.
 
 ---

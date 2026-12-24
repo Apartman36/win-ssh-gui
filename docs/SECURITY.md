@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v3.2.0`)
+# Security Model & OS Boundaries (`v3.3.0`)
 
 ## Threat Model
 
@@ -38,6 +38,7 @@
    - `--read-only` exposes ONLY 5 read-only tools (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`; 2 when combined with `--profile core`).
    - `--disable-tools` hides & rejects named tools (`tool_disabled`), enforced across secondary capabilities (`want_shot` -> `win_gui_shot`, `annotate`/`shot_annotate`/`wait_for(uia_text)` -> `win_gui_uia`, `type(paste=true)` -> `win_gui_clipboard`, `type(uia_index>0)` -> `win_gui_click`), per-step inside `win_gui_batch` (fail-closed against C# coercions); `--require-active-console` enforces active-console checks on all 9 mutating tools (including `win_gui_clipboard`).
     - Bounded stdio line reader (`MAX_MCP_LINE_BYTES = 4 MB`) prevents unbounded memory growth on malformed JSON-RPC lines.
+    - Opt-in `--targets` / `WIN_SSH_GUI_TARGETS` validates target names, rejects path traversal (`..`), symlinks/junctions, SSH option injection (`-` prefixes), unknown keys, and malformed JSON on startup, isolates per-target `PersistentClient` transports and `_shot_meta` caches, and fails closed with `unknown_target` on unrecognized targets.
    - `--auto-init` in `--local` mode is strictly locked to once per endpoint and refuses to trigger on `untrusted_listener`, `unauthorized`, `locked`, `read_timeout`, or `user_interrupted`.
    - `FocusWindowPreserveState` guarantees `AttachThreadInput` detachment in `finally`, skips hung threads, and uses checked unassigned VK `0xE8` (never Alt `0x12`) only when required; it remains strictly non-elevated (`RunLevel Limited`) and never bypasses UIPI or UAC.
    - `--recipes` (`win_gui_recipe`, default off) confines all JSON files strictly inside `recipes_dir` via regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` + `commonpath`, symlink/junction/`O_NOFOLLOW` refusal, atomic temp writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, and per-step `--disable-tools`/`--read-only` checks.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.3.0 - 2026-12-24
+Opt-in multi-target MCP routing (`--targets`) with zero default token overhead and batch `key`/`keys` -> `combo` alias normalization:
+
+- **Opt-In Multi-Target Routing (`--targets` / `WIN_SSH_GUI_TARGETS`, `mcp/win_ssh_gui_mcp.py`, `cli/win-ssh-gui`, 0 C# bytes):**
+  - Disabled by default: when `--targets` (and `WIN_SSH_GUI_TARGETS`) are omitted, `tools/list` schema and token count remain byte-for-byte unchanged (`14` tools / `15,016` chars in `full`, `7` tools / `7,728` chars in `core`, 100% Glama Quality A intact).
+  - Pass `--targets <json-file>` (or `WIN_SSH_GUI_TARGETS=<json-file>`) mapping named targets (`{host, user, port/ssh_port, identity/key, gui_port, local, auto_init, config, description, ...}` plus optional `"default"`) to expose an optional `target` enum parameter (with Glama-A description) on GUI tools and a compact read-only `win_gui_targets` tool (`outputSchema` + `structuredContent`).
+  - Routes each tool call (including `win_gui_click_uia` and `win_gui_recipe(mode="run")`) through an isolated per-target `PersistentClient` keep-alive connection and an isolated per-target `_shot_meta` cache (`coord_space="shot"` never bleeds across machines).
+  - Fails closed with `error_code: "unknown_target"` on unrecognized target names, and rejects path traversal (`..`), symlinks/junctions, SSH option injection (`-` prefixes), unknown keys, and malformed JSON configs on startup.
+- **Batch `key` / `keys` -> `combo` Alias Normalization (`mcp/win_ssh_gui_mcp.py`, `cli/win-ssh-gui`, `windows/win-ssh-gui.cs`):**
+  - Normalized `{"action": "key", "key": "Ctrl+t"}` and `{"action": "key", "keys": "Ctrl+t"}` to `"combo"` across MCP (`win_gui_batch`, `win_gui_recipe`), CLI (`batch`), and the C# listener (`case "key"`), keeping explicit `"combo"` authoritative and keeping compiled `win-ssh-gui.exe` strictly `< 88,000` bytes with `0` compiler warnings.
+
 ## 3.2.0 - 2026-12-23
 Ergonomics, reliability, and security hardening release adding shot-space coordinate mapping (`coord_space="shot"`), `wait_for(window_closed="...")`, full `--disable-tools` secondary-capability parity, clipboard privacy & GDI disposal fixes, Docker/OpenSSF Scorecard hardening, and head-to-head Windows 11 + local VLM benchmarks:
 

@@ -1472,7 +1472,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "3.2.0";
+        private const string VERSION = "3.3.0";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
@@ -3418,8 +3418,11 @@ namespace WinSshGui
                         IntPtr fgKey = Win32.GetForegroundWindow();
                         if (!CheckExpectProcessOnHwnd(fgKey, req, resp)) break;
                         Win32.CheckTargetWindowAccess(fgKey, true);
+                        string comboRaw = GetStr(req, "combo", "");
+                        if (string.IsNullOrWhiteSpace(comboRaw)) comboRaw = GetStr(req, "key", "");
+                        if (string.IsNullOrWhiteSpace(comboRaw)) comboRaw = GetStr(req, "keys", "");
                         var vks = new List<ushort>();
-                        foreach (string pt in ParseComboTokens(GetStr(req, "combo", "")))
+                        foreach (string pt in ParseComboTokens(comboRaw))
                         {
                             if (pt.Length == 0) continue;
                             ushort vk = 0;

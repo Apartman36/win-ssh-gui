@@ -1,25 +1,30 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdio MCP server adapter for win-ssh-gui v3.2.0.
+"""Zero-dependency stdio MCP server adapter for win-ssh-gui v3.3.0.
 
 Compatible with Antigravity CLI, Claude Code, Codex, Cursor, OpenClaw, and Hermes Agent.
 Uses JSON-RPC 2.0 over stdin/stdout without external MCP SDK packages.
 Supports zero-SSH local Windows mode (--local / --auto-init), remote persistent SSH
-tunneling, --profile core (7 main tools) / full (14 tools), opt-in --recipes
-(win_gui_recipe), v2 mutual HMAC auth, req_id deduplication, fused post-action shots,
-Set-of-Marks, PrintWindow capture, native CUIAutomation8, user_interrupted kill-switch,
-and policy guardrails.
+tunneling, opt-in multi-target routing (--targets), --profile core (7 main tools) /
+full (14 tools), opt-in --recipes (win_gui_recipe), v2 mutual HMAC auth, req_id
+deduplication, fused post-action shots, Set-of-Marks, PrintWindow capture, native
+CUIAutomation8, user_interrupted kill-switch, and policy guardrails.
 """
 import argparse
+import atexit
+import errno
 import importlib.machinery
 import importlib.util
 import json
 import math
 import os
+import re
+import stat
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 CLI = os.environ.get("WIN_SSH_GUI_CLI", str(Path(__file__).resolve().parent.parent / "cli" / "win-ssh-gui"))
 
@@ -71,6 +76,7 @@ ERROR_HINTS = {
     "recipe_too_large": ("Recipe JSON exceeds the 32 KB limit; reduce steps or payload size.", False),
     "recipe_invalid": ("Stored recipe JSON is malformed or violates schema bounds.", False),
     "missing_recipe_param": ("Provide all required {param} values in params before running the recipe.", False),
+    "unknown_target": ("Target name is not configured; call win_gui_targets to list available targets.", False),
     "internal_error": ("Unexpected server error; inspect error details and call win_gui_ping to check listener health.", False),
 }
 
@@ -230,6 +236,16 @@ OUTPUT_SCHEMA_CLIPBOARD = {
         "text": {"type": "string", "description": "Clipboard text."},
         "clipboard_len": {"type": "integer", "description": "Char length."},
         "verified": {"type": "boolean", "description": "Write verified."},
+    },
+}
+
+OUTPUT_SCHEMA_TARGETS = {
+    "type": "object",
+    "required": ["ok", "default", "targets"],
+    "properties": {
+        "ok": {"type": "boolean", "description": "Success flag."},
+        "default": {"type": "string", "description": "Default target name."},
+        "targets": {"type": "array", "items": {"type": "object"}, "description": "Configured targets."},
     },
 }
 
@@ -565,6 +581,44 @@ RECIPE_TOOL = {
     },
 }
 
+TARGETS_TOOL = {
+    "name": "win_gui_targets",
+    "title": "List Targets",
+    "description": "List configured Windows target names, transport mode, and default target.",
+    "annotations": ANNOT_READ_ONLY,
+    "inputSchema": {"type": "object", "properties": {}},
+    "outputSchema": OUTPUT_SCHEMA_TARGETS,
+}
+
+TARGET_NAME_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\Z")
+CONTROL_PERSIST_RE = re.compile(r"\A(?:yes|no|[0-9]+[smhdSMHD]?)\Z")
+MAX_TARGETS = 64
+MAX_TARGETS_BYTES = 128 * 1024
+MAX_TARGET_DESC_LEN = 200
+ALLOWED_TARGET_KEYS = frozenset({
+    "host",
+    "user",
+    "port",
+    "ssh_port",
+    "identity",
+    "identity_file",
+    "key",
+    "gui_port",
+    "local",
+    "auto_init",
+    "allow_v1_fallback",
+    "local_dir",
+    "token_file",
+    "task_name",
+    "remote_dir",
+    "exe_name",
+    "token_name",
+    "token_cache",
+    "control_persist",
+    "config",
+    "description",
+})
+
 KNOWN_TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
 
 _CLI_MOD = None
@@ -574,6 +628,16 @@ _AUTO_INIT_LOCK = threading.Lock()
 _AUTO_INIT_RESULTS = {}
 _LAST_SHOT_LOCK = threading.Lock()
 _LAST_SHOT_META = None
+_TARGET_SHOT_META = {}
+_TARGET_CLIENTS_LOCK = threading.Lock()
+_TARGET_CLIENTS = {}
+_TARGETS_STATE = {
+    "enabled": False,
+    "path": "",
+    "default": "",
+    "order": [],
+    "targets": {},
+}
 _RUNTIME_OPTS = {
     "local": None,
     "allow_v1_fallback": None,
@@ -581,6 +645,7 @@ _RUNTIME_OPTS = {
     "profile": None,
     "recipes": None,
     "recipes_dir": "",
+    "targets": None,
     "config": "",
     "gui_port": None,
     "local_dir": "",
@@ -638,6 +703,412 @@ def _parse_disabled_tools(raw: str) -> set:
     return {item.strip() for item in str(raw).split(",") if item.strip()}
 
 
+def _is_reparse_or_symlink(path: Path) -> bool:
+    for fn in (lambda p: p.is_symlink(), getattr(os.path, "isjunction", None)):
+        if callable(fn):
+            try:
+                if fn(path):
+                    return True
+            except OSError:
+                pass
+    try:
+        st = os.lstat(path)
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & reparse)
+    except OSError:
+        return False
+
+
+def _validate_safe_path_str(
+    raw,
+    field_name: str,
+    *,
+    allow_empty: bool = False,
+    reject_leading_dash: bool = False,
+) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"{field_name} must be a string")
+    val = raw.strip()
+    if not val:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{field_name} must not be empty")
+    if any(ord(ch) < 32 or ch == '"' for ch in val):
+        raise ValueError(f"Unsafe characters in {field_name}: {val!r}")
+    if any(part == ".." for part in re.split(r"[/\\]+", val)) or ".." in Path(val).parts:
+        raise ValueError(f"Path traversal ('..') is forbidden in {field_name}: {val!r}")
+    if reject_leading_dash and val.startswith("-"):
+        raise ValueError(f"Unsafe leading '-' in {field_name}: {val!r}")
+    return val
+
+
+def _check_path_ancestors_no_symlinks(path: Path, field_name: str) -> None:
+    abs_p = Path(os.path.abspath(str(path)))
+    if _is_reparse_or_symlink(abs_p):
+        raise ValueError(f"Refusing symlink/junction {field_name}: {path}")
+    stop_roots = set()
+    for base in (Path.home(), Path(tempfile.gettempdir())):
+        stop_roots.add(os.path.normcase(str(base)))
+        try:
+            stop_roots.add(os.path.normcase(str(base.resolve())))
+        except OSError:
+            pass
+    lad = os.environ.get("LOCALAPPDATA", "")
+    if lad:
+        stop_roots.add(os.path.normcase(lad))
+    cur = abs_p.parent
+    for _ in range(16):
+        if not cur or cur == cur.parent or os.path.normcase(str(cur)) in stop_roots:
+            break
+        if _is_reparse_or_symlink(cur):
+            raise ValueError(f"Refusing symlink/junction parent of {field_name}: {cur}")
+        cur = cur.parent
+
+
+def _read_safe_json_file(raw_path: str, field_name: str, *, base_dir: Path = None) -> tuple:
+    clean = _validate_safe_path_str(raw_path, field_name)
+    p = Path(os.path.expanduser(clean))
+    if not p.is_absolute() and base_dir is not None and not clean.startswith("~"):
+        p = base_dir / p
+    _check_path_ancestors_no_symlinks(p, field_name)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except FileNotFoundError:
+        raise ValueError(f"{field_name} not found: {raw_path!r}")
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"Refusing symlink {field_name}: {raw_path!r}")
+        raise ValueError(f"Failed to open {field_name} ({raw_path!r}): {exc}")
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{field_name} must be a regular file: {raw_path!r}")
+        if st.st_size > MAX_TARGETS_BYTES:
+            raise ValueError(f"{field_name} exceeds {MAX_TARGETS_BYTES} byte limit")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_TARGETS_BYTES:
+                raise ValueError(f"{field_name} exceeds {MAX_TARGETS_BYTES} byte limit")
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+    finally:
+        os.close(fd)
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:
+        raise ValueError(f"Malformed JSON in {field_name} ({raw_path!r}): {exc}")
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{field_name} must contain a JSON object")
+    return parsed, p.resolve().parent
+
+
+def _parse_port_field(val, field_name: str, *, allow_str: bool = False) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{field_name} must be an integer port 1..65535")
+    if isinstance(val, int):
+        port = val
+    elif allow_str and isinstance(val, str) and val.strip().isdigit():
+        port = int(val.strip())
+    else:
+        raise ValueError(f"{field_name} must be an integer port 1..65535")
+    if not (1 <= port <= 65535):
+        raise ValueError(f"{field_name} out of range 1..65535: {port}")
+    return port
+
+
+def _parse_target_bool(val, field_name: str) -> bool:
+    if not isinstance(val, bool):
+        raise ValueError(f"{field_name} must be a boolean")
+    return val
+
+
+def _validate_target_name(name) -> str:
+    if not isinstance(name, str) or not TARGET_NAME_RE.match(name) or ".." in name or name == "default":
+        raise ValueError(
+            f"Invalid target name {name!r} (must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{{0,63}}$ without '..' or reserved 'default')"
+        )
+    return name
+
+
+def _build_single_target_entry(
+    cli,
+    name: str,
+    raw_entry,
+    *,
+    base_dir: Path = None,
+    allow_v1_fallback_default=None,
+    auto_init_default=None,
+) -> dict:
+    if not isinstance(raw_entry, dict):
+        raise ValueError(f"Target {name!r} must be a JSON object")
+    unknown_keys = sorted(set(raw_entry.keys()) - ALLOWED_TARGET_KEYS)
+    if unknown_keys:
+        raise ValueError(f"Target {name!r} has unknown field(s): {', '.join(unknown_keys)}")
+
+    merged = {}
+    if "config" in raw_entry and raw_entry["config"] is not None:
+        cfg_obj, _ = _read_safe_json_file(raw_entry["config"], f"target {name!r} config", base_dir=base_dir)
+        cfg_unknown = sorted(set(cfg_obj.keys()) - (ALLOWED_TARGET_KEYS - {"config"}))
+        if cfg_unknown:
+            raise ValueError(f"Target {name!r} config file has unknown field(s): {', '.join(cfg_unknown)}")
+        merged.update(cfg_obj)
+    for k, v in raw_entry.items():
+        if k != "config" and v is not None:
+            merged[k] = v
+
+    desc = ""
+    if "description" in merged and merged["description"] is not None:
+        if not isinstance(merged["description"], str):
+            raise ValueError(f"Target {name!r}: description must be a string")
+        desc = merged["description"].strip()
+        if len(desc) > MAX_TARGET_DESC_LEN:
+            raise ValueError(f"Target {name!r}: description exceeds {MAX_TARGET_DESC_LEN} chars")
+
+    is_local = _parse_target_bool(merged["local"], f"target {name!r}.local") if "local" in merged else False
+    if "auto_init" in merged:
+        auto_init = _parse_target_bool(merged["auto_init"], f"target {name!r}.auto_init")
+    elif auto_init_default is not None:
+        auto_init = bool(auto_init_default)
+    else:
+        auto_init = False
+
+    if "allow_v1_fallback" in merged:
+        allow_v1 = _parse_target_bool(merged["allow_v1_fallback"], f"target {name!r}.allow_v1_fallback")
+    elif allow_v1_fallback_default is not None:
+        allow_v1 = bool(allow_v1_fallback_default)
+    else:
+        allow_v1 = False
+
+    host_raw = merged.get("host", "")
+    user_raw = merged.get("user", "")
+    if host_raw is None:
+        host_raw = ""
+    if user_raw is None:
+        user_raw = ""
+    if not isinstance(host_raw, str):
+        raise ValueError(f"Target {name!r}: host must be a string")
+    if not isinstance(user_raw, str):
+        raise ValueError(f"Target {name!r}: user must be a string")
+    host = host_raw.strip()
+    user = user_raw.strip()
+    if host and (any(ch.isspace() or ord(ch) < 32 for ch in host) or host.startswith("-")):
+        raise ValueError(f"Target {name!r}: invalid host {host!r}")
+    if user and (any(ch.isspace() or ord(ch) < 32 or ch in "@\\/" for ch in user) or user.startswith("-")):
+        raise ValueError(f"Target {name!r}: invalid user {user!r}")
+    if user:
+        if not host and not is_local:
+            raise ValueError(f"Target {name!r}: 'user' requires 'host'")
+        if host:
+            if "@" in host:
+                if host.split("@", 1)[0] != user:
+                    raise ValueError(f"Target {name!r}: conflicting 'user' ({user!r}) and 'host' ({host!r})")
+            else:
+                host = f"{user}@{host}"
+
+    # Resolve identity / identity_file / key aliases
+    key_candidates = []
+    for key_field in ("key", "identity", "identity_file"):
+        if key_field in merged and merged[key_field] is not None:
+            kval = _validate_safe_path_str(
+                merged[key_field],
+                f"target {name!r}.{key_field}",
+                allow_empty=True,
+                reject_leading_dash=True,
+            )
+            if kval:
+                key_candidates.append(kval)
+    if len(set(key_candidates)) > 1:
+        raise ValueError(f"Target {name!r}: conflicting key/identity fields")
+    key_path = key_candidates[0] if key_candidates else ""
+
+    # Resolve port aliases (SSH: port -> ssh_port; local: port -> gui_port)
+    has_port = "port" in merged and merged["port"] is not None
+    has_ssh_port = "ssh_port" in merged and merged["ssh_port"] is not None
+    has_gui_port = "gui_port" in merged and merged["gui_port"] is not None
+    if is_local:
+        gui_port_val = _parse_port_field(merged["gui_port"], f"target {name!r}.gui_port") if has_gui_port else None
+        port_val = _parse_port_field(merged["port"], f"target {name!r}.port", allow_str=True) if has_port else None
+        if gui_port_val is not None and port_val is not None and gui_port_val != port_val:
+            raise ValueError(f"Target {name!r}: conflicting 'port' and 'gui_port'")
+        gui_port = gui_port_val if gui_port_val is not None else (port_val if port_val is not None else 18799)
+        ssh_port = str(_parse_port_field(merged["ssh_port"], f"target {name!r}.ssh_port", allow_str=True)) if has_ssh_port else "22"
+        host = host or "localhost"
+    else:
+        if not host:
+            raise ValueError(f"Target {name!r}: SSH target requires 'host' (or set 'local': true)")
+        ssh_port_val = _parse_port_field(merged["ssh_port"], f"target {name!r}.ssh_port", allow_str=True) if has_ssh_port else None
+        port_val = _parse_port_field(merged["port"], f"target {name!r}.port", allow_str=True) if has_port else None
+        if ssh_port_val is not None and port_val is not None and ssh_port_val != port_val:
+            raise ValueError(f"Target {name!r}: conflicting 'port' and 'ssh_port'")
+        ssh_port = str(ssh_port_val if ssh_port_val is not None else (port_val if port_val is not None else 22))
+        gui_port = _parse_port_field(merged["gui_port"], f"target {name!r}.gui_port") if has_gui_port else 18799
+
+    local_dir = (
+        _validate_safe_path_str(merged["local_dir"], f"target {name!r}.local_dir", allow_empty=False)
+        if "local_dir" in merged and merged["local_dir"] is not None
+        else cli.default_local_dir()
+    )
+    token_file = (
+        _validate_safe_path_str(merged["token_file"], f"target {name!r}.token_file", allow_empty=True)
+        if "token_file" in merged and merged["token_file"] is not None
+        else ""
+    )
+    remote_dir = merged.get("remote_dir", ".ssh")
+    task_name = merged.get("task_name", "WinSshGui")
+    exe_name = merged.get("exe_name", "win-ssh-gui.exe")
+    token_name = merged.get("token_name", "win-ssh-gui.token")
+    for fname, fval in (
+        ("remote_dir", remote_dir),
+        ("task_name", task_name),
+        ("exe_name", exe_name),
+        ("token_name", token_name),
+    ):
+        if not isinstance(fval, str) or not fval.strip():
+            raise ValueError(f"Target {name!r}: {fname} must be a non-empty string")
+    remote_dir = remote_dir.strip()
+    task_name = task_name.strip()
+    exe_name = exe_name.strip()
+    token_name = token_name.strip()
+
+    explicit_token_cache = (
+        _validate_safe_path_str(merged["token_cache"], f"target {name!r}.token_cache", allow_empty=True)
+        if "token_cache" in merged and merged["token_cache"] is not None
+        else ""
+    )
+    token_cache = explicit_token_cache or cli.default_token_cache_path(host, ssh_port, gui_port, remote_dir, token_name)
+
+    cp_raw = merged.get("control_persist", "120")
+    if isinstance(cp_raw, bool):
+        raise ValueError(f"Target {name!r}: control_persist must be a string or integer")
+    control_persist = str(cp_raw).strip()
+    if not CONTROL_PERSIST_RE.match(control_persist):
+        raise ValueError(f"Target {name!r}: invalid control_persist {cp_raw!r}")
+
+    cfg = cli.validate_config({
+        "local": is_local,
+        "auto_init": auto_init,
+        "allow_v1_fallback": allow_v1,
+        "local_dir": local_dir,
+        "token_file": token_file,
+        "host": host,
+        "ssh_port": ssh_port,
+        "key": key_path,
+        "gui_port": gui_port,
+        "task_name": task_name,
+        "remote_dir": remote_dir,
+        "exe_name": exe_name,
+        "token_name": token_name,
+        "token_cache": token_cache,
+        "control_persist": control_persist,
+    })
+    return {"cfg": cfg, "description": desc}
+
+
+def _parse_targets_data(
+    raw: dict,
+    cli,
+    *,
+    base_dir: Path = None,
+    allow_v1_fallback_default=None,
+    auto_init_default=None,
+) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("Targets config must be a JSON object")
+    default_name = raw.get("default")
+    if default_name is not None and not isinstance(default_name, str):
+        raise ValueError("Targets config 'default' must be a string")
+
+    if (
+        "targets" in raw
+        and isinstance(raw["targets"], dict)
+        and set(raw.keys()) <= {"targets", "default"}
+        and all(isinstance(v, dict) for v in raw["targets"].values())
+    ):
+        raw_map = raw["targets"]
+    else:
+        raw_map = {k: v for k, v in raw.items() if k != "default"}
+
+    if not raw_map:
+        raise ValueError("Targets config must define at least one target")
+    if len(raw_map) > MAX_TARGETS:
+        raise ValueError(f"Targets config exceeds maximum of {MAX_TARGETS} targets")
+
+    targets = {}
+    order = []
+    for tname, tentry in raw_map.items():
+        safe_name = _validate_target_name(tname)
+        targets[safe_name] = _build_single_target_entry(
+            cli,
+            safe_name,
+            tentry,
+            base_dir=base_dir,
+            allow_v1_fallback_default=allow_v1_fallback_default,
+            auto_init_default=auto_init_default,
+        )
+        order.append(safe_name)
+
+    if default_name is not None:
+        if default_name not in targets:
+            raise ValueError(f"Targets config default {default_name!r} is not in configured targets: {', '.join(order)}")
+        resolved_default = default_name
+    else:
+        resolved_default = order[0]
+
+    return {
+        "enabled": True,
+        "default": resolved_default,
+        "order": order,
+        "targets": targets,
+    }
+
+
+def _load_targets_file(raw_path: str, *, allow_v1_fallback_default=None, auto_init_default=None) -> dict:
+    parsed, base_dir = _read_safe_json_file(raw_path, "targets config")
+    cli = _get_cli_module()
+    state = _parse_targets_data(
+        parsed,
+        cli,
+        base_dir=base_dir,
+        allow_v1_fallback_default=allow_v1_fallback_default,
+        auto_init_default=auto_init_default,
+    )
+    state["path"] = str(raw_path)
+    return state
+
+
+def close_target_clients() -> None:
+    with _TARGET_CLIENTS_LOCK:
+        clients = list(_TARGET_CLIENTS.values())
+        _TARGET_CLIENTS.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+atexit.register(close_target_clients)
+
+
+def _get_target_client(cli, target_name: str):
+    with _TARGET_CLIENTS_LOCK:
+        client = _TARGET_CLIENTS.get(target_name)
+        if client is None:
+            client = cli.PersistentClient()
+            _TARGET_CLIENTS[target_name] = client
+        return client
+
+
+def _is_targets_enabled() -> bool:
+    return bool(_TARGETS_STATE.get("enabled"))
+
+
 def configure_runtime(
     local=None,
     allow_v1_fallback=None,
@@ -652,6 +1123,7 @@ def configure_runtime(
     require_active_console=None,
     recipes=None,
     recipes_dir: str = "",
+    targets=None,
 ) -> None:
     _RUNTIME_OPTS["local"] = bool(local) if local is not None else None
     _RUNTIME_OPTS["allow_v1_fallback"] = bool(allow_v1_fallback) if allow_v1_fallback is not None else None
@@ -678,6 +1150,30 @@ def configure_runtime(
     else:
         _RUNTIME_OPTS["disable_tools"] = None
     _RUNTIME_OPTS["require_active_console"] = bool(require_active_console) if require_active_console is not None else None
+
+    if targets is False or targets == "":
+        eff_targets = ""
+    elif targets is not None:
+        eff_targets = str(targets)
+        if not eff_targets.strip():
+            raise ValueError("targets config path must not be empty")
+    else:
+        eff_targets = os.environ.get("WIN_SSH_GUI_TARGETS", "").strip()
+
+    if eff_targets:
+        loaded_targets = _load_targets_file(
+            eff_targets,
+            allow_v1_fallback_default=_RUNTIME_OPTS["allow_v1_fallback"],
+            auto_init_default=_RUNTIME_OPTS["auto_init"],
+        )
+        _RUNTIME_OPTS["targets"] = eff_targets
+    else:
+        loaded_targets = {"enabled": False, "path": "", "default": "", "order": [], "targets": {}}
+        _RUNTIME_OPTS["targets"] = None
+
+    close_target_clients()
+    _TARGETS_STATE.clear()
+    _TARGETS_STATE.update(loaded_targets)
     _CFG_CACHE["key"] = None
     _CFG_CACHE["cfg"] = None
     with _AUTO_INIT_LOCK:
@@ -685,6 +1181,7 @@ def configure_runtime(
     with _LAST_SHOT_LOCK:
         global _LAST_SHOT_META
         _LAST_SHOT_META = None
+        _TARGET_SHOT_META.clear()
 
 
 def _get_profile() -> str:
@@ -716,18 +1213,35 @@ def _get_disabled_tools() -> set:
 
 
 def _known_tool_names() -> frozenset:
-    return KNOWN_TOOL_NAMES | {"win_gui_recipe"} if _is_recipes_enabled() else KNOWN_TOOL_NAMES
+    names = set(KNOWN_TOOL_NAMES)
+    if _is_recipes_enabled():
+        names.add("win_gui_recipe")
+    if _is_targets_enabled():
+        names.add("win_gui_targets")
+    return frozenset(names)
 
 
 def _is_tool_enabled(name: str) -> bool:
     disabled = _get_disabled_tools()
     if name in disabled:
         return False
+    if name == "win_gui_targets":
+        return _is_targets_enabled()
     if name == "win_gui_recipe":
         return _is_recipes_enabled()
     if _is_read_only() and name not in READ_ONLY_TOOLS:
         return False
     return True
+
+
+def _with_target_param(tool: dict, target_prop: dict) -> dict:
+    tool_copy = dict(tool)
+    schema_copy = dict(tool["inputSchema"])
+    props_copy = dict(schema_copy.get("properties", {}))
+    props_copy["target"] = dict(target_prop)
+    schema_copy["properties"] = props_copy
+    tool_copy["inputSchema"] = schema_copy
+    return tool_copy
 
 
 def get_active_tools() -> list:
@@ -738,7 +1252,17 @@ def get_active_tools() -> list:
     ]
     if _is_tool_enabled("win_gui_recipe"):
         tools.append(RECIPE_TOOL)
-    return tools
+    if not _is_targets_enabled():
+        return tools
+    target_prop = {
+        "type": "string",
+        "enum": list(_TARGETS_STATE["order"]),
+        "description": f"Target machine name (default: {_TARGETS_STATE['default']}).",
+    }
+    augmented = [_with_target_param(t, target_prop) for t in tools]
+    if _is_tool_enabled("win_gui_targets"):
+        augmented.append(TARGETS_TOOL)
+    return augmented
 
 
 def _get_recipes_module():
@@ -837,6 +1361,7 @@ _AUTO_INIT_NEVER_CODES = frozenset({
     "nested_batch",
     "request_too_large",
     "server_busy",
+    "unknown_target",
 })
 
 
@@ -862,20 +1387,21 @@ def _should_auto_init(resp: dict) -> bool:
     )
 
 
-def _auto_init_key(cfg: dict) -> tuple:
+def _auto_init_key(cfg: dict, target_name: str = None) -> tuple:
     return (
+        str(target_name or ""),
         int(cfg.get("gui_port", 18799)),
         str(cfg.get("local_dir") or ""),
         str(cfg.get("token_file") or ""),
     )
 
 
-def _call_with_auto_init(cli, cfg: dict, call_fn) -> dict:
+def _call_with_auto_init(cli, cfg: dict, call_fn, *, client=None, target_name: str = None) -> dict:
     req_cfg = dict(cfg)
     want_auto = bool(req_cfg.get("local") and req_cfg.get("auto_init"))
     if want_auto:
         req_cfg["auto_init"] = False
-    key = _auto_init_key(req_cfg)
+    key = _auto_init_key(req_cfg, target_name=target_name)
     with _AUTO_INIT_LOCK:
         already_attempted = key in _AUTO_INIT_RESULTS
 
@@ -885,7 +1411,12 @@ def _call_with_auto_init(cli, cfg: dict, call_fn) -> dict:
 
     with _AUTO_INIT_LOCK:
         if key not in _AUTO_INIT_RESULTS:
-            if hasattr(cli, "close_persistent_connection"):
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    pass
+            elif hasattr(cli, "close_persistent_connection"):
                 try:
                     cli.close_persistent_connection()
                 except Exception:
@@ -989,6 +1520,10 @@ class _ToolDisabledError(Exception):
     """Raised when a nested/secondary capability is blocked by server policy."""
 
 
+class _UnknownTargetError(Exception):
+    """Raised when a requested target name is not configured."""
+
+
 class _ShotCoordError(Exception):
     """Raised when coord_space='shot' cannot safely map screenshot coordinates."""
 
@@ -998,11 +1533,58 @@ class _ShotCoordError(Exception):
         self.message = message
 
 
+def _resolve_target_for_call(a: dict) -> tuple:
+    has_arg = "target" in a and a["target"] is not None
+    raw_target = a.get("target")
+    if has_arg and not isinstance(raw_target, str):
+        raise TypeError("target must be a string")
+    if not _is_targets_enabled():
+        if has_arg:
+            raise _UnknownTargetError(
+                f"Unknown target {raw_target!r}: multi-target mode (--targets) is not enabled"
+            )
+        return None, None
+    chosen = raw_target if has_arg else _TARGETS_STATE["default"]
+    entry = _TARGETS_STATE["targets"].get(chosen)
+    if entry is None:
+        avail = ", ".join(_TARGETS_STATE["order"])
+        raise _UnknownTargetError(f"Unknown target {chosen!r} (configured: {avail})")
+    return chosen, dict(entry["cfg"])
+
+
+def _list_targets_payload() -> dict:
+    default_name = _TARGETS_STATE["default"]
+    items = []
+    for tname in _TARGETS_STATE["order"]:
+        entry = _TARGETS_STATE["targets"][tname]
+        cfg = entry["cfg"]
+        is_local = bool(cfg.get("local"))
+        item = {
+            "name": tname,
+            "mode": "local" if is_local else "ssh",
+            "default": (tname == default_name),
+            "gui_port": int(cfg["gui_port"]),
+        }
+        if not is_local:
+            item["host"] = cfg["host"]
+            item["ssh_port"] = int(cfg["ssh_port"])
+        if entry.get("description"):
+            item["description"] = entry["description"]
+        items.append(item)
+    return {
+        "ok": True,
+        "action": "targets",
+        "default": default_name,
+        "targets": items,
+        "count": len(items),
+    }
+
+
 def _is_strict_int(val) -> bool:
     return isinstance(val, int) and not isinstance(val, bool)
 
 
-def _record_shot_meta(resp: dict, img: dict) -> None:
+def _record_shot_meta(resp: dict, img: dict, target: str = None) -> None:
     global _LAST_SHOT_META
     x = img.get("x", 0)
     y = img.get("y", 0)
@@ -1027,18 +1609,22 @@ def _record_shot_meta(resp: dict, img: dict) -> None:
     else:
         sy = float(orig_h) / float(h)
     layout_hash = str(resp.get("layout_hash") or "").strip()
+    meta_entry = {
+        "x": x,
+        "y": y,
+        "width": w,
+        "height": h,
+        "orig_width": orig_w,
+        "orig_height": orig_h,
+        "scale_x": sx,
+        "scale_y": sy,
+        "layout_hash": layout_hash,
+    }
     with _LAST_SHOT_LOCK:
-        _LAST_SHOT_META = {
-            "x": x,
-            "y": y,
-            "width": w,
-            "height": h,
-            "orig_width": orig_w,
-            "orig_height": orig_h,
-            "scale_x": sx,
-            "scale_y": sy,
-            "layout_hash": layout_hash,
-        }
+        if target is None:
+            _LAST_SHOT_META = meta_entry
+        else:
+            _TARGET_SHOT_META[target] = meta_entry
 
 
 def _parse_coord_space(a: dict, default: str = "screen") -> str:
@@ -1050,10 +1636,16 @@ def _parse_coord_space(a: dict, default: str = "screen") -> str:
     return raw
 
 
-def _map_shot_point(img_x: int, img_y: int) -> tuple:
+def _map_shot_point(img_x: int, img_y: int, target: str = None) -> tuple:
     with _LAST_SHOT_LOCK:
-        shot = dict(_LAST_SHOT_META) if _LAST_SHOT_META is not None else None
+        raw_shot = _LAST_SHOT_META if target is None else _TARGET_SHOT_META.get(target)
+        shot = dict(raw_shot) if raw_shot is not None else None
     if shot is None:
+        if target is not None:
+            raise _ShotCoordError(
+                "no_shot_context",
+                f"No cached screenshot metadata for target {target!r}; call win_gui_shot(target={target!r}) first before using coord_space='shot'",
+            )
         raise _ShotCoordError(
             "no_shot_context",
             "No cached screenshot metadata; call win_gui_shot first before using coord_space='shot'",
@@ -1085,28 +1677,43 @@ def _map_shot_point(img_x: int, img_y: int) -> tuple:
     return px, py, shot["layout_hash"]
 
 
-def _resolve_batch_coord_space(steps: list, top_coord_space: str) -> tuple:
+def _normalize_batch_step(step_copy: dict) -> dict:
+    act = step_copy.get("action")
+    if isinstance(act, str) and act.strip().lower() == "key":
+        cur = step_copy.get("combo")
+        if cur is None or (isinstance(cur, str) and not cur.strip()):
+            for alias in ("key", "keys"):
+                alt = step_copy.get(alias)
+                if isinstance(alt, str) and alt.strip():
+                    step_copy["combo"] = alt
+                    step_copy.pop("key", None)
+                    step_copy.pop("keys", None)
+                    break
+    return step_copy
+
+
+def _resolve_batch_coord_space(steps: list, top_coord_space: str, target: str = None) -> tuple:
     resolved = []
     inferred_layout = ""
     for st in steps:
-        step_copy = dict(st)
+        step_copy = _normalize_batch_step(dict(st))
         step_cs = _parse_coord_space(step_copy, default=top_coord_space)
         step_copy.pop("coord_space", None)
         act_norm = step_copy["action"].strip().lower()
         if step_cs == "shot":
             if act_norm == "click" and not _step_positive_int_for_csharp(step_copy.get("uia_index")):
-                px, py, lhash = _map_shot_point(_as_int(step_copy, "x", required=True), _as_int(step_copy, "y", required=True))
+                px, py, lhash = _map_shot_point(_as_int(step_copy, "x", required=True), _as_int(step_copy, "y", required=True), target=target)
                 step_copy["x"], step_copy["y"] = px, py
                 if lhash and not inferred_layout:
                     inferred_layout = lhash
             elif act_norm == "scroll":
-                px, py, lhash = _map_shot_point(_as_int(step_copy, "x", required=True), _as_int(step_copy, "y", required=True))
+                px, py, lhash = _map_shot_point(_as_int(step_copy, "x", required=True), _as_int(step_copy, "y", required=True), target=target)
                 step_copy["x"], step_copy["y"] = px, py
                 if lhash and not inferred_layout:
                     inferred_layout = lhash
             elif act_norm == "drag":
-                px1, py1, lhash1 = _map_shot_point(_as_int(step_copy, "x1", required=True), _as_int(step_copy, "y1", required=True))
-                px2, py2, lhash2 = _map_shot_point(_as_int(step_copy, "x2", required=True), _as_int(step_copy, "y2", required=True))
+                px1, py1, lhash1 = _map_shot_point(_as_int(step_copy, "x1", required=True), _as_int(step_copy, "y1", required=True), target=target)
+                px2, py2, lhash2 = _map_shot_point(_as_int(step_copy, "x2", required=True), _as_int(step_copy, "y2", required=True), target=target)
                 step_copy["x1"], step_copy["y1"] = px1, py1
                 step_copy["x2"], step_copy["y2"] = px2, py2
                 if (lhash1 or lhash2) and not inferred_layout:
@@ -1217,7 +1824,7 @@ def _error_block(error_code: str, message: str) -> tuple:
 def build_tool_call_result(tool_name: str, ok: bool, content: list) -> dict:
     """Build MCP tools/call result; emit structuredContent ONLY for non-image tools."""
     result = {"content": content, "isError": not ok}
-    if ok and tool_name in STRUCTURED_OUTPUT_TOOLS:
+    if ok and (tool_name in STRUCTURED_OUTPUT_TOOLS or (tool_name == "win_gui_targets" and _is_targets_enabled())):
         has_image = any(isinstance(b, dict) and b.get("type") == "image" for b in content)
         if not has_image and content and isinstance(content[0], dict) and content[0].get("type") == "text":
             try:
@@ -1229,16 +1836,18 @@ def build_tool_call_result(tool_name: str, ok: bool, content: list) -> dict:
     return result
 
 
-def response_to_content(resp: dict) -> tuple:
+def response_to_content(resp: dict, target: str = None) -> tuple:
     ok = bool(resp.get("ok"))
     meta = dict(resp)
+    if target is not None and "target" not in meta:
+        meta["target"] = target
     if not ok:
         _attach_error_hint(meta)
     img = meta.pop("image", None)
     blocks = []
     if isinstance(img, dict) and img.get("data_b64"):
         if ok:
-            _record_shot_meta(resp, img)
+            _record_shot_meta(resp, img, target=target)
         fmt = str(img.get("format", "jpeg")).lower()
         mime = "image/png" if fmt == "png" else "image/jpeg"
         img_x = img.get("x", 0)
@@ -1324,6 +1933,7 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
     mode = _as_str(a, "mode", required=True).strip().lower()
     if mode not in ("list", "get", "save", "delete", "run"):
         raise ValueError(f"Invalid recipe mode: {mode!r}")
+    target_name, target_cfg = _resolve_target_for_call(a)
     recipes = _get_recipes_module()
     rdir = _get_recipes_dir()
     try:
@@ -1362,7 +1972,7 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
             return _error_block("tool_disabled", "Recipe execution blocked because win_gui_batch is disabled by server policy")
 
         top_cs = _parse_coord_space(a)
-        resolved_steps, shot_layout = _resolve_batch_coord_space(compiled_steps, top_cs)
+        resolved_steps, shot_layout = _resolve_batch_coord_space(compiled_steps, top_cs, target=target_name)
         batch_args = dict(a)
         batch_args["steps"] = resolved_steps
         batch_args["want_shot"] = want_shot
@@ -1384,29 +1994,43 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
                 "name": rec["name"],
                 "dry_run": True,
                 "batch": payload,
-            })
+            }, target=target_name)
 
         cli = _get_cli_module()
-        cfg = _get_cached_config(cli)
+        cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
         timeout = cli.estimate_batch_timeout(resolved_steps)
-        resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
-        return response_to_content(resp)
+        if target_name is not None:
+            target_client = _get_target_client(cli, target_name)
+            resp = _call_with_auto_init(
+                cli,
+                cfg,
+                lambda c: cli.send_request(c, payload, timeout=timeout, client=target_client),
+                client=target_client,
+                target_name=target_name,
+            )
+        else:
+            resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
+        return response_to_content(resp, target=target_name)
     except recipes.RecipeError as exc:
         return _error_block(exc.error_code, exc.message)
 
 
 def dispatch_tool(name: str, a: dict) -> tuple:
     try:
-        all_known = KNOWN_TOOL_NAMES | {"win_gui_recipe"}
+        all_known = KNOWN_TOOL_NAMES | {"win_gui_recipe", "win_gui_targets"}
         if name not in all_known:
             return _error_block("invalid_argument", f"Unknown tool: {name}")
         if not _is_tool_enabled(name):
             return _error_block("tool_disabled", f"Tool disabled by server policy: {name}")
+        if name == "win_gui_targets":
+            return response_to_content(_list_targets_payload())
         if name == "win_gui_recipe":
             return _dispatch_recipe_tool(a)
 
+        target_name, target_cfg = _resolve_target_for_call(a)
         cli = _get_cli_module()
-        cfg = _get_cached_config(cli)
+        cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
+        target_client = _get_target_client(cli, target_name) if target_name is not None else None
         timeout = 20
 
         if name == "win_gui_ping":
@@ -1539,7 +2163,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
                 cx = _as_int(a, "x", required=True)
                 cy = _as_int(a, "y", required=True)
                 if coord_space == "shot":
-                    cx, cy, shot_layout = _map_shot_point(cx, cy)
+                    cx, cy, shot_layout = _map_shot_point(cx, cy, target=target_name)
                 payload["x"] = cx
                 payload["y"] = cy
             _apply_post_shot_args(payload, a)
@@ -1561,34 +2185,44 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             exp_hwnd = _as_int(a, "expect_hwnd", default=0)
             if exp_pid < 0 or exp_hwnd < 0:
                 raise ValueError("expect_pid and expect_hwnd must be >= 0")
-            click_resp = _call_with_auto_init(
-                cli,
-                cfg,
-                lambda c: cli.execute_click_uia(
-                    c,
-                    query=_as_str(a, "query", required=True),
-                    role=_as_str(a, "role", default=""),
-                    right=_as_bool(a, "right", default=False),
-                    double=_as_bool(a, "double", default=False),
-                    middle=_as_bool(a, "middle", default=False),
-                    expect_process=_as_str(a, "expect_process", default=""),
-                    expect_pid=exp_pid,
-                    expect_hwnd=exp_hwnd,
-                    wait_ms=cuia_wait,
-                    max_items=_as_int(a, "max", default=80),
-                    depth=_as_int(a, "depth", default=8),
-                    timeout_ms=cuia_to,
-                    want_shot=want_shot,
-                    fmt="png" if _as_bool(a, "shot_png", default=False) else "jpeg",
-                    quality=_as_int(a, "shot_quality", default=82),
-                    max_width=_as_int(a, "shot_max_width", default=1280) if want_shot else 0,
-                    shot_active_window=_as_bool(a, "shot_active_window", default=False),
-                    shot_annotate=shot_annotate,
-                    expected_layout_hash=expected_str,
-                    require_active_console=req_active,
-                ),
+            cuia_kw = dict(
+                query=_as_str(a, "query", required=True),
+                role=_as_str(a, "role", default=""),
+                right=_as_bool(a, "right", default=False),
+                double=_as_bool(a, "double", default=False),
+                middle=_as_bool(a, "middle", default=False),
+                expect_process=_as_str(a, "expect_process", default=""),
+                expect_pid=exp_pid,
+                expect_hwnd=exp_hwnd,
+                wait_ms=cuia_wait,
+                max_items=_as_int(a, "max", default=80),
+                depth=_as_int(a, "depth", default=8),
+                timeout_ms=cuia_to,
+                want_shot=want_shot,
+                fmt="png" if _as_bool(a, "shot_png", default=False) else "jpeg",
+                quality=_as_int(a, "shot_quality", default=82),
+                max_width=_as_int(a, "shot_max_width", default=1280) if want_shot else 0,
+                shot_active_window=_as_bool(a, "shot_active_window", default=False),
+                shot_annotate=shot_annotate,
+                expected_layout_hash=expected_str,
+                require_active_console=req_active,
             )
-            return response_to_content(click_resp)
+            if target_client is not None:
+                cuia_kw["client"] = target_client
+                click_resp = _call_with_auto_init(
+                    cli,
+                    cfg,
+                    lambda c: cli.execute_click_uia(c, **cuia_kw),
+                    client=target_client,
+                    target_name=target_name,
+                )
+            else:
+                click_resp = _call_with_auto_init(
+                    cli,
+                    cfg,
+                    lambda c: cli.execute_click_uia(c, **cuia_kw),
+                )
+            return response_to_content(click_resp, target=target_name)
         elif name == "win_gui_drag":
             coord_space = _parse_coord_space(a)
             steps = _as_int(a, "steps", default=12)
@@ -1600,8 +2234,8 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             y2 = _as_int(a, "y2", required=True)
             shot_layout = ""
             if coord_space == "shot":
-                x1, y1, l1 = _map_shot_point(x1, y1)
-                x2, y2, l2 = _map_shot_point(x2, y2)
+                x1, y1, l1 = _map_shot_point(x1, y1, target=target_name)
+                x2, y2, l2 = _map_shot_point(x2, y2, target=target_name)
                 shot_layout = l1 or l2
             payload = {
                 "action": "drag",
@@ -1631,7 +2265,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             sy = _as_int(a, "y", required=True)
             shot_layout = ""
             if coord_space == "shot":
-                sx, sy, shot_layout = _map_shot_point(sx, sy)
+                sx, sy, shot_layout = _map_shot_point(sx, sy, target=target_name)
             payload = {
                 "action": "scroll",
                 "x": sx,
@@ -1703,7 +2337,7 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             if policy_err is not None:
                 return policy_err
             top_cs = _parse_coord_space(a)
-            resolved_steps, shot_layout = _resolve_batch_coord_space(steps, top_cs)
+            resolved_steps, shot_layout = _resolve_batch_coord_space(steps, top_cs, target=target_name)
             payload = {"action": "batch", "steps": resolved_steps}
             _apply_target_guard_args(payload, a)
             _apply_post_shot_args(payload, a)
@@ -1714,10 +2348,21 @@ def dispatch_tool(name: str, a: dict) -> tuple:
         else:
             return _error_block("invalid_argument", f"Unknown tool: {name}")
 
-        resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
-        return response_to_content(resp)
+        if target_client is not None:
+            resp = _call_with_auto_init(
+                cli,
+                cfg,
+                lambda c: cli.send_request(c, payload, timeout=timeout, client=target_client),
+                client=target_client,
+                target_name=target_name,
+            )
+        else:
+            resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
+        return response_to_content(resp, target=target_name)
     except _ToolDisabledError as exc:
         return _error_block("tool_disabled", str(exc))
+    except _UnknownTargetError as exc:
+        return _error_block("unknown_target", str(exc))
     except _ShotCoordError as exc:
         return _error_block(exc.error_code, exc.message)
     except (KeyError, ValueError, TypeError) as exc:
@@ -1741,6 +2386,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile", choices=("full", "core"), default=None, help="Tool profile: 'full' (14 tools, default) or 'core' (7 main tools)")
     p.add_argument("--recipes", action="store_true", default=None, help="Opt-in safe JSON recipe tool (win_gui_recipe; default off)")
     p.add_argument("--recipes-dir", default="", help="Directory for --recipes JSON files")
+    p.add_argument("--targets", default=None, help="Opt-in JSON file mapping named Windows targets for multi-target routing (or WIN_SSH_GUI_TARGETS)")
     p.add_argument("--allow-v1-fallback", action="store_true", default=None, help="Explicitly allow legacy v1 plaintext token fallback (unsafe; default off)")
     p.add_argument("--config", default="", help="Path to win-ssh-gui JSON config")
     p.add_argument("--gui-port", type=int, default=None, help="Loopback listener port (default 18799)")
@@ -1755,21 +2401,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> None:
     _configure_utf8_stdio()
     args = build_arg_parser().parse_args(argv)
-    configure_runtime(
-        local=args.local,
-        allow_v1_fallback=args.allow_v1_fallback,
-        auto_init=args.auto_init,
-        profile=args.profile,
-        recipes=args.recipes,
-        recipes_dir=args.recipes_dir,
-        config=args.config,
-        gui_port=args.gui_port,
-        local_dir=args.local_dir,
-        token_file=args.token_file,
-        read_only=args.read_only,
-        disable_tools=args.disable_tools if args.disable_tools else None,
-        require_active_console=args.require_active_console,
-    )
+    if args.targets is not None and not str(args.targets).strip():
+        sys.stderr.write("error: --targets path must not be empty\n")
+        sys.exit(2)
+    try:
+        configure_runtime(
+            local=args.local,
+            allow_v1_fallback=args.allow_v1_fallback,
+            auto_init=args.auto_init,
+            profile=args.profile,
+            recipes=args.recipes,
+            recipes_dir=args.recipes_dir,
+            targets=args.targets,
+            config=args.config,
+            gui_port=args.gui_port,
+            local_dir=args.local_dir,
+            token_file=args.token_file,
+            read_only=args.read_only,
+            disable_tools=args.disable_tools if args.disable_tools else None,
+            require_active_console=args.require_active_console,
+        )
+    except (ValueError, OSError) as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        sys.exit(2)
 
     try:
         while True:
@@ -1838,6 +2492,7 @@ def main(argv=None) -> None:
             else:
                 reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}})
     finally:
+        close_target_clients()
         if _CLI_MOD is not None and hasattr(_CLI_MOD, "close_persistent_connection"):
             try:
                 _CLI_MOD.close_persistent_connection()
