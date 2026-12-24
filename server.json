@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Apartman36/win-ssh-gui",
   "title": "win-ssh-gui",
-  "description": "85 KB native C# Windows Computer Use bridge (local or SSH), 0 deps, ~7 MB RAM, CUIAutomation8",
+  "description": "85.5 KB C# Windows GUI bridge (local/SSH), 0 third-party pip deps, ~24 MB bridge RSS, CUIAutomation8",
   "version": "3.4.0",
   "repository": {
     "url": "https://github.com/Apartman36/win-ssh-gui",

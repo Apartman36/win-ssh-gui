@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (85.5 KB / 87,552 B C# .exe via csc.exe /warn:4 /warnaserror, 0 WPF deps, ~7 MB idle RAM)
+                (85.5 KB / 87,552 B C# .exe via csc.exe /warn:4 /warnaserror, 0 third-party pip deps, ~24 MB bridge RSS)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap.
@@ -136,6 +136,6 @@ Every error response includes structured `error_code`, concise `error`, and (enr
 
 ## 6. Verification & E2E State-Oracle Suite (`scripts/bench_e2e.py`)
 
-`scripts/bench_e2e.py` is a zero-dependency live E2E functional, multi-app, security, latency, and resource-leak harness supporting `--mode local` (isolated loopback listener, default port `18803`), `--mode ssh` (non-destructive persistent-SSH vs one-shot CLI benchmark), and `--mode orchestrate-ssh` (stage from Linux/macOS onto Windows via SSH, execute `--mode local`, clean up, then run `--mode ssh`).
+`scripts/bench_e2e.py` is a live E2E functional, multi-app, security, latency, and resource-leak harness with zero third-party pip dependencies (Python 3.9+ and built-in .NET 4.x `csc.exe`) supporting `--mode local` (isolated loopback listener, default port `18803`), `--mode ssh` (non-destructive persistent-SSH vs one-shot CLI benchmark), and `--mode orchestrate-ssh` (stage from Linux/macOS onto Windows via SSH, execute `--mode local`, clean up, then run `--mode ssh`).
 
 It compiles an independent WinForms state-oracle application (`WinSshGui-E2E-Oracle`, plus an intentionally hung Win32 window and real Windows 11 Calculator automation) and verifies **63 local checks** across all **14 MCP tools**, `--profile core`, CLI `--text-file`/stdin, physical user kill-switch (`user_interrupted` in both `batch` and `drag` with guaranteed mouse-up release), security guardrails (`IsPassword` redaction, v2-only default rejecting valid v1 tokens, `untrusted_listener`, `req_id` dedup, global `expect_process`/`expect_pid`/`expect_hwnd` `wrong_target`, batch `wait_for`, structured selectors + ReDoS-safe regex, `clipboard_len`/`verified`, UIA `accelerator_key`/`access_key`, `ambiguous_match`, `point_off_screen`, `nested_batch`, `stale_layout`, `target_hung` in `<300 ms`, occluded `PrintWindow`, `--disable-tools`), and 50-op Win32 GDI/USER/handle stability (`GDI +0`, `USER +0`, `Handles +0`, `Threads +0`).
