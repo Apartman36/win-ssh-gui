@@ -1,4 +1,4 @@
-# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.3.0)
+# Protocol, CLI & MCP Specification (`win-ssh-gui` v3.3.1)
 
 ## 1. Transport Architecture
 
@@ -15,7 +15,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
                              │
                              ▼
                 win-ssh-gui.exe (Interactive Session 1+, RunLevel Limited, [MTAThread] + StaWorker)
-                (85.0 KB / 87,040 B C# .exe via csc.exe /warn:4 /warnaserror, 0 WPF deps, ~7 MB idle RAM)
+                (85.5 KB / 87,552 B C# .exe via csc.exe /warn:4 /warnaserror, 0 WPF deps, ~7 MB idle RAM)
 ```
 
 - **Framing:** Newline-delimited UTF-8 JSON (`\n` terminated) with `TCP_NODELAY` and single-buffer writes. Authenticated v2 connections use `"keep_alive": true` (60 s idle timeout between requests, 5 s strict slowloris per-line deadline once bytes arrive, 1 MB request cap, truncated EOF rejected as `truncated_request`). Both local TCP and SSH pipe clients enforce a **32 MB** response cap.
@@ -39,7 +39,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS/Windows Agent (SSH
 
 Global/shared connection flags (`--local`, `--gui-port`, `--local-dir`, `--token-file`, `--config`, `--allow-v1-fallback`) may be passed either before or after any subcommand.
 
-- `init [--local] [--no-task] [--source <path>]`: Compiles `win-ssh-gui.cs` via `csc.exe /warn:4 /optimize` (**85.0 KB / `87,040` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
+- `init [--local] [--no-task] [--source <path>]`: Compiles `win-ssh-gui.cs` via `csc.exe /warn:4 /optimize` (**85.5 KB / `87,552` B**, zero WPF assembly refs, compiled to `.new` before swapping so build errors never kill a running listener), registers an interactive `AtLogOn` task (unless `--no-task`), starts the listener, and verifies `ping`.
 - `doctor [--local]`: Outputs JSON diagnostics (OS, Python, `csc.exe` or `ssh`/`scp`, `.exe` size, token symlink/junction check, `ping` latency, session & lock state).
 - `mcp-config [--local] [--client antigravity|claude|codex|cursor|json]`: Read-only generator emitting PyPI `uvx --from win-ssh-gui win-ssh-gui-mcp` configs (adding `--local --auto-init` in local mode) with properly quoted shell/Windows CLI snippets.
 - `ping`, `status`, `shot`, `uia`, `wait-for`, `focus`, `click`, `click-uia`, `drag`, `scroll`, `type`, `key`, `clipboard`, `batch`, `shutdown`.
@@ -59,7 +59,7 @@ Returns `locked` (`OpenInputDesktop`), `session_id`, `is_active_console`, `layou
 Captures primary monitor (`monitor: -1`), explicit monitor (`0, 1, ...`), full desktop (`virtual_screen: true`), foreground window (`active_window: true`), explicit physical rectangle (`region: [x, y, width, height]`), or an **occluded background window** via `PrintWindow(PW_RENDERFULLCONTENT)` without stealing focus using string `window: "<query>"` or structured selectors (`process`, `title_regex` with 200 ms ReDoS timeout, `exclude_title`, `hwnd`; fails with `window_minimized` if minimized, `target_hung` if unresponsive).
 - **32bpp `CreateDIBSection` + `StretchBlt(STRETCH_HALFTONE)`** resizing (`max_width`) into cached `_capSurface`/`_winSurface` surfaces, zero-copy `ms.GetBuffer()` Base64, and exact full-frame BGR `ComputeFrameHash` (detects single-character pixel changes reliably).
 - `if_changed_from: "<16-hex>"`: skips JPEG/PNG encoding and returns `{"ok":true,"unchanged":true,"frame_hash":"..."}` when unchanged.
-- `annotate: true` (`annotate_max`, default 60): overlays high-contrast role-colored Set-of-Marks boxes + `[1..N]` badges in memory (including active popup menus) and returns `annotated: true`, `annotation_id`, and indexed `elements` (60 s server-side TTL cache for 0-ms `uia_index` clicks/typing).
+- `annotate: true` (`annotate_max`, default 60): overlays high-contrast role-colored Set-of-Marks boxes + inset `[1..N]` badges with 1px dark outer halo and 1px white border directly inside each element's bounding box in memory (including active popup menus, preventing badge spillover on dense grids) and returns `annotated: true`, `annotation_id`, and indexed `elements` (60 s server-side TTL cache for 0-ms `uia_index` clicks/typing).
 - **Physical `shot_rect`:** `shot_rect` is strictly physical `[x, y, orig_width, orig_height]`, while `shot_size` is the encoded image `[width, height]`.
 
 ### `uia`
@@ -87,7 +87,7 @@ Single-pass `EnumWindows` (or O(1) exact `hwnd` lookup) matching `query` and/or 
 - `scroll`: validates `(x, y)` via `MonitorFromPoint`, enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** (`wrong_target`), and injects vertical (`delta`, `MOUSEEVENTF_WHEEL`) and/or horizontal (**`delta_x`**, `MOUSEEVENTF_HWHEEL`) wheel events.
 
 ### `type` / `key`
-- `type`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (or target point when `uia_index > 0`), failing closed with `wrong_target` before any keystrokes. Uses fast batched `SendInput` (`KEYEVENTF_UNICODE`, 64-char chunks with 5 ms pacing, `[hiD, hiU, loD, loU]` UTF-16 surrogates), optional `uia_index` click-before-type, `clear`, `paste` (recommended for long quoted paths / Run dialogs; multi-format `DataObject` preservation + `SetClipboardTextNoHistory` + `paste_delay_ms` default 150 ms + `GetClipboardSequenceNumber` restore guard), `press_enter`, and `want_shot`.
+- `type`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (or target point when `uia_index > 0`), failing closed with `wrong_target` before any keystrokes. Uses adaptive `SendInput` (`KEYEVENTF_UNICODE`: 64-char chunks with 5 ms pacing on Win32/WinForms/Chrome/cmd, and per-char pacing with 5 ms + `SendMessageTimeout(WM_NULL, SMTO_ABORTIFHUNG, 100 ms)` message-loop sync on WinUI3 `RichEditD2DPT`/XAML/UWP targets, preserving atomic `[hiD, hiU, loD, loU]` UTF-16 surrogates), optional `uia_index` click-before-type, `clear`, `paste` (recommended for long quoted paths / Run dialogs; multi-format `DataObject` preservation + `SetClipboardTextNoHistory` + `paste_delay_ms` default 150 ms + `GetClipboardSequenceNumber` restore guard), `press_enter`, and `want_shot`.
 - `key`: enforces optional **`expect_process` / `expect_pid` / `expect_hwnd`** on the foreground window (`wrong_target`), strict state-machine combo parser (`+`, `Ctrl++`, `Ctrl+Shift++`, `PageUp`, `CapsLock`, `LWin`, `Apps`, `F1`-`F24`, `Num0`-`Num9`, media/browser keys) with `MapVirtualKey` hardware `wScan`. Inside `batch` steps (and in C# `case "key"`), `"key"` and `"keys"` aliases are normalized to `"combo"` when `"combo"` is omitted or empty.
 
 ### `clipboard`

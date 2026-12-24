@@ -1,6 +1,6 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.3.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
+> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.3.1) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
 
 ## Quickstart
 
@@ -57,7 +57,7 @@
 
 ## Key Source Files
 
-- `windows/win-ssh-gui.cs`: Single-file C# 5 listener (85.0 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
+- `windows/win-ssh-gui.cs`: Single-file C# 5 listener (85.5 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
 - `cli/win-ssh-gui`: Zero-dependency Python 3 CLI and persistent keep-alive client
 - `mcp/win_ssh_gui_mcp.py`: Zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, opt-in `--recipes`, `--auto-init`, MCP `2025-11-25`)
 - `win_ssh_gui/recipes.py`: Opt-in safe JSON recipe storage & compiler (`--recipes`, zero external deps)

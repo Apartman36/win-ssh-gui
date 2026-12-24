@@ -1,4 +1,4 @@
-# Benchmarks (`win-ssh-gui` v3.3.0)
+# Benchmarks (`win-ssh-gui` v3.3.1)
 
 All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux VPS -> Windows 11 behind NAT`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<88 KB`, 0 warnings) + `--local` smoke checks on every push.
 

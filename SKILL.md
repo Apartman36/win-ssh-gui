@@ -3,7 +3,7 @@ name: win-ssh-gui
 description: Control a Windows 10/11 desktop locally (--local --auto-init) or remotely over SSH via the win-ssh-gui CLI or MCP server. Use when the user asks to inspect windows, take screenshots, click/type/drag/scroll in Windows apps, read UIA trees, or automate Windows GUI workflows.
 ---
 
-# win-ssh-gui (v3.3.0)
+# win-ssh-gui (v3.3.1)
 
 Zero-dependency Windows 10/11 GUI bridge (~85 KB single-file C# `.exe`, ~7 MB idle RAM, native `CUIAutomation8`, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, physical user kill-switch).
 

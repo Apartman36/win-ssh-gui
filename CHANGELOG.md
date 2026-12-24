@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.3.1 - 2026-12-24
+Real-app Windows 11 reliability fixes caught during live local VLM benchmarking (`87,552` bytes / `85.5 KB` `< 88 KB`, `0` compiler warnings, `0` MCP token overhead, `165` unit tests):
+
+- **WinUI3 / `RichEditD2DPT` Unicode Typing Reliability (`windows/win-ssh-gui.cs`):**
+  - Fixed `SendInput(KEYEVENTF_UNICODE)` burst corruption (>12 chars repeating trailing characters) in Windows 11 WinUI3 Notepad (`RichEditD2DPT`) and XAML/UWP inputs (`InputSite`, `CoreWindow`, `Xaml`, `WinUI`, `ApplicationFrame`, `Notepad`).
+  - `SendUnicodeText` now detects WinUI3/UWP focused controls via `GetGUIThreadInfo` + `GetWindowClassName` and paces Unicode characters per character (keeping UTF-16 surrogate pairs atomic) with 5 ms sleep plus `SendMessageTimeout(hwndFocus, WM_NULL, SMTO_ABORTIFHUNG, 100 ms)` message-loop synchronization so Direct2D repaints and emoji font loads never corrupt subsequent `VK_PACKET` characters.
+  - Classic Win32, WinForms, Chrome/Electron, and `cmd.exe` targets retain full 64-char batched bursts with zero latency regression.
+  - Verified live on Windows 11 Build 26300 `notepad.exe` without `--paste` (`5/5` exact bilingual `win-ssh-gui v3.3.1: Привет мир 42` + surrogate emoji verified via UIA `Document.value`).
+- **Dense-Grid Set-of-Marks Badge Placement & Halo Contrast (`windows/win-ssh-gui.cs`):**
+  - Fixed Set-of-Marks (`shot --annotate`) badges spilling above dense grid controls (`dy - bh`) into adjacent button rows (e.g. Windows 11 Calculator 4x6 keypad).
+  - `AnnotateBitmapWithUia` now insets badges cleanly inside each element's bounding rectangle (`+3 px` when `dw >= bw + 6` / `dh >= bh + 6`, `+2 px` when `>= +4`, clamped strictly inside image bounds) and adds a crisp 1px dark outer halo (`haloPen`) around the 1px white badge border for high visual separation on both light and dark UIs.
+
 ## 3.3.0 - 2026-12-24
 Opt-in multi-target MCP routing (`--targets`) with zero default token overhead and batch `key`/`keys` -> `combo` alias normalization:
 
