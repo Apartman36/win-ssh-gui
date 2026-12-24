@@ -1,4 +1,4 @@
-# Benchmarks (`win-ssh-gui` v3.1.0)
+# Benchmarks (`win-ssh-gui` v3.2.0)
 
 All measurements were recorded live on **Windows 11 Build 26300** (local `--local` on desktop Windows 11, plus reverse-SSH `Linux VPS -> Windows 11 behind NAT`). GitHub Actions CI (`windows-latest`) runs on Windows Server for automated build (`<88 KB`, 0 warnings) + `--local` smoke checks on every push.
 
@@ -105,7 +105,7 @@ Reproducible apples-to-apples benchmark conducted on **2026-12-23** on a single 
 
 ## 2. v3.0.0+ Live Multi-App & State-Oracle Benchmark (`--local` vs Persistent SSH vs One-Shot CLI)
 
-Recorded **2026-12-23** against compiled **`87,040`-byte (`85.0 KB`)** single-file `win-ssh-gui.exe` (`csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, **zero WPF refs**, **`135.7 ms`** compile) using real persistent MCP stdio JSON-RPC (`mcp/win_ssh_gui_mcp.py`), an independent WinForms state-oracle (`WinSshGui-E2E-Oracle`), an intentionally hung Win32 window (`WinSshGui-E2E-HungWindow`), and real **Windows 11 Calculator (WinUI 3/UWP)**: **63 / 63 local checks PASS + 128 / 128 unit tests PASS**.
+Recorded **2026-12-23** against compiled **`87,040`-byte (`85.0 KB`)** single-file `win-ssh-gui.exe` (`csc.exe /warn:4 /warnaserror /optimize`, `0` warnings, **zero WPF refs**, **`135.7 ms`** compile) using real persistent MCP stdio JSON-RPC (`mcp/win_ssh_gui_mcp.py`), an independent WinForms state-oracle (`WinSshGui-E2E-Oracle`), an intentionally hung Win32 window (`WinSshGui-E2E-HungWindow`), and real **Windows 11 Calculator (WinUI 3/UWP)**: **63 / 63 local checks PASS + 128 / 128 unit tests PASS** (expanded to **154+ unit tests** in v3.2.0).
 
 ### Context & Binary Diet (`v2.6.0` -> `v3.0.0`)
 
@@ -167,7 +167,7 @@ Idle resident listener RAM on live Windows 11 (`port 18799`): **`~7 MB`** idle (
 
 ---
 
-## 3. Architecture Evolution (Gen 1 -> v3.1.0)
+## 3. Architecture Evolution (Gen 1 -> v3.2.0)
 
 | Generation | Transport / Execution | `ping` (p50) | `status` (p50) | Active Shot | Binary / RAM |
 | :--- | :--- | :---: | :---: | :---: | :---: |
