@@ -119,17 +119,10 @@ namespace WinSshGui
 
             IntPtr bits;
             IntPtr hBmp = Win32.CreateDIBSection(memDc, ref bmi, 0u, out bits, IntPtr.Zero, 0u);
-            if (hBmp == IntPtr.Zero || bits == IntPtr.Zero)
-            {
-                if (hBmp != IntPtr.Zero) Win32.DeleteObject(hBmp);
-                Win32.DeleteDC(memDc);
-                throw new InvalidOperationException("DIB failed");
-            }
-
-            IntPtr old = Win32.SelectObject(memDc, hBmp);
+            IntPtr old = (hBmp != IntPtr.Zero && bits != IntPtr.Zero) ? Win32.SelectObject(memDc, hBmp) : IntPtr.Zero;
             if (old == IntPtr.Zero)
             {
-                Win32.DeleteObject(hBmp);
+                if (hBmp != IntPtr.Zero) Win32.DeleteObject(hBmp);
                 Win32.DeleteDC(memDc);
                 throw new InvalidOperationException("DIB failed");
             }
@@ -590,9 +583,8 @@ namespace WinSshGui
                 if (snap.FileDrop != null && snap.FileDrop.Count > 0) dobj.SetFileDropList(snap.FileDrop);
                 if (snap.WasPrivate)
                 {
-                    dobj.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[4]));
-                    dobj.SetData("CanIncludeInClipboardHistory", new MemoryStream(new byte[4]));
-                    dobj.SetData("CanUploadToCloudClipboard", new MemoryStream(new byte[4]));
+                    foreach (string k in new string[] { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+                        dobj.SetData(k, new MemoryStream(new byte[4]));
                 }
                 Clipboard.SetDataObject(dobj, true);
             }
@@ -784,6 +776,7 @@ namespace WinSshGui
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
         [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr ins, int x, int y, int w, int cy, uint f);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr wp, IntPtr lp);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr wp, IntPtr lp, uint f, uint to, out IntPtr r);
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
         [DllImport("user32.dll")] public static extern uint SendInput(uint n, INPUT[] p, int cb);
@@ -818,23 +811,12 @@ namespace WinSshGui
 
         public const int DWMWA_CLOAKED = 14;
         public const uint MONITOR_DEFAULTTONULL = 0;
-        public const uint GA_ROOT = 2u;
-        public const uint GW_OWNER = 4u;
         public const uint GW_ENABLEDPOPUP = 6u;
-        public const uint SRCCOPY = 0x00CC0020u;
         public const int STRETCH_HALFTONE = 4;
         public const uint PW_RENDERFULLCONTENT = 0x00000002u;
-        public const uint ES_SYSTEM_REQUIRED = 0x00000001u;
-        public const uint ES_DISPLAY_REQUIRED = 0x00000002u;
-        public const uint GUI_CARETBLINKING = 0x00000001u;
-        public const uint GUI_INMENUMODE = 0x00000004u;
-        public const uint GUI_POPUPMENUMODE = 0x00000010u;
         public const uint EVENT_SYSTEM_FOREGROUND = 0x0003u;
         public const uint EVENT_OBJECT_NAMECHANGE = 0x800Cu;
         public const uint WINEVENT_OUTOFCONTEXT = 0x0000u;
-        public const uint MOUSEEVENTF_MOVE = 0x0001u;
-        public const uint MOUSEEVENTF_VIRTUALDESK = 0x4000u;
-        public const uint MOUSEEVENTF_ABSOLUTE = 0x8000u;
         public static readonly IntPtr ExtraInfoTag = new IntPtr(0x57534732);
         public const int USER_INTERRUPT_PX = 40;
         [ThreadStatic] internal static bool HasExpCur;
@@ -910,7 +892,7 @@ namespace WinSshGui
         public static IntPtr GetRootHwnd(IntPtr h)
         {
             if (h == IntPtr.Zero) return IntPtr.Zero;
-            IntPtr r = GetAncestor(h, GA_ROOT);
+            IntPtr r = GetAncestor(h, 2u /* GA_ROOT */);
             return r != IntPtr.Zero ? r : h;
         }
 
@@ -1056,7 +1038,7 @@ namespace WinSshGui
             int nx = atomic ? Math.Max(0, Math.Min(65535, (int)Math.Floor((((x - vs.X) + 0.5) * 65536.0) / vs.Width))) : 0;
             int ny = atomic ? Math.Max(0, Math.Min(65535, (int)Math.Floor((((y - vs.Y) + 0.5) * 65536.0) / vs.Height))) : 0;
             if (!atomic) { SetCursorChecked(x, y); Thread.Sleep(25); }
-            uint mf = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            uint mf = 0xC001u; // MOUSEEVENTF_MOVE | ABSOLUTE | VIRTUALDESK
             int times = doubleClick ? 2 : 1;
             for (int i = 0; i < times; i++)
             {
@@ -1144,19 +1126,31 @@ namespace WinSshGui
             return inp;
         }
 
-        private static void FlushInputBatch(List<INPUT> batch, bool sleepAfter)
+        private static void FlushInputBatch(List<INPUT> batch, IntPtr syncHwnd, bool sleepAfter)
         {
             if (batch.Count == 0) return;
             SendInputsChecked(batch.ToArray());
             batch.Clear();
-            if (sleepAfter) Thread.Sleep(5);
+            if (sleepAfter)
+            {
+                Thread.Sleep(5);
+                if (syncHwnd != IntPtr.Zero) { IntPtr r; SendMessageTimeout(syncHwnd, 0u, IntPtr.Zero, IntPtr.Zero, 2u, 100u, out r); }
+            }
         }
 
         public static void SendUnicodeText(string text)
         {
             if (string.IsNullOrEmpty(text)) return;
-            const int MAX_CHUNK_INPUTS = 128;
-            List<INPUT> batch = new List<INPUT>(MAX_CHUNK_INPUTS);
+            GUITHREADINFO gti = new GUITHREADINFO();
+            gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
+            IntPtr fg = GetForegroundWindow();
+            IntPtr foc = (GetGUIThreadInfo(0u, ref gti) && gti.hwndFocus != IntPtr.Zero) ? gti.hwndFocus : fg;
+            string cls = "|" + GetWindowClassName(foc) + "|" + GetWindowClassName(fg) + "|";
+            int maxChunk = 128;
+            IntPtr syncHwnd = IntPtr.Zero;
+            foreach (string k in "RichEditD2DPT,InputSite,CoreWindow,Xaml,WinUI,ApplicationFrame,|Notepad|".Split(','))
+                if (cls.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0) { maxChunk = 2; syncHwnd = foc; break; }
+            List<INPUT> batch = new List<INPUT>(maxChunk);
             for (int i = 0; i < text.Length; i++)
             {
                 char c = text[i];
@@ -1167,20 +1161,16 @@ namespace WinSshGui
                     batch.Add(MakeVkInput(vk, false));
                     batch.Add(MakeVkInput(vk, true));
                 }
-                else if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
-                {
-                    char low = text[++i];
-                    if (batch.Count + 4 > MAX_CHUNK_INPUTS) FlushInputBatch(batch, true);
-                    batch.Add(MakeUnicodeInput(c, false)); batch.Add(MakeUnicodeInput(c, true));
-                    batch.Add(MakeUnicodeInput(low, false)); batch.Add(MakeUnicodeInput(low, true));
-                }
                 else
                 {
+                    bool surr = char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
+                    if (surr && batch.Count + 4 > maxChunk) FlushInputBatch(batch, syncHwnd, true);
                     batch.Add(MakeUnicodeInput(c, false)); batch.Add(MakeUnicodeInput(c, true));
+                    if (surr) { char low = text[++i]; batch.Add(MakeUnicodeInput(low, false)); batch.Add(MakeUnicodeInput(low, true)); }
                 }
-                if (batch.Count >= MAX_CHUNK_INPUTS) FlushInputBatch(batch, i + 1 < text.Length);
+                if (batch.Count >= maxChunk) FlushInputBatch(batch, syncHwnd, i + 1 < text.Length);
             }
-            FlushInputBatch(batch, false);
+            FlushInputBatch(batch, syncHwnd, false);
         }
 
         public static void SendVkCombo(ushort[] vks)
@@ -1359,7 +1349,7 @@ namespace WinSshGui
                 bool isPopupCls = cls.Length > 0 && "|DropDown|ComboLBox|PopupHost|Xaml_WindowedPopupClass|Chrome_WidgetWin_2|".IndexOf("|" + cls + "|", StringComparison.Ordinal) >= 0;
                 if (!isMenuCls && !isPopupCls && !(IncludeGlobalMenus && MenuActive)) return true;
 
-                IntPtr owner = GetWindow(hWnd, GW_OWNER);
+                IntPtr owner = GetWindow(hWnd, 4u /* GW_OWNER */);
                 bool ownedByTarget = (owner != IntPtr.Zero && (owner == FgHwnd || (IncludeGlobalMenus && MenuOwner != IntPtr.Zero && owner == MenuOwner)));
                 uint hPid = (isMenuCls && IncludeGlobalMenus) ? 0u : GetWindowPid(hWnd);
                 bool samePid = (hPid != 0u && (hPid == FgPid || (IncludeGlobalMenus && OwnerPid != 0u && hPid == OwnerPid)));
@@ -1381,7 +1371,7 @@ namespace WinSshGui
             gti.cbSize = (uint)Marshal.SizeOf(typeof(GUITHREADINFO));
             if (GetGUIThreadInfo(0u, ref gti))
             {
-                st.MenuActive = (gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0u;
+                st.MenuActive = (gti.flags & 0x0014u /* GUI_INMENUMODE | GUI_POPUPMENUMODE */) != 0u;
                 st.MenuOwner = gti.hwndMenuOwner;
                 st.OwnerPid = (st.MenuOwner != IntPtr.Zero) ? GetWindowPid(st.MenuOwner) : 0u;
                 if (includeGlobalMenus && st.MenuActive) st.TryAdd(st.MenuOwner);
@@ -1472,7 +1462,7 @@ namespace WinSshGui
 
     internal static class Program
     {
-        private const string VERSION = "3.3.0";
+        private const string VERSION = "3.3.1";
         private const int MAX_REQ_BYTES = 1024 * 1024;
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
@@ -2106,8 +2096,8 @@ namespace WinSshGui
             gti.cbSize = (uint)Marshal.SizeOf(typeof(Win32.GUITHREADINFO));
             if (Win32.GetGUIThreadInfo(0u, ref gti))
             {
-                info["in_menu_mode"] = (gti.flags & Win32.GUI_INMENUMODE) != 0u;
-                info["in_popup_menu"] = (gti.flags & Win32.GUI_POPUPMENUMODE) != 0u;
+                info["in_menu_mode"] = (gti.flags & 0x0004u) != 0u;
+                info["in_popup_menu"] = (gti.flags & 0x0010u) != 0u;
                 if (gti.hwndMenuOwner != IntPtr.Zero && Win32.IsWindow(gti.hwndMenuOwner))
                     info["menu_owner_hwnd"] = gti.hwndMenuOwner.ToInt64();
                 if (gti.hwndFocus != IntPtr.Zero && Win32.IsWindow(gti.hwndFocus))
@@ -2122,7 +2112,7 @@ namespace WinSshGui
                         if (Win32.ClientToScreen(gti.hwndCaret, ref cPt))
                         {
                             info["caret_rect"] = new int[] { cPt.X, cPt.Y, Math.Max(1, cw), ch };
-                            info["caret_blinking"] = (gti.flags & Win32.GUI_CARETBLINKING) != 0u;
+                            info["caret_blinking"] = (gti.flags & 0x0001u) != 0u;
                         }
                     }
                 }
@@ -2225,10 +2215,10 @@ namespace WinSshGui
         private static bool BlitSurface(IntPtr dstHdc, int outW, int outH, IntPtr srcHdc, int sx, int sy, int sw, int sh)
         {
             if (outW == sw && outH == sh)
-                return Win32.BitBlt(dstHdc, 0, 0, outW, outH, srcHdc, sx, sy, Win32.SRCCOPY);
+                return Win32.BitBlt(dstHdc, 0, 0, outW, outH, srcHdc, sx, sy, 0x00CC0020u /* SRCCOPY */);
             Win32.SetStretchBltMode(dstHdc, Win32.STRETCH_HALFTONE);
             Win32.SetBrushOrgEx(dstHdc, 0, 0, IntPtr.Zero);
-            return Win32.StretchBlt(dstHdc, 0, 0, outW, outH, srcHdc, sx, sy, sw, sh, Win32.SRCCOPY);
+            return Win32.StretchBlt(dstHdc, 0, 0, outW, outH, srcHdc, sx, sy, sw, sh, 0x00CC0020u /* SRCCOPY */);
         }
 
         private static void CaptureScreenToSurface(Rectangle b, int outW, int outH, DibSurface dst)
@@ -2279,11 +2269,12 @@ namespace WinSshGui
             using (Graphics g = Graphics.FromImage(outBmp))
             using (SolidBrush whiteBrush = new SolidBrush(Color.White))
             using (Pen whitePen = new Pen(Color.White, 1f))
+            using (Pen haloPen = new Pen(Color.FromArgb(-16777216), 1f))
             {
                 g.SmoothingMode = SmoothingMode.HighSpeed;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-                int nextIdx = 1;
+                int nextIdx = 0;
                 for (int i = 0; i < uiaElems.Count; i++)
                 {
                     Dictionary<string, object> el = uiaElems[i];
@@ -2292,12 +2283,11 @@ namespace WinSshGui
                     Rectangle inter = Rectangle.Intersect(new Rectangle(r[0], r[1], r[2], r[3]), bounds);
                     if (inter.Width < 4 || inter.Height < 4) continue;
 
-                    string role = GetStr(el, "role", "");
-                    if (string.Equals(role, "Document", StringComparison.OrdinalIgnoreCase) &&
-                        inter.Width > bounds.Width * 0.85 && inter.Height > bounds.Height * 0.85)
+                    string rl = "|" + GetStr(el, "role", "").ToLowerInvariant() + "|";
+                    if (rl == "|document|" && inter.Width > bounds.Width * 0.85 && inter.Height > bounds.Height * 0.85)
                         continue;
 
-                    int idx = nextIdx++;
+                    int idx = ++nextIdx;
                     var copy = new Dictionary<string, object>(el);
                     copy["index"] = idx;
                     indexed.Add(copy);
@@ -2308,12 +2298,11 @@ namespace WinSshGui
                     int dw = Math.Max(4, Math.Min(outW - dx - 1, (int)Math.Round(inter.Width / sx)));
                     int dh = Math.Max(4, Math.Min(outH - dy - 1, (int)Math.Round(inter.Height / sy)));
 
-                    string rl = role.ToLowerInvariant();
-                    int rgb = (rl == "button" || rl == "splitbutton") ? 0xE53935
-                        : (rl == "edit" || rl == "combobox" || rl == "document") ? 0x1E88E5
-                        : (rl == "hyperlink" || rl == "menuitem" || rl == "tabitem") ? 0x2E7D32
-                        : (rl == "checkbox" || rl == "radiobutton" || rl == "slider" || rl == "spinner") ? 0xF57C00 : 0x8E24AA;
-                    Color col = Color.FromArgb((int)(0xFF000000u | (uint)rgb));
+                    Color col = Color.FromArgb(unchecked((int)0xFF000000u) | (
+                        "|button|splitbutton|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0xE53935
+                        : "|edit|combobox|document|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0x1E88E5
+                        : "|hyperlink|menuitem|tabitem|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0x2E7D32
+                        : "|checkbox|radiobutton|slider|spinner|".IndexOf(rl, StringComparison.Ordinal) >= 0 ? 0xF57C00 : 0x8E24AA));
                     using (Pen boxPen = new Pen(col, 2f))
                     using (SolidBrush badgeBg = new SolidBrush(col))
                     {
@@ -2322,8 +2311,11 @@ namespace WinSshGui
                         SizeF sz = g.MeasureString(lbl, badgeFont);
                         int bw = (int)Math.Ceiling(sz.Width) + 4;
                         int bh = (int)Math.Ceiling(sz.Height);
-                        int bx = Math.Max(0, Math.Min(outW - bw - 1, dx));
-                        int by = (dy >= bh) ? (dy - bh) : dy;
+                        int ix = (dw >= bw + 6) ? 3 : ((dw >= bw + 4) ? 2 : 0);
+                        int iy = (dh >= bh + 6) ? 3 : ((dh >= bh + 4) ? 2 : 0);
+                        int bx = Math.Max(1, Math.Min(outW - bw - 2, dx + ix));
+                        int by = Math.Max(1, Math.Min(outH - bh - 2, dy + iy));
+                        g.DrawRectangle(haloPen, bx - 1, by - 1, bw + 2, bh + 2);
                         g.FillRectangle(badgeBg, bx, by, bw, bh);
                         g.DrawRectangle(whitePen, bx, by, bw, bh);
                         g.DrawString(lbl, badgeFont, whiteBrush, bx + 2, by);
@@ -2694,10 +2686,8 @@ namespace WinSshGui
                                 bool isOffscreen = GetComBool(uia, el, 30022, false);
                                 object rectObj;
                                 double[] rArr = TryGetComCachedProp(uia, el, 30001, out rectObj) ? (rectObj as double[]) : null;
-                                if (!isOffscreen && rArr != null && rArr.Length >= 4 &&
-                                    !double.IsNaN(rArr[0]) && !double.IsInfinity(rArr[0]) && !double.IsNaN(rArr[1]) && !double.IsInfinity(rArr[1]) &&
-                                    !double.IsNaN(rArr[2]) && !double.IsInfinity(rArr[2]) && !double.IsNaN(rArr[3]) && !double.IsInfinity(rArr[3]) &&
-                                    rArr[2] >= 4.0 && rArr[3] >= 4.0)
+                                double rSum = (rArr != null && rArr.Length >= 4) ? (rArr[0] + rArr[1] + rArr[2] + rArr[3]) : double.NaN;
+                                if (!isOffscreen && !double.IsNaN(rSum) && !double.IsInfinity(rSum) && rArr[2] >= 4.0 && rArr[3] >= 4.0)
                                 {
                                     string name = GetComStr(uia, el, 30005, "");
                                     string aid = GetComStr(uia, el, 30011, "");
@@ -3184,7 +3174,7 @@ namespace WinSshGui
                 return resp;
             }
 
-            if (isMutating || action == "wait_for") Win32.SetThreadExecutionState(Win32.ES_SYSTEM_REQUIRED | Win32.ES_DISPLAY_REQUIRED);
+            if (isMutating || action == "wait_for") Win32.SetThreadExecutionState(0x00000003u /* ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED */);
 
             if (isMutating && !(action == "click_uia" && batchDepth == 0))
             {

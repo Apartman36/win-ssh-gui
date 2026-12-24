@@ -1,4 +1,4 @@
-# Security Model & OS Boundaries (`v3.3.0`)
+# Security Model & OS Boundaries (`v3.3.1`)
 
 ## Threat Model
 
@@ -43,7 +43,7 @@
    - `FocusWindowPreserveState` guarantees `AttachThreadInput` detachment in `finally`, skips hung threads, and uses checked unassigned VK `0xE8` (never Alt `0x12`) only when required; it remains strictly non-elevated (`RunLevel Limited`) and never bypasses UIPI or UAC.
    - `--recipes` (`win_gui_recipe`, default off) confines all JSON files strictly inside `recipes_dir` via regex name validation (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), `Path.resolve().is_relative_to()` + `commonpath`, symlink/junction/`O_NOFOLLOW` refusal, atomic temp writes (`<= 50` steps, `<= 32 KB`), `shutdown`/nested `batch`/`recipe` rejection, non-recursive `{param}` substitution, and per-step `--disable-tools`/`--read-only` checks.
    - Strict type validation rejects `bool("false") -> True`, `str(None) -> "None"`, and invalid clipboard modes; unknown MCP tool names return JSON-RPC `-32602`.
-10. **Zero third-party binaries, zero telemetry & automated supply-chain checks:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**85.0 KB / `87,040` B**, zero WPF/external deps), launched as `Interactive` / `Limited`, with **zero** outbound network calls. Repository verified continuously by GitHub Actions CI, **CodeQL** (Python SAST), **OpenSSF Scorecard** (**8.1/10**, 12 checks at 10/10, Branch-Protection 8/10), **ClusterFuzzLite + Atheris** continuous fuzzing (Fuzzing 10/10), and keyless **Sigstore + SLSA v1.0** release signing and provenance.
+10. **Zero third-party binaries, zero telemetry & automated supply-chain checks:** Compiled locally on the target Windows host from one auditable C# file (`windows/win-ssh-gui.cs`) via built-in `csc.exe /warn:4 /warnaserror` (**85.5 KB / `87,552` B**, zero WPF/external deps), launched as `Interactive` / `Limited`, with **zero** outbound network calls. Repository verified continuously by GitHub Actions CI, **CodeQL** (Python SAST), **OpenSSF Scorecard** (**8.1/10**, 12 checks at 10/10, Branch-Protection 8/10), **ClusterFuzzLite + Atheris** continuous fuzzing (Fuzzing 10/10), and keyless **Sigstore + SLSA v1.0** release signing and provenance.
 
 ---
 
