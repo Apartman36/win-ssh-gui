@@ -5,7 +5,7 @@ description: Control a Windows 10/11 desktop locally (--local --auto-init) or re
 
 # win-ssh-gui (v3.4.0)
 
-Zero-dependency Windows 10/11 GUI bridge (~85 KB single-file C# `.exe`, ~7 MB idle RAM, native `CUIAutomation8`, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, physical user kill-switch).
+Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and built-in .NET 4.x `csc.exe`): 85.5 KB single-file C# `.exe`, ~24 MB bridge RSS (~55 MB with Python MCP), native `CUIAutomation8`, 32bpp DIB/PrintWindow capture, v2 mutual HMAC auth, physical user kill-switch.
 
 ## 1-Command Setup
 
