@@ -13,7 +13,7 @@ Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and
   ```powershell
   # MCP one-liner (auto-compiles and starts listener on first call)
   uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init
-  # Lean 7-tool profile (~2.0K tokens instead of ~3.8K)
+  # Lean 7-tool profile (~1.96K tokens instead of ~3.8K)
   uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile core
   ```
 - **Remote Linux/macOS -> Windows over SSH:**
@@ -34,7 +34,7 @@ Windows 10/11 GUI bridge with zero third-party pip dependencies (Python 3.9+ and
 ## Profiles & Policy Controls
 
 - `--profile full` (default): all **14 tools** (~3.8K tokens): read-only (`win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`) + mutating (`win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`).
-- `--profile core`: **7 main tools** (~1.9K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain usable as steps inside `win_gui_batch`).
+- `--profile core`: **7 main tools** (~1.96K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as steps inside `win_gui_batch`).
 - `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir <dir>`): opt-in **15th tool** `win_gui_recipe` (`list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for zero context overhead.
 - `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`): opt-in multi-target routing adding an optional `target` enum parameter to GUI tools and a read-only `win_gui_targets` tool with isolated per-target keep-alive clients and `coord_space="shot"` caches; off by default for zero context overhead.
 - Safety flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.

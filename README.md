@@ -18,21 +18,21 @@ claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --a
 
 ## Head-to-Head Benchmarks
 
-| Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui 3.1.0`** (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
+| Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui 3.4.0`** (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
 | :--- | :--- | :--- | :--- | :--- |
-| **Disk / Binary / Deps** | **1.23 MB** / **85.0 KB** `.exe` / **0 pip deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
-| **Cold start (`tools/list`)** | 68.1 ms (`full`) / 70.8 ms (`core`) | 1,635.4 ms | **28.7 ms** (Rust) | 1,217.6 ms |
-| **MCP context tax** | **~1,974 tok** (`core`, 7) / ~3,812 (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
-| **Idle RAM (RSS / Private)** | Bridge 24.4 / 19.5 MB (tree 55.0 / 31.3 MB) | 155.7 / 120.5 MB | **12.5 / 3.6 MB** (`exe`, tree **20.0 / 4.9**) | 168.1 / 605.1 MB |
-| **Active RAM (RSS / Private)** | Bridge 76.2 / **46.5 MB** (tree 112.7 / **61.1 MB**) | 226.8 / 670.9 MB | **84.6** / 61.9 MB (`exe`, tree **92.2** / 63.1) | 206.7 / 612.2 MB (OCR: 655.7) |
-| **UIA text snapshot** | **22.6 ms** (`CUIAutomation8`) | 127.8 ms | N/A (vision-only) | N/A (RapidOCR 3,213 ms) |
-| **Screenshot `2560x1440`** | **40.7 ms** (JPEG, **129 KB**); SoM **65.6 ms** | 125.7 ms (PNG, 567 KB); SoM 273.0 ms | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
-| **Verified click (`5/5`)** | **4.2 ms** (`wait_ms=0`) / 362.2 ms (default) | 570.0 ms | 101.9 ms / 135.7 ms | 107.4 ms |
-| **Type 131 chars RU+EN** | **36.5 ms** (**100%** `5/5`, `55/55` RU) | 749.6 ms (100% `5/5`) | 2,243.8 ms (100% `5/5`) | 123.5 ms (FAILED: 0% RU) |
+| **Disk / Binary / Deps** | **1.07 MB** / **85.5 KB** `.exe` / **0 pip deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
+| **Cold start (`tools/list`)** | 66.8 ms (`full`) / 67.2 ms (`core`) | 1,635.4 ms | **28.7 ms** (Rust) | 1,217.6 ms |
+| **MCP context tax** | **~1,960 tok** (`core`, 7) / ~3,782 (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
+| **Idle RAM (RSS / Private)** | Bridge 24.4 / 19.5 MB (tree 55.4 / 31.9 MB) | 155.7 / 120.5 MB | **12.5 / 3.6 MB** (`exe`, tree **20.0 / 4.9**) | 168.1 / 605.1 MB |
+| **Active RAM (RSS / Private)** | Bridge 78.6 / **48.5 MB** (tree 115.0 / 63.4 MB) | 226.8 / 670.9 MB | **84.6** / 61.9 MB (`exe`, tree **92.2** / **63.1**) | 206.7 / 612.2 MB (OCR: 655.7) |
+| **UIA text snapshot** | **41.1 ms** (`CUIAutomation8`) | 127.8 ms | N/A (vision-only) | N/A (RapidOCR 3,213 ms) |
+| **Screenshot `2560x1440`** | **44.4 ms** (JPEG, **168 KB**); SoM **71.2 ms** | 125.7 ms (PNG, 567 KB); SoM 273.0 ms | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
+| **Verified click (`5/5`)** | **1.9 ms** (`wait_ms=0`) / 368.5 ms (default) | 570.0 ms | 101.9 ms / 135.7 ms | 107.4 ms |
+| **Type 131 chars RU+EN** | **34.0 ms** (**100%** `5/5`, `55/55` RU) | 749.6 ms (100% `5/5`) | 2,243.8 ms (100% `5/5`) | 123.5 ms (FAILED: 0% RU) |
 | **Transport** | **Local TCP (`0.57 ms`) + Remote SSH** | Local stdio/HTTP | Local Rust daemon | Local stdio |
 | **External telemetry** | **None (0)** | PostHog ON by default | **None** | **None** |
 
-*Measured head-to-head on 2026-12-23 on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry). Full methodology: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
+*`win-ssh-gui 3.4.0` measured on 2026-12-24 (competitor baselines 2026-12-23) on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry). Full methodology: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
 
 ![Head-to-head animated dashboard: win-ssh-gui v3.4.0 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v3.gif)
 
@@ -40,7 +40,7 @@ claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --a
 
 - **No admin/UAC windows by design (UIPI):** runs at Medium Integrity (`target_elevated` error on elevated windows like Task Manager, `regedit`, or UAC prompts) so a prompt-injected agent cannot silently elevate privileges.
 - **Corporate EDR / Defender:** compiling an unsigned `.exe` on the fly with `csc.exe` in `%LOCALAPPDATA%` that calls `SendInput` and captures screenshots can trigger strict enterprise EDR policies; designed for personal workstations, dev machines, and VMs.
-- **Cold start vs Rust:** native Rust tools like `DeskDive` start faster (`28.7 ms` vs `68.1 ms`) and use less idle RAM (`12.5 MB` vs `24.4 MB` bridge / `55.0 MB` tree), while `win-ssh-gui` trades ~40 ms startup for zero Rust toolchain, SSH Session 0 bypass, native UIA, and a smaller MCP schema (`~1.9K` tokens in `--profile core`).
+- **Cold start vs Rust:** native Rust tools like `DeskDive` start faster (`28.7 ms` vs `66.8 ms`) and use less idle RAM (`12.5 MB` vs `24.4 MB` bridge / `55.4 MB` tree), while `win-ssh-gui` trades ~38 ms startup for zero Rust toolchain, SSH Session 0 bypass, native UIA, and a smaller MCP schema (`~1.96K` tokens in `--profile core`).
 - **Requires unlocked desktop session:** standard Windows desktop automation limitation (`OpenInputDesktop` detects `LogonUI` lock screens cleanly in `<0.02 ms`).
 
 ## Architecture & Core Design
@@ -202,7 +202,7 @@ Reproduce MCP context token tax, cold start, RSS RAM, and schema checks with [`m
 uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile core" "uvx --from win-ssh-gui win-ssh-gui-mcp --local"
 ```
 
-![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: core vs full MCP profile](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-local-vlm.png)
+![Local VLM Computer Use benchmark on RTX 5060 Ti 16 GB: win-ssh-gui 3.4.0 profile diet and 8-app real-apps canary](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/chart-local-vlm.png)
 
 ## Community Extensions
 

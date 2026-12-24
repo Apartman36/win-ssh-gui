@@ -6,7 +6,7 @@
 
 - Local Windows / Windows VM (1-command zero-SSH MCP):
   - `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init`
-  - Lean 7-tool profile (~2.0K tokens): `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile core`
+  - Lean 7-tool profile (~1.96K tokens): `uvx --from win-ssh-gui win-ssh-gui-mcp --local --auto-init --profile core`
   - Manual CLI setup: `uvx win-ssh-gui init --local` and `uvx win-ssh-gui mcp-config --local --client claude`
 - Remote Linux/macOS host over SSH:
   - Configure `~/.config/win-ssh-gui/config.json`, then run `uvx win-ssh-gui init`.
@@ -49,7 +49,7 @@
 ## Documentation
 
 - [SKILL.md](SKILL.md): Concise official AI-agent skill
-- [README.md](README.md): Overview, 1-command local/SSH quickstart, benchmarks, FAQ
+- [README.md](README.md): Overview, 1-command local/SSH quickstart, benchmarks, limitations, architecture
 - [docs/SPEC.md](docs/SPEC.md): Full JSON protocol, CLI flags, 14 MCP tools, and error codes
 - [docs/SECURITY.md](docs/SECURITY.md): Threat model, v2 mutual HMAC-SHA256, user kill-switch, NTFS ACLs, UIPI/UAC boundaries
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md): Live Windows 11 state-oracle E2E latencies and resource stability
@@ -59,7 +59,7 @@
 
 - `windows/win-ssh-gui.cs`: Single-file C# 5 listener (85.5 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
 - `cli/win-ssh-gui`: Zero-dependency Python 3 CLI and persistent keep-alive client
-- `mcp/win_ssh_gui_mcp.py`: Zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, opt-in `--recipes`, `--auto-init`, MCP `2025-11-25`)
+- `mcp/win_ssh_gui_mcp.py`: Zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, opt-in `--recipes`, opt-in `--targets`, `--auto-init`, MCP `2025-11-25`)
 - `win_ssh_gui/recipes.py`: Opt-in safe JSON recipe storage & compiler (`--recipes`, zero external deps)
 - `server.json`: Official MCP Registry manifest (`io.github.Apartman36/win-ssh-gui`)
 - `scripts/bench_e2e.py`: Deterministic WinForms state-oracle + multi-app E2E benchmark suite (63 live checks)
