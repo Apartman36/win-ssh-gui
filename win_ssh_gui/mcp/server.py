@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import concurrent.futures
 import json
 import os
 import sys
@@ -126,14 +125,22 @@ def main(argv=None) -> None:
         sys.stderr.write(f"error: {exc}\n")
         sys.exit(2)
 
-    executor = concurrent.futures.ThreadPoolExecutor(
-        max_workers=_compute_max_workers(),
-        thread_name_prefix="wsg-mcp",
-    )
+    executor = None
     pending_lock = threading.Lock()
     pending_futures = set()
     lane_queues = {}
     lane_active = set()
+
+    def _get_executor():
+        nonlocal executor
+        if executor is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            executor = ThreadPoolExecutor(
+                max_workers=_compute_max_workers(),
+                thread_name_prefix="wsg-mcp",
+            )
+        return executor
 
     def _on_future_done(fut) -> None:
         with pending_lock:
@@ -157,7 +164,7 @@ def main(argv=None) -> None:
             q.append((rid, tool_name, tool_args))
             if lane_key not in lane_active:
                 lane_active.add(lane_key)
-                fut = executor.submit(_drain_lane, lane_key)
+                fut = _get_executor().submit(_drain_lane, lane_key)
                 pending_futures.add(fut)
                 fut.add_done_callback(_on_future_done)
 
@@ -230,8 +237,11 @@ def main(argv=None) -> None:
         with pending_lock:
             in_flight = list(pending_futures)
         if in_flight:
-            concurrent.futures.wait(in_flight, timeout=SHUTDOWN_DRAIN_TIMEOUT_S)
-        executor.shutdown(wait=False, cancel_futures=True)
+            from concurrent.futures import wait as _wait_futures
+
+            _wait_futures(in_flight, timeout=SHUTDOWN_DRAIN_TIMEOUT_S)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
         close_target_clients()
         if handlers._CLI_MOD is not None and hasattr(handlers._CLI_MOD, "close_persistent_connection"):
             try:

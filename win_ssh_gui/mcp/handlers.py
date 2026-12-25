@@ -1,8 +1,6 @@
 """Tool dispatch, runtime policy, response diet, and fused post-action shot handling."""
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import json
 import os
 import threading
@@ -339,6 +337,8 @@ def _get_recipes_module():
             here = Path(__file__).resolve().parent
             for cand in (here.parent / "recipes.py", here.parent.parent / "win_ssh_gui" / "recipes.py"):
                 if cand.is_file():
+                    import importlib.util
+
                     spec = importlib.util.spec_from_file_location("win_ssh_gui_recipes_inproc", str(cand))
                     if spec is not None and spec.loader is not None:
                         mod = importlib.util.module_from_spec(spec)
@@ -353,6 +353,9 @@ def _get_cli_module():
     global _CLI_MOD
     with _MODULE_LOAD_LOCK:
         if _CLI_MOD is None:
+            import importlib.machinery
+            import importlib.util
+
             cli_path = os.environ.get("WIN_SSH_GUI_CLI") or CLI
             loader = importlib.machinery.SourceFileLoader("win_ssh_gui_cli_inproc", cli_path)
             spec = importlib.util.spec_from_loader("win_ssh_gui_cli_inproc", loader)
