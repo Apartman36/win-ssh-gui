@@ -1379,18 +1379,25 @@ def save_embedded_image(resp: dict, dest_path: str) -> None:
             resp[key] = img[key]
 
 
-def _resolve_cs_source(cs_source: str) -> Path:
-    src = Path(cs_source) if cs_source else Path()
-    if cs_source and src.is_file():
-        return src
-    candidates = [
-        Path(__file__).resolve().parent.parent / "windows" / "win-ssh-gui.cs",
-        Path(__file__).resolve().parent / "win-ssh-gui.cs",
-    ]
-    found = next((c for c in candidates if c.is_file()), None)
-    if found is None:
-        raise FileNotFoundError(f"C# source not found: {cs_source or candidates[0]}")
-    return found
+def _resolve_cs_sources(cs_source: str) -> list:
+    if cs_source:
+        src = Path(cs_source)
+        if src.is_file():
+            return [src]
+        if src.is_dir():
+            files = sorted(src.glob("*.cs"))
+            if files:
+                return files
+        raise FileNotFoundError(f"C# source not found: {cs_source}")
+    here = Path(__file__).resolve().parent
+    for cand_dir in (here.parent / "windows", here / "windows", here):
+        if (cand_dir / "Program.cs").is_file():
+            files = sorted(cand_dir.glob("*.cs"))
+            if files:
+                return files
+        if (cand_dir / "win-ssh-gui.cs").is_file():
+            return [cand_dir / "win-ssh-gui.cs"]
+    raise FileNotFoundError(f"C# source not found under {here.parent / 'windows'}")
 
 
 def find_local_csc():
@@ -1504,7 +1511,7 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         return 1
 
     try:
-        src = _resolve_cs_source(cs_source)
+        srcs = _resolve_cs_sources(cs_source)
     except FileNotFoundError as exc:
         if not quiet:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
@@ -1541,8 +1548,7 @@ def cmd_init_local(cfg: dict, cs_source: str, no_task: bool = False, quiet: bool
         "/r:System.Windows.Forms.dll",
         "/r:System.Drawing.dll",
         "/r:System.Web.Extensions.dll",
-        str(src),
-    ]
+    ] + [str(s) for s in srcs]
     res = subprocess.run(cmd, capture_output=True, timeout=35, creationflags=_win_creationflags())
     if res.returncode != 0:
         try:
@@ -1616,7 +1622,7 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
 
     _PERSISTENT_CLIENT.close()
     try:
-        src = _resolve_cs_source(cs_source)
+        srcs = _resolve_cs_sources(cs_source)
     except FileNotFoundError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
@@ -1627,7 +1633,18 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
     port = cfg["gui_port"]
     task = cfg["task_name"]
 
-    ps_mkdir = f"New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '{rdir}') | Out-Null"
+    remote_posix_dir = cfg["remote_dir"].replace("\\", "/").strip("/")
+    multi_src = len(srcs) > 1
+
+    if multi_src:
+        ps_mkdir = (
+            f"$base = Join-Path $env:USERPROFILE '{rdir}'; "
+            f"$srcDir = Join-Path $base 'win-ssh-gui-src'; "
+            f"if (Test-Path $srcDir) {{ Remove-Item $srcDir -Recurse -Force }}; "
+            f"New-Item -ItemType Directory -Force -Path $srcDir | Out-Null"
+        )
+    else:
+        ps_mkdir = f"New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '{rdir}') | Out-Null"
     enc_mk = base64.b64encode(ps_mkdir.encode("utf-16le")).decode("ascii")
     subprocess.run(
         ["ssh"] + ssh_opts(cfg) + ["--", cfg["host"], f"powershell -NoProfile -EncodedCommand {enc_mk}"],
@@ -1636,19 +1653,32 @@ def cmd_init(cfg: dict, cs_source: str, no_task: bool = False) -> int:
         creationflags=_win_creationflags(),
     )
 
-    remote_posix_dir = cfg["remote_dir"].replace("\\", "/").strip("/")
-    remote_cs = f"{remote_posix_dir}/win-ssh-gui-src.cs"
+    if multi_src:
+        remote_dst = f"{remote_posix_dir}/win-ssh-gui-src/"
+        scp_cmd = ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--"] + [str(s) for s in srcs] + [f"{cfg['host']}:{remote_dst}"]
+        cs_prep_ps = (
+            "$srcDir = Join-Path $base 'win-ssh-gui-src'\n"
+            "$csFiles = @(Get-ChildItem -Path $srcDir -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName })\n"
+            "if ($csFiles.Count -eq 0) { throw \"No C# source files found in $srcDir\" }"
+        )
+        cs_cleanup_ps = "Remove-Item $srcDir -Recurse -Force -ErrorAction SilentlyContinue"
+    else:
+        remote_cs = f"{remote_posix_dir}/win-ssh-gui-src.cs"
+        scp_cmd = ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--", str(srcs[0]), f"{cfg['host']}:{remote_cs}"]
+        cs_prep_ps = "$csFiles = @((Join-Path $base 'win-ssh-gui-src.cs'))"
+        cs_cleanup_ps = "Remove-Item (Join-Path $base 'win-ssh-gui-src.cs') -Force -ErrorAction SilentlyContinue"
+
     subprocess.run(
-        ["scp", "-q"] + ssh_opts(cfg, for_scp=True) + ["--", str(src), f"{cfg['host']}:{remote_cs}"],
+        scp_cmd,
         check=True,
-        timeout=15,
+        timeout=20,
         creationflags=_win_creationflags(),
     )
 
     ps_install = f"""
 $ErrorActionPreference = 'Stop'
 $base = Join-Path $env:USERPROFILE '{rdir}'
-$cs = Join-Path $base 'win-ssh-gui-src.cs'
+{cs_prep_ps}
 $exe = Join-Path $base '{exe_name}'
 $exeNew = Join-Path $base '{exe_name}.new'
 $tok = Join-Path $base '{tok_name}'
@@ -1657,15 +1687,15 @@ if (-not (Test-Path $csc)) {{ $csc = Join-Path $env:WINDIR 'Microsoft.NET\\Frame
 if (-not (Test-Path $csc)) {{ throw 'csc.exe (.NET Framework 4.x) not found' }}
 & $csc /nologo /warn:4 /optimize /target:winexe "/out:$exeNew" `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
-  $cs
-if ($LASTEXITCODE -ne 0) {{ Remove-Item $exeNew -Force -ErrorAction SilentlyContinue; Remove-Item $cs -Force -ErrorAction SilentlyContinue; throw "csc.exe failed with exit code $LASTEXITCODE" }}
+  @csFiles
+if ($LASTEXITCODE -ne 0) {{ Remove-Item $exeNew -Force -ErrorAction SilentlyContinue; {cs_cleanup_ps}; throw "csc.exe failed with exit code $LASTEXITCODE" }}
 Get-Process | Where-Object {{ $_.Path -eq $exe }} | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 for ($i = 0; $i -lt 5; $i++) {{
     try {{ Move-Item -Path $exeNew -Destination $exe -Force; break }}
     catch {{ if ($i -eq 4) {{ throw }}; Start-Sleep -Milliseconds 200 }}
 }}
-Remove-Item $cs -Force -ErrorAction SilentlyContinue
+{cs_cleanup_ps}
 Remove-Item $tok -Force -ErrorAction SilentlyContinue
 $act = New-ScheduledTaskAction -Execute $exe -Argument "--port {port} --token-file `"$tok`""
 $trg = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
@@ -2110,7 +2140,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init", parents=[shared], help="Compile C# listener with csc.exe (locally with --local or remotely over SSH), register AtLogOn task, and verify")
-    p_init.add_argument("--source", default="", help="Path to win-ssh-gui.cs")
+    p_init.add_argument("--source", default="", help="Path to C# source file or directory (default: windows/*.cs)")
     p_init.add_argument("--no-task", action="store_true", help="Skip AtLogOn Scheduled Task registration in --local mode")
 
     sub.add_parser("doctor", parents=[shared], help="Diagnose local or SSH setup, csc.exe, token, and listener health")

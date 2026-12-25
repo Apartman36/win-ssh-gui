@@ -17,13 +17,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: '3.12'
-      - name: Compile win-ssh-gui.cs with built-in csc.exe (zero SDK/NuGet/WPF, /warn:4 /warnaserror)
+      - name: Compile windows/*.cs with built-in csc.exe (zero SDK/NuGet/WPF, /warn:4 /warnaserror)
         shell: pwsh
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $out = & $csc /nologo /warn:4 /warnaserror /optimize /target:winexe /out:win-ssh-gui.exe `
             /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
-            windows\win-ssh-gui.cs 2>&1
+            windows\*.cs 2>&1
           if ($out) { Write-Host ($out | Out-String) }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sz = (Get-Item win-ssh-gui.exe).Length
@@ -148,7 +148,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Syntax & CLI checks
         run: |
-          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py win_ssh_gui/entry.py win_ssh_gui/recipes.py
+          python3 -m py_compile cli/win-ssh-gui mcp/win_ssh_gui_mcp.py benchmarks/run_10_services.py scripts/bench_e2e.py win_ssh_gui/entry.py win_ssh_gui/recipes.py win_ssh_gui/mcp/__init__.py win_ssh_gui/mcp/schemas.py win_ssh_gui/mcp/coord_space.py win_ssh_gui/mcp/targets.py win_ssh_gui/mcp/handlers.py win_ssh_gui/mcp/server.py
           python3 cli/win-ssh-gui --version
           python3 cli/win-ssh-gui --help >/dev/null
           python3 cli/win-ssh-gui init --help >/dev/null
@@ -166,7 +166,23 @@ jobs:
           whl = glob.glob("dist-wheel/*.whl")[0]
           with zipfile.ZipFile(whl) as zf:
               names = set(zf.namelist())
-          for req in ("win_ssh_gui/recipes.py", "win_ssh_gui/data/win-ssh-gui", "win_ssh_gui/data/win_ssh_gui_mcp.py", "win_ssh_gui/data/win-ssh-gui.cs"):
+          for req in (
+              "win_ssh_gui/recipes.py",
+              "win_ssh_gui/mcp/__init__.py",
+              "win_ssh_gui/mcp/schemas.py",
+              "win_ssh_gui/mcp/coord_space.py",
+              "win_ssh_gui/mcp/targets.py",
+              "win_ssh_gui/mcp/handlers.py",
+              "win_ssh_gui/mcp/server.py",
+              "win_ssh_gui/data/win-ssh-gui",
+              "win_ssh_gui/data/win_ssh_gui_mcp.py",
+              "win_ssh_gui/data/windows/Program.cs",
+              "win_ssh_gui/data/windows/ProtocolAuth.cs",
+              "win_ssh_gui/data/windows/WindowManager.cs",
+              "win_ssh_gui/data/windows/CaptureAndSoM.cs",
+              "win_ssh_gui/data/windows/InputSend.cs",
+              "win_ssh_gui/data/windows/UiaTree.cs",
+          ):
               assert req in names, f"Missing {req} in built wheel: {sorted(names)}"
           print("sdist -> wheel packaging check passed:", whl)
           EOF

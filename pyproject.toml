@@ -25,4 +25,4 @@ win-ssh-gui-mcp = "win_ssh_gui.entry:run_mcp"
 include = ["win_ssh_gui*"]
 
 [tool.setuptools.package-data]
-win_ssh_gui = ["data/*"]
+win_ssh_gui = ["data/*", "data/windows/*.cs"]

@@ -599,7 +599,10 @@ class TestCliV20(unittest.TestCase):
                         with redirect_stdout(buf):
                             rc = self.cli.cmd_init(cfg, "")
             self.assertEqual(rc, 0)
-            self.assertEqual(scp_cmds[0][-1], "user@127.0.0.1:.ssh/sub/win-ssh-gui-src.cs")
+            self.assertEqual(scp_cmds[0][-1], "user@127.0.0.1:.ssh/sub/win-ssh-gui-src/")
+            cs_uploaded = [Path(arg).name for arg in scp_cmds[0] if isinstance(arg, str) and arg.endswith(".cs")]
+            self.assertEqual(len(cs_uploaded), 6)
+            self.assertIn("Program.cs", cs_uploaded)
 
     def test_dynamic_timeouts_and_empty_click_uia_query_rejected(self):
         # estimate_batch_timeout clamps wait_ms to 15000 and includes uia/click_uia timeout_ms

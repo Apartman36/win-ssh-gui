@@ -2009,6 +2009,160 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertFalse(ok_dis)
         self.assertEqual(json.loads(b_dis[0]["text"])["error_code"], "tool_disabled")
 
+    def test_v4_want_shot_inherits_active_window_crop_and_respects_explicit_false(self):
+        cli = self.mcp._get_cli_module()
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        shot_img = {
+            "format": "jpeg",
+            "bytes": 4,
+            "x": 100,
+            "y": 80,
+            "width": 640,
+            "height": 480,
+            "orig_width": 640,
+            "orig_height": 480,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "data_b64": b64,
+        }
+        sent = []
+
+        def fake_send(_cfg, payload, **kw):
+            sent.append(dict(payload))
+            resp = {"ok": True, "action": payload["action"], "layout_hash": "a1b2c3d4e5f6"}
+            if payload["action"] == "shot" or payload.get("want_shot"):
+                resp["image"] = dict(shot_img)
+            return resp
+
+        with mock.patch.object(cli, "send_request", side_effect=fake_send):
+            # 1. Active-window shot caches active_window=True
+            ok_s, _ = self.mcp.dispatch_tool("win_gui_shot", {"active_window": True})
+            self.assertTrue(ok_s)
+            self.assertIs(sent[-1].get("active_window"), True)
+
+            # 2. Subsequent actions with want_shot=True inherit shot_active_window=True
+            for tool_name, args in (
+                ("win_gui_click", {"x": 120, "y": 100, "want_shot": True}),
+                ("win_gui_type", {"text": "hi", "want_shot": True}),
+                ("win_gui_key", {"combo": "Enter", "want_shot": True}),
+                ("win_gui_focus", {"query": "Calc", "want_shot": True}),
+                ("win_gui_drag", {"x1": 110, "y1": 100, "x2": 200, "y2": 150, "want_shot": True}),
+                ("win_gui_scroll", {"x": 120, "y": 100, "delta": -120, "want_shot": True}),
+                ("win_gui_wait_for", {"active_window": "Calc", "want_shot": True}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 10}], "want_shot": True}),
+            ):
+                with self.subTest(inherit_tool=tool_name):
+                    ok_a, _ = self.mcp.dispatch_tool(tool_name, args)
+                    self.assertTrue(ok_a)
+                    self.assertIs(sent[-1].get("shot_active_window"), True)
+                    if tool_name == "win_gui_wait_for":
+                        self.assertEqual(sent[-1]["active_window"], "Calc")
+
+            # 3. win_gui_click_uia also inherits shot_active_window=True when want_shot=True
+            cuia_calls = []
+            with mock.patch.object(
+                cli,
+                "execute_click_uia",
+                side_effect=lambda _c, **kw: (cuia_calls.append(dict(kw)), {"ok": True, "action": "click_uia", "image": dict(shot_img)})[1],
+            ):
+                ok_cu, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "want_shot": True})
+                self.assertTrue(ok_cu)
+                self.assertIs(cuia_calls[-1]["shot_active_window"], True)
+
+                # Explicit shot_active_window=False overrides inheritance on click_uia and resets cached mode
+                ok_cu2, _ = self.mcp.dispatch_tool("win_gui_click_uia", {"query": "OK", "want_shot": True, "shot_active_window": False})
+                self.assertTrue(ok_cu2)
+                self.assertIs(cuia_calls[-1]["shot_active_window"], False)
+
+            # 4. After explicit shot_active_window=False returned a full-screen shot, next want_shot stays full-screen
+            ok_c2, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 120, "y": 100, "want_shot": True})
+            self.assertTrue(ok_c2)
+            self.assertNotIn("shot_active_window", sent[-1])
+
+            # 5. Re-enable active_window via win_gui_shot, then override via explicit shot_active_window=False on click
+            self.mcp.dispatch_tool("win_gui_shot", {"active_window": True})
+            ok_ov, _ = self.mcp.dispatch_tool("win_gui_click", {"x": 120, "y": 100, "want_shot": True, "shot_active_window": False})
+            self.assertTrue(ok_ov)
+            self.assertNotIn("shot_active_window", sent[-1])
+
+            # 6. Full-screen win_gui_shot(), PrintWindow shot, and region shot reset active_window inheritance
+            for reset_args in (
+                {},
+                {"window": "Calc", "active_window": True},
+                {"region": [0, 0, 200, 200], "active_window": True},
+            ):
+                with self.subTest(reset_args=reset_args):
+                    self.mcp.dispatch_tool("win_gui_shot", {"active_window": True})
+                    self.mcp.dispatch_tool("win_gui_shot", reset_args)
+                    self.mcp.dispatch_tool("win_gui_click", {"x": 50, "y": 50, "want_shot": True})
+                    self.assertNotIn("shot_active_window", sent[-1])
+
+            # 7. Batch inner step with want_shot=True inherits active_window unless explicitly overridden
+            self.mcp.dispatch_tool("win_gui_shot", {"active_window": True})
+            ok_b, _ = self.mcp.dispatch_tool(
+                "win_gui_batch",
+                {"steps": [{"action": "click", "x": 10, "y": 10, "want_shot": True}]},
+            )
+            self.assertTrue(ok_b)
+            self.assertIs(sent[-1]["steps"][0].get("shot_active_window"), True)
+
+    def test_v4_want_shot_active_window_inheritance_isolated_per_target(self):
+        cli = self.mcp._get_cli_module()
+        b64 = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+        shot_img = {
+            "format": "jpeg",
+            "bytes": 4,
+            "x": 0,
+            "y": 0,
+            "width": 640,
+            "height": 480,
+            "orig_width": 640,
+            "orig_height": 480,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+            "data_b64": b64,
+        }
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "targets.json"
+            tf.write_text(
+                json.dumps({
+                    "default": "box_a",
+                    "targets": {
+                        "box_a": {"local": True, "gui_port": 18851},
+                        "box_b": {"local": True, "gui_port": 18852},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            self.mcp.configure_runtime(targets=str(tf), read_only=False, disable_tools=set())
+            sent = []
+
+            def fake_send(_cfg, payload, **kw):
+                sent.append((_cfg["gui_port"], dict(payload)))
+                resp = {"ok": True, "action": payload["action"], "layout_hash": "a1b2c3d4e5f6"}
+                if payload["action"] == "shot" or payload.get("want_shot"):
+                    resp["image"] = dict(shot_img)
+                return resp
+
+            with mock.patch.object(cli, "send_request", side_effect=fake_send):
+                self.mcp.dispatch_tool("win_gui_shot", {"target": "box_a", "active_window": True})
+                self.mcp.dispatch_tool("win_gui_click", {"target": "box_a", "x": 10, "y": 10, "want_shot": True})
+                self.mcp.dispatch_tool("win_gui_click", {"target": "box_b", "x": 10, "y": 10, "want_shot": True})
+
+            self.assertEqual(sent[1][0], 18851)
+            self.assertIs(sent[1][1].get("shot_active_window"), True)
+            self.assertEqual(sent[2][0], 18852)
+            self.assertNotIn("shot_active_window", sent[2][1])
+
+    def test_v4_exact_mcp_schema_char_budget_preserved(self):
+        self.mcp.configure_runtime(profile="full", recipes=False, targets="", read_only=False, disable_tools=set())
+        full_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
+        self.assertEqual(full_chars, 15128)
+
+        self.mcp.configure_runtime(profile="core", recipes=False, targets="", read_only=False, disable_tools=set())
+        core_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
+        self.assertEqual(core_chars, 7840)
+
 
 if __name__ == "__main__":
     unittest.main()

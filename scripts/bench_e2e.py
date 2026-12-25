@@ -1097,6 +1097,17 @@ def run_cli_cmd(cli_path: Path, args: list, timeout: int = 25, stdin_text: str =
     return dt_ms, p.returncode, data
 
 
+def _elem_center(el: dict) -> tuple:
+    """Return (cx, cy) from element center or compact rect [x, y, w, h]."""
+    c = el.get("center")
+    if isinstance(c, list) and len(c) >= 2:
+        return int(c[0]), int(c[1])
+    r = el.get("rect")
+    if isinstance(r, list) and len(r) >= 4:
+        return int(round(r[0] + r[2] / 2.0)), int(round(r[1] + r[3] / 2.0))
+    raise KeyError(f"Element missing both 'center' and 'rect': {el!r}")
+
+
 def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") -> dict:
     if os.name != "nt":
         raise RuntimeError("--mode local must run directly on Windows")
@@ -1104,7 +1115,9 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
     expected_version = expected_version or detect_repo_version(repo_root)
     cli_path = repo_root / "cli" / "win-ssh-gui"
     mcp_path = repo_root / "mcp" / "win_ssh_gui_mcp.py"
-    cs_path = repo_root / "windows" / "win-ssh-gui.cs"
+    cs_files = sorted((repo_root / "windows").glob("*.cs"))
+    if not cs_files:
+        raise RuntimeError(f"No C# source files found under {repo_root / 'windows'}")
 
     rec = BenchRecorder()
     session_id = _get_windows_session_id()
@@ -1162,8 +1175,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
                 str(csc), "/nologo", "/warn:4", "/warnaserror", "/optimize", "/target:winexe",
                 f"/out:{listener_exe}",
                 "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll",
-                str(cs_path),
-            ],
+            ] + [str(p) for p in cs_files],
             capture_output=True, text=True, timeout=40,
         )
         build_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -1540,8 +1552,8 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         # TOOL 6 & 7: win_gui_click (coords) + win_gui_click_uia + win_gui_click(uia_index)
         # =====================================================================
         assert el_btn is not None and el_inp is not None and el_sld is not None
-        btn_cx, btn_cy = el_btn["center"]
-        inp_cx, inp_cy = el_inp["center"]
+        btn_cx, btn_cy = _elem_center(el_btn)
+        inp_cx, inp_cy = _elem_center(el_inp)
 
         st_pre_click = _read_oracle_state(oracle_state_file)
         assert st_pre_click["clicks"] == 0, f"Expected initial clicks=0, got {st_pre_click['clicks']}"
@@ -1730,7 +1742,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         # =====================================================================
         st_pre_scr = _read_oracle_state(oracle_state_file)
         if el_itm is not None:
-            scr_x, scr_y = el_itm["center"]
+            scr_x, scr_y = _elem_center(el_itm)
         else:
             # Fallback below slider inside OracleList region
             scr_x = int(s_rect[0] + s_rect[2] // 2)
@@ -1779,7 +1791,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         # Async frame_change: click OraclePulseBtn (wait_ms=0), which flips a 310x210 panel Black->Yellow after 450ms!
         el_pulse = next((e for e in elems if e.get("id") == "OraclePulseBtn" or e.get("name") == "OraclePulseBtn"), None)
         assert el_pulse is not None, "OraclePulseBtn not found in UIA"
-        px, py = el_pulse["center"]
+        px, py = _elem_center(el_pulse)
         _, ok_pclick, _, _, _ = mcp.call_tool("win_gui_click", {"x": px, "y": py, "wait_ms": 0})
         dt_w3, ok_w3, w3_meta, _, _ = mcp.call_tool("win_gui_wait_for", {
             "frame_change": True,
@@ -1961,7 +1973,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         caret_ok = (
             ok_gti
             and isinstance(gti_scr.get("caret_rect"), list) and len(gti_scr["caret_rect"]) == 4
-            and gti_scr.get("in_menu_mode") is False
+            and gti_scr.get("in_menu_mode", False) is False
         )
         rec.record(
             "v21_get_gui_thread_info_caret", "win_gui_status", caret_ok, dt_gti,
@@ -2009,7 +2021,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         # V4. Hung UI thread -> CUIAutomation8 TransactionTimeout=500ms aborts cleanly & recovers!
         el_hang = next((e for e in elems if e.get("id") == "OracleHangBtn" or e.get("name") == "OracleHangBtn"), None)
         if el_hang is not None:
-            hx, hy = el_hang["center"]
+            hx, hy = _elem_center(el_hang)
             mcp.call_tool("win_gui_click", {"x": hx, "y": hy, "wait_ms": 0})
             time.sleep(0.15)
             dt_hu, ok_hu, hu_meta, _, _ = mcp.call_tool("win_gui_uia", {"max": 40, "depth": 6, "timeout_ms": 1500})
@@ -2117,7 +2129,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
             _, _, u_ref, _, _ = mcp.call_tool("win_gui_uia", {"max": 100, "depth": 8})
             el_twin = next((e for e in (u_ref.get("elements") or []) if e.get("id") == "OracleTwinBtn" or e.get("name") == "OracleTwinBtn"), None)
         if el_twin is not None:
-            tx, ty = el_twin["center"]
+            tx, ty = _elem_center(el_twin)
             mcp.call_tool("win_gui_click", {"x": tx, "y": ty, "wait_ms": 150})
             dt_tw, ok_tw, _, _, _ = mcp.call_tool("win_gui_wait_for", {"window_title": "WinSshGui-E2E-Oracle-Duplicate", "timeout_ms": 3000, "poll_ms": 80})
             mcp.call_tool("win_gui_focus", {"query": "WinSshGui-E2E-Oracle-Duplicate", "state": "focus"})
@@ -2380,7 +2392,7 @@ def run_local_suite(gui_port: int, repo_root: Path, expected_version: str = "") 
         el_twin2 = next((e for e in elems if e.get("id") == "OracleTwinBtn" or e.get("name") == "OracleTwinBtn"), None)
         t0_bw = time.perf_counter()
         if el_twin2 is not None:
-            tw_x, tw_y = el_twin2["center"]
+            tw_x, tw_y = _elem_center(el_twin2)
             _, ok_bw, bw_meta, _, _ = mcp.call_tool("win_gui_batch", {
                 "expect_process": "OracleApp",
                 "steps": [
@@ -2873,6 +2885,7 @@ $ErrorActionPreference = 'Stop'
 $base = Join-Path (Join-Path $env:USERPROFILE 'AppData\\Local\\Temp') '{remote_rel}'
 New-Item -ItemType Directory -Force -Path (Join-Path $base 'cli') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $base 'mcp') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $base 'win_ssh_gui\\mcp') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $base 'windows') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $base 'scripts') | Out-Null
 Write-Output $base
@@ -2891,9 +2904,14 @@ Write-Output $base
         files_to_stage = [
             (repo_root / "cli" / "win-ssh-gui", f"{remote_scp_base}/cli/win-ssh-gui"),
             (repo_root / "mcp" / "win_ssh_gui_mcp.py", f"{remote_scp_base}/mcp/win_ssh_gui_mcp.py"),
-            (repo_root / "windows" / "win-ssh-gui.cs", f"{remote_scp_base}/windows/win-ssh-gui.cs"),
+            (repo_root / "win_ssh_gui" / "__init__.py", f"{remote_scp_base}/win_ssh_gui/__init__.py"),
+            (repo_root / "win_ssh_gui" / "recipes.py", f"{remote_scp_base}/win_ssh_gui/recipes.py"),
             (Path(__file__).resolve(), f"{remote_scp_base}/scripts/bench_e2e.py"),
         ]
+        for py_file in sorted((repo_root / "win_ssh_gui" / "mcp").glob("*.py")):
+            files_to_stage.append((py_file, f"{remote_scp_base}/win_ssh_gui/mcp/{py_file.name}"))
+        for cs_file in sorted((repo_root / "windows").glob("*.cs")):
+            files_to_stage.append((cs_file, f"{remote_scp_base}/windows/{cs_file.name}"))
         for src, dst in files_to_stage:
             subprocess.run(
                 ["scp", "-q"] + _ssh_base_args(cfg, for_scp=True, ctrl_path=ctrl_path) + [str(src), f"{host}:{dst}"],
