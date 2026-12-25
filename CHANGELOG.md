@@ -1,5 +1,23 @@
 # Changelog
 
+## [4.0.0] - 2026-12-25
+Modular C# & MCP architecture, concurrent per-target MCP dispatch, opt-in UIA snapshot caching & structural diff mode, and sticky `active_window` post-action shot inheritance (**`87,552` bytes / `85.5 KB` `< 88 KB`**, `0` compiler warnings, `0` third-party pip deps):
+
+- **Modular C# Listener & MCP Server Architecture (`windows/*.cs`, `win_ssh_gui/mcp/*.py`):**
+  - Split the single-file C# listener into 6 focused partial-class modules (`Program.cs`, `ProtocolAuth.cs`, `WindowManager.cs`, `CaptureAndSoM.cs`, `InputSend.cs`, `UiaTree.cs`), compiling to the exact same **`87,552` B (`85.5 KB`)** single `.exe` via built-in `csc.exe /warn:4 /warnaserror /optimize` with zero WPF/NuGet deps.
+  - Split the MCP server into `win_ssh_gui/mcp/` (`schemas.py`, `coord_space.py`, `targets.py`, `uia_cache.py`, `handlers.py`, `server.py`) while keeping `mcp/win_ssh_gui_mcp.py` as a 100% backwards-compatible stdio entrypoint shim.
+- **Concurrent Per-Target MCP Dispatch (`win_ssh_gui/mcp/server.py`, `win_ssh_gui/mcp/targets.py`, `win_ssh_gui/mcp/handlers.py`):**
+  - Replaced the single-threaded synchronous `stdin` loop with a bounded `ThreadPoolExecutor` (`max_workers=min(8, max(2, len(targets)))`, with graceful EOF drain of in-flight futures and clean client shutdown) and dedicated `_REPLY_LOCK` framing in `reply()` so concurrent JSON-RPC responses never interleave.
+  - Added per-target execution locks (`get_target_lock`) so calls to distinct targets (`--targets`) run in parallel while calls to the same target remain strictly serialized (preventing focus/mouse/ControlMaster races).
+- **Opt-In UIA Snapshot Cache & Structural Diff Mode (`win_ssh_gui/mcp/uia_cache.py`, `win_gui_uia`, `windows/Program.cs`):**
+  - Added opt-in `cache_ttl_ms` (`0..60000`, default `0` = off) and `diff_only` (`boolean`, default `false`) to `win_gui_uia` (100% backwards-compatible; `--profile full`: `15,299` chars, `--profile core`: `7,840` chars unchanged).
+  - Bounded 32-entry LRU cache keyed by `(target, selector, depth, max, format)`: when `cache_ttl_ms > 0`, validates via fast `ping` (`layout_hash` + `active_hwnd` + unlocked state) and returns cached UIA with `"cached": true, "cache_age_ms": <int>`.
+  - `diff_only=true` compares fresh UIA controls against the prior snapshot using stable two-pass identity matching, returning compact `{ok, diff: true, changed, added, removed, updated, unchanged_count}` (or full snapshot with `diff: false` on first call to seed the cache).
+  - Any mutating action on a target (`click`, `click_uia`, `type`, `key`, `drag`, `scroll`, `batch`, `focus`, `shutdown`, `clipboard set`, `recipe run`) immediately invalidates cached UIA entries for that target.
+  - Added `active_hwnd` to `ping` and `layout_hash` to `uia` in `windows/Program.cs` (`+0` compiled binary bytes).
+- **Sticky `active_window` Inheritance on Fused `want_shot` (`win_ssh_gui/mcp/coord_space.py`, `win_ssh_gui/mcp/handlers.py`):**
+  - After `win_gui_shot(active_window=true)`, subsequent `want_shot=true` actions on the same target automatically inherit `shot_active_window=true` (isolated per target; overridable with explicit `shot_active_window=false` or reset by full-screen/region/PrintWindow shots).
+
 ## 3.4.0 - 2026-12-24
 8K local-VLM context diet, Chromium/Edge/Electron lazy AXTree warm-up, fail-closed `batch drag` validation, and ergonomics fixes from the 32-run Windows 11 canary matrix (`87,552` bytes / `85.5 KB` `< 88 KB`, `0` compiler warnings, `172` unit tests):
 

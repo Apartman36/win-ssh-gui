@@ -61,9 +61,9 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS Agent (SSH mode)
                 - Physical mouse kill-switch (>40 px -> fail-closed user_interrupted)
 ```
 
-- **Auditable single-file C# bridge:** `windows/win-ssh-gui.cs` compiles locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries).
+- **Auditable modular C# bridge:** 6 focused C# 5 source files (`windows/*.cs`) compile locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries) into a single `85.5 KB` `.exe`.
 - **Local TCP & Remote SSH transports:** `--local` connects over persistent `TCP_NODELAY` loopback (`0.57 ms` p50 ping); SSH mode tunnels `ssh -W 127.0.0.1:18799` across OpenSSH Session 0 Isolation behind NAT/reverse-SSH.
-- **Compact MCP schema & profiles:** 14 tools in `15,128` chars (~3.8K tokens), or `--profile core` for 7 essential tools in `7,840` chars (~1.96K tokens). Supports `coord_space="shot"` for scaled screenshot coordinates, compact Set-of-Marks JSON (`annotate_max=40`, interactive roles prioritized), opt-in `--targets` multi-host routing, and opt-in `--recipes`.
+- **Compact MCP schema, parallel dispatch & profiles:** 14 tools in `15,299` chars (~3.8K tokens), or `--profile core` for 7 essential tools in `7,840` chars (~1.96K tokens). Supports bounded concurrent per-target dispatch (distinct `--targets` run in parallel while each target serializes), `coord_space="shot"` for scaled screenshot coordinates, sticky `active_window` inheritance on `want_shot`, opt-in `win_gui_uia` snapshot caching (`cache_ttl_ms`) and structural diffs (`diff_only`), compact Set-of-Marks JSON (`annotate_max=40`, interactive roles prioritized), and opt-in `--recipes`.
 - **Native capture & `CUIAutomation8`:** 32bpp `CreateDIBSection` + `StretchBlt(HALFTONE)` (`+0` GDI/USER/Handle/Thread leaks over 50-op stress burst), `PrintWindow` occluded capture without focus steal, full-frame BGR `frame_hash` (`--if-changed-from`), 500 ms COM timeouts, Chromium/Edge/Electron lazy AXTree warm-up, `IsPassword` redaction, and `GetGUIThreadInfo` caret/menu state.
 - **Input, waits & guardrails:** physical mouse kill-switch (`>40 px` aborts `batch`/`drag` with `user_interrupted`), `SetWinEventHook` event-driven `wait_for`, structured selectors (`process`, `title_regex`, `exclude_title`, `hwnd`), adaptive `SendInput` (burst on Win32, paced on WinUI3), clipboard `--paste` without `Win+V`/Cloud history, `IsHungAppWindow` (`target_hung`), `expect_process`/`expect_pid`/`expect_hwnd`, `clipboard_private` refusal, and `--read-only` / `--disable-tools` / `--require-active-console`.
 - **Auth & secret hygiene:** binds strictly to `127.0.0.1` (`ExclusiveAddressUse`) with a 192-bit CSPRNG token (owner+SYSTEM NTFS ACL, symlink/junction refusal), v2 mutual HMAC-SHA256 by default, UUID4 `req_id` replay deduplication, and `--text-file <path|->` to keep secrets out of `argv`.
@@ -152,7 +152,7 @@ Control multiple local or SSH Windows hosts from one MCP server (disabled by def
   }
 }
 ```
-Pass `--targets /path/to/targets.json` (or `WIN_SSH_GUI_TARGETS`). Tools gain an optional `target` enum parameter, `win_gui_targets` lists configured hosts, each target keeps its own keep-alive client and `coord_space="shot"` cache, and unknown targets fail closed with `unknown_target`.
+Pass `--targets /path/to/targets.json` (or `WIN_SSH_GUI_TARGETS`). Tools gain an optional `target` enum parameter, `win_gui_targets` lists configured hosts, calls to distinct targets execute in parallel over a bounded worker pool while calls to the same target stay strictly serialized, each target keeps its own keep-alive client, `coord_space="shot"` cache, and UIA snapshot cache, and unknown targets fail closed with `unknown_target`.
 
 ## CLI Examples
 
@@ -218,7 +218,7 @@ uvx mcp-ctx compare -- "uvx --from win-ssh-gui win-ssh-gui-mcp --local --profile
 - **OpenSSF Scorecard:** 8.1/10 (12 checks at 10/10) via [Scorecard Viewer](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 - **Release provenance:** keyless Sigstore + SLSA v1.0 attestations on GitHub Releases
 - **Continuous fuzzing:** ClusterFuzzLite + Atheris (10/10)
-- **Test suite:** 172 unit tests + 63/63 live Windows `--local` E2E state-oracle checks
+- **Test suite:** 183 unit tests + 63/63 live Windows `--local` E2E state-oracle checks
 - **MCP listings:** [Official MCP Registry (`io.github.Apartman36/win-ssh-gui`)](https://registry.modelcontextprotocol.io) | [Glama](https://glama.ai/mcp/servers/Apartman36/win-ssh-gui) | [TensorBlock MCP Index](https://www.tensorblock.co/mcp/servers/github-apartman36-win-ssh-gui-fde194cb)
 
 Full threat model, NTFS ACLs, v2-only HMAC, and UIPI/UAC boundaries: [`docs/SECURITY.md`](docs/SECURITY.md).

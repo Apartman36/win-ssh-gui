@@ -1,4 +1,4 @@
-"""Static audit of windows/win-ssh-gui.cs for v3.4.0 features, packaging & C# 5 compatibility."""
+"""Static audit of modular windows/*.cs for v4.0.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -8,7 +8,21 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-CS_PATH = REPO_ROOT / "windows" / "win-ssh-gui.cs"
+WINDOWS_DIR = REPO_ROOT / "windows"
+EXPECTED_CS_FILES = (
+    "CaptureAndSoM.cs",
+    "InputSend.cs",
+    "Program.cs",
+    "ProtocolAuth.cs",
+    "UiaTree.cs",
+    "WindowManager.cs",
+)
+
+
+def load_csharp_sources() -> dict:
+    """Return {filename: source_text} for all windows/*.cs files in sorted order."""
+    files = sorted(WINDOWS_DIR.glob("*.cs"))
+    return {p.name: p.read_text(encoding="utf-8") for p in files}
 
 
 def strip_strings_and_comments(src: str) -> str:
@@ -22,28 +36,39 @@ def strip_strings_and_comments(src: str) -> str:
 
 class TestCSharpV20Audit(unittest.TestCase):
     def setUp(self):
-        self.src = CS_PATH.read_text(encoding="utf-8")
+        self.cs_files = load_csharp_sources()
+        self.src = "\n".join(self.cs_files.values())
         self.code = strip_strings_and_comments(self.src)
+
+    def test_modular_csharp_and_mcp_file_layout(self):
+        self.assertEqual(tuple(self.cs_files.keys()), EXPECTED_CS_FILES)
+        self.assertFalse((WINDOWS_DIR / "win-ssh-gui.cs").exists(), "Legacy monolith windows/win-ssh-gui.cs should be removed")
+        mcp_pkg = REPO_ROOT / "win_ssh_gui" / "mcp"
+        for mod_name in ("__init__.py", "schemas.py", "coord_space.py", "targets.py", "uia_cache.py", "handlers.py", "server.py"):
+            mod_path = mcp_pkg / mod_name
+            self.assertTrue(mod_path.is_file(), f"Missing {mod_path}")
+            with tempfile.TemporaryDirectory() as td:
+                py_compile.compile(str(mod_path), cfile=os.path.join(td, mod_name + "c"), doraise=True)
 
     def test_version_sync_and_manifest_in(self):
         pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         pkg_init = (REPO_ROOT / "win_ssh_gui" / "__init__.py").read_text(encoding="utf-8")
         cli_src = (REPO_ROOT / "cli" / "win-ssh-gui").read_text(encoding="utf-8")
-        mcp_src = (REPO_ROOT / "mcp" / "win_ssh_gui_mcp.py").read_text(encoding="utf-8")
+        mcp_schemas = (REPO_ROOT / "win_ssh_gui" / "mcp" / "schemas.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "3.4.0"', pyproject)
-        self.assertIn('__version__ = "3.4.0"', pkg_init)
-        self.assertIn('VERSION = "3.4.0"', cli_src)
-        self.assertIn('VERSION = "3.4.0"', mcp_src)
-        self.assertIn('private const string VERSION = "3.4.0";', self.src)
+        self.assertIn('version = "4.0.0"', pyproject)
+        self.assertIn('__version__ = "4.0.0"', pkg_init)
+        self.assertIn('VERSION = "4.0.0"', cli_src)
+        self.assertIn('VERSION = "4.0.0"', mcp_schemas)
+        self.assertIn('private const string VERSION = "4.0.0";', self.src)
 
-        for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
+        for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/*.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "3.4.0";',
+            'private const string VERSION = "4.0.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -191,20 +216,21 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIsNone(re.search(r'\bnameof\s*\(', self.code), "C# 6 nameof() operator found")
 
     def test_no_csharp7_inline_out_var_declarations(self):
-        lines = self.src.splitlines()
-        for lineno, line in enumerate(lines, 1):
-            stripped = line.strip()
-            if stripped.startswith(("[DllImport", "[PreserveSig]", "public ", "private ", "internal ", "int ", "void ", "bool ")):
-                continue
-            # Skip multi-line method parameter signature continuations (next line is "{")
-            if lineno < len(lines) and lines[lineno].strip() == "{":
-                continue
-            if lineno >= 2 and re.match(r'^(?:public|private|internal)\s+static\s+', lines[lineno - 2].strip()):
-                continue
-            if re.search(r'\bout\s+(?:string|bool|int|uint|List<)', stripped) and "(" not in stripped and ";" not in stripped:
-                continue
-            m = re.search(r'\bout\s+(?:var|int|uint|bool|string|long|double|Guid|IntPtr|Rectangle|RECT|MSG)\s+\w+', stripped)
-            self.assertIsNone(m, f"Line {lineno} uses C# 7 inline out variable declaration: {stripped}")
+        for fname, fsrc in self.cs_files.items():
+            lines = fsrc.splitlines()
+            for lineno, line in enumerate(lines, 1):
+                stripped = line.strip()
+                if stripped.startswith(("[DllImport", "[PreserveSig]", "public ", "private ", "internal ", "int ", "void ", "bool ")):
+                    continue
+                # Skip multi-line method parameter signature continuations (next line is "{")
+                if lineno < len(lines) and lines[lineno].strip() == "{":
+                    continue
+                if lineno >= 2 and re.match(r'^(?:public|private|internal)\s+static\s+', lines[lineno - 2].strip()):
+                    continue
+                if re.search(r'\bout\s+(?:string|bool|int|uint|List<)', stripped) and "(" not in stripped and ";" not in stripped:
+                    continue
+                m = re.search(r'\bout\s+(?:var|int|uint|bool|string|long|double|Guid|IntPtr|Rectangle|RECT|MSG)\s+\w+', stripped)
+                self.assertIsNone(m, f"{fname}:{lineno} uses C# 7 inline out variable declaration: {stripped}")
 
     def test_no_csharp8_using_declarations(self):
         self.assertIsNone(
@@ -235,15 +261,17 @@ class TestCSharpV20Audit(unittest.TestCase):
             self.assertRegex(body, r'\b' + re.escape(var_name) + r'\b', f"Unused catch variable {var_name!r} (CS0168)")
 
     def test_balanced_delimiters(self):
-        for open_ch, close_ch, name in (("{", "}", "brace"), ("(", ")", "paren"), ("[", "]", "bracket")):
-            depth = 0
-            for ch in self.code:
-                if ch == open_ch:
-                    depth += 1
-                elif ch == close_ch:
-                    depth -= 1
-                    self.assertGreaterEqual(depth, 0, f"Unmatched closing {name}")
-            self.assertEqual(depth, 0, f"Unclosed opening {name}")
+        for fname, fsrc in self.cs_files.items():
+            fcode = strip_strings_and_comments(fsrc)
+            for open_ch, close_ch, name in (("{", "}", "brace"), ("(", ")", "paren"), ("[", "]", "bracket")):
+                depth = 0
+                for ch in fcode:
+                    if ch == open_ch:
+                        depth += 1
+                    elif ch == close_ch:
+                        depth -= 1
+                        self.assertGreaterEqual(depth, 0, f"Unmatched closing {name} in {fname}")
+                self.assertEqual(depth, 0, f"Unclosed opening {name} in {fname}")
 
     def test_focus_window_preserve_state_has_attach_thread_input_fallback_and_detach(self):
         m = re.search(r'public static void FocusWindowPreserveState\(IntPtr hwnd\)\s*\{(.*?)\n        \}', self.src, re.DOTALL)
@@ -273,9 +301,12 @@ class TestCSharpV20Audit(unittest.TestCase):
     def test_setup_py_fail_hard_and_manifest_sync(self):
         setup_src = (REPO_ROOT / "setup.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
-        for req in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/win-ssh-gui.cs"):
+        for req in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py"):
             self.assertIn(req, manifest)
             self.assertIn(Path(req).name, setup_src)
+        self.assertIn("windows/*.cs", manifest)
+        for cs_name in EXPECTED_CS_FILES:
+            self.assertIn(cs_name, setup_src)
         self.assertIn("FileNotFoundError", setup_src)
 
     def test_clipboard_paste_checks_sequence_number_and_multiformat(self):
@@ -518,7 +549,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
         self.assertEqual(srv["title"], "win-ssh-gui")
-        self.assertEqual(srv["version"], "3.4.0")
+        self.assertEqual(srv["version"], "4.0.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -527,7 +558,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "win-ssh-gui")
-        self.assertEqual(pkg["version"], "3.4.0")
+        self.assertEqual(pkg["version"], "4.0.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 
@@ -572,9 +603,9 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertIn("USER appuser", dockerfile)
         self.assertNotIn("chown -R appuser", dockerfile, "Dockerfile should keep editable /app read-only for appuser")
 
-        cs_src = (REPO_ROOT / "windows" / "win-ssh-gui.cs").read_text(encoding="utf-8")
+        cs_src = self.src
         m_entries = re.search(r"private const int MAX_ENTRIES\s*=\s*(\d+);", cs_src)
-        self.assertIsNotNone(m_entries, "Missing ReqDedupCache MAX_ENTRIES constant in win-ssh-gui.cs")
+        self.assertIsNotNone(m_entries, "Missing ReqDedupCache MAX_ENTRIES constant in windows/*.cs")
         max_entries_str = f"{m_entries.group(1)} entries"
         spec = (REPO_ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8")
         sec = (REPO_ROOT / "docs" / "SECURITY.md").read_text(encoding="utf-8")

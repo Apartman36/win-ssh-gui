@@ -1,6 +1,6 @@
 # win-ssh-gui
 
-> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v3.4.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
+> Zero-dependency Windows 10/11 desktop automation (CLI + compact 14-tool MCP server, v4.0.0) working locally (`--local --auto-init`, ~0.6 ms loopback TCP) and remotely over SSH (`ssh -W`), powered by a single <88 KB C# `.exe` compiled via Windows' built-in `csc.exe` (zero WPF/external deps).
 
 ## Quickstart
 
@@ -22,12 +22,13 @@
 
 ## MCP Tools & Profiles
 
-- `--profile full` (default, 14 tools, `15,128` chars / ~3.8K tokens):
+- `--profile full` (default, 14 tools, `15,299` chars / ~3.8K tokens):
   - Read-only (5): `win_gui_ping`, `win_gui_status`, `win_gui_shot`, `win_gui_uia`, `win_gui_wait_for`
   - Mutating (9): `win_gui_focus`, `win_gui_click`, `win_gui_click_uia`, `win_gui_drag`, `win_gui_scroll`, `win_gui_type`, `win_gui_key`, `win_gui_clipboard`, `win_gui_batch`
 - `--profile core` (7 tools, `7,840` chars / ~1.96K tokens): `win_gui_status`, `win_gui_shot`, `win_gui_click`, `win_gui_type`, `win_gui_key`, `win_gui_focus`, `win_gui_batch` (all actions remain available as `win_gui_batch` steps; `win_gui_shot(annotate=true)` defaults `annotate_max=40` with interactive role priority and compact JSON).
 - `--recipes` (`WIN_SSH_GUI_RECIPES=1`, optional `--recipes-dir`): opt-in safe parameterized JSON recipe tool (`win_gui_recipe`: `list|get|save|delete|run`, `dry_run`, `{param}` substitution, strict path/symlink confinement, automatic `expect_process` forwarding); off by default for 0 token overhead.
-- `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`): opt-in multi-target routing exposing `win_gui_targets` and an optional `target` enum parameter on GUI tools with isolated per-target `PersistentClient` streams and `coord_space="shot"` caches; off by default for 0 token overhead.
+- `--targets <json-file>` (`WIN_SSH_GUI_TARGETS`): opt-in multi-target routing exposing `win_gui_targets` and an optional `target` enum parameter on GUI tools with parallel per-target dispatch, isolated per-target `PersistentClient` streams, `coord_space="shot"` caches, and UIA snapshot caches; off by default for 0 token overhead.
+- `win_gui_uia`: supports opt-in `cache_ttl_ms` (ping-validated LRU cache, auto-invalidated on mutations) and `diff_only=true` (compact added/removed/updated UIA diff).
 - Non-image tools (`win_gui_ping`, `win_gui_status`, `win_gui_uia`, `win_gui_clipboard`) expose `outputSchema` + `structuredContent`; image/`want_shot` tools emit MCP image + JSON text blocks without `structuredContent`.
 - Policy flags: `--read-only`, `--disable-tools <csv>`, `--require-active-console`.
 
@@ -57,9 +58,9 @@
 
 ## Key Source Files
 
-- `windows/win-ssh-gui.cs`: Single-file C# 5 listener (85.5 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
+- `windows/*.cs`: Modular 6-file C# 5 listener (`Program.cs`, `ProtocolAuth.cs`, `WindowManager.cs`, `CaptureAndSoM.cs`, `InputSend.cs`, `UiaTree.cs`; 85.5 KB `.exe`, zero WPF refs, native COM `CUIAutomation8`, 32bpp `CreateDIBSection`, `PrintWindow`, `GetGUIThreadInfo`, `SendInput`, user kill-switch)
 - `cli/win-ssh-gui`: Zero-dependency Python 3 CLI and persistent keep-alive client
-- `mcp/win_ssh_gui_mcp.py`: Zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, opt-in `--recipes`, opt-in `--targets`, `--auto-init`, MCP `2025-11-25`)
+- `win_ssh_gui/mcp/*.py` (shim `mcp/win_ssh_gui_mcp.py`): Modular zero-dependency stdio JSON-RPC 2.0 MCP server (14 tools / `--profile core` 7 tools, concurrent per-target dispatch, opt-in UIA cache/diff, opt-in `--recipes`, opt-in `--targets`, `--auto-init`, MCP `2025-11-25`)
 - `win_ssh_gui/recipes.py`: Opt-in safe JSON recipe storage & compiler (`--recipes`, zero external deps)
 - `server.json`: Official MCP Registry manifest (`io.github.Apartman36/win-ssh-gui`)
 - `scripts/bench_e2e.py`: Deterministic WinForms state-oracle + multi-app E2E benchmark suite (63 live checks)

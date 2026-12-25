@@ -40,6 +40,6 @@ def run_cli() -> None:
 def run_mcp() -> None:
     cli_path = _resolve_script("cli/win-ssh-gui", "win-ssh-gui")
     os.environ.setdefault("WIN_SSH_GUI_CLI", str(cli_path))
-    mcp_path = _resolve_script("mcp/win_ssh_gui_mcp.py", "win_ssh_gui_mcp.py")
-    mod = _load_module("win_ssh_gui_mcp_mod", mcp_path)
-    mod.main(sys.argv[1:])
+    from win_ssh_gui.mcp.server import main as mcp_main
+
+    mcp_main(sys.argv[1:])
