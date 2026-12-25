@@ -44,6 +44,15 @@ from .targets import (
     _list_targets_payload,
     _resolve_target_for_call,
     close_target_clients,
+    get_target_lock,
+)
+from .uia_cache import (
+    _UIA_CACHE,
+    DEFAULT_SELECTOR_KEY,
+    MAX_CACHE_TTL_MS,
+    clear_uia_cache,
+    diff_uia_elements,
+    invalidate_target_uia_cache,
 )
 
 
@@ -65,9 +74,22 @@ CLI = _default_cli_path()
 
 _CLI_MOD = None
 _RECIPES_MOD = None
+_MODULE_LOAD_LOCK = threading.Lock()
+_CFG_CACHE_LOCK = threading.Lock()
+_RECIPES_LOCK = threading.Lock()
 _CFG_CACHE = {"key": None, "cfg": None}
 _AUTO_INIT_LOCK = threading.Lock()
 _AUTO_INIT_RESULTS = {}
+_MUTATING_UI_TOOLS = frozenset({
+    "win_gui_focus",
+    "win_gui_click",
+    "win_gui_click_uia",
+    "win_gui_drag",
+    "win_gui_scroll",
+    "win_gui_type",
+    "win_gui_key",
+    "win_gui_batch",
+})
 _RUNTIME_OPTS = {
     "local": None,
     "allow_v1_fallback": None,
@@ -224,11 +246,13 @@ def configure_runtime(
     close_target_clients()
     _TARGETS_STATE.clear()
     _TARGETS_STATE.update(loaded_targets)
-    _CFG_CACHE["key"] = None
-    _CFG_CACHE["cfg"] = None
+    with _CFG_CACHE_LOCK:
+        _CFG_CACHE["key"] = None
+        _CFG_CACHE["cfg"] = None
     with _AUTO_INIT_LOCK:
         _AUTO_INIT_RESULTS.clear()
     _clear_shot_meta()
+    clear_uia_cache()
 
 
 def _get_profile() -> str:
@@ -304,38 +328,40 @@ def get_active_tools() -> list:
 
 def _get_recipes_module():
     global _RECIPES_MOD
-    if _RECIPES_MOD is None:
-        try:
-            from win_ssh_gui import recipes as mod
-            _RECIPES_MOD = mod
-            return _RECIPES_MOD
-        except ImportError:
-            pass
-        here = Path(__file__).resolve().parent
-        for cand in (here.parent / "recipes.py", here.parent.parent / "win_ssh_gui" / "recipes.py"):
-            if cand.is_file():
-                spec = importlib.util.spec_from_file_location("win_ssh_gui_recipes_inproc", str(cand))
-                if spec is not None and spec.loader is not None:
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    _RECIPES_MOD = mod
-                    return _RECIPES_MOD
-        raise RuntimeError("Could not locate win_ssh_gui/recipes.py")
-    return _RECIPES_MOD
+    with _MODULE_LOAD_LOCK:
+        if _RECIPES_MOD is None:
+            try:
+                from win_ssh_gui import recipes as mod
+                _RECIPES_MOD = mod
+                return _RECIPES_MOD
+            except ImportError:
+                pass
+            here = Path(__file__).resolve().parent
+            for cand in (here.parent / "recipes.py", here.parent.parent / "win_ssh_gui" / "recipes.py"):
+                if cand.is_file():
+                    spec = importlib.util.spec_from_file_location("win_ssh_gui_recipes_inproc", str(cand))
+                    if spec is not None and spec.loader is not None:
+                        mod = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(mod)
+                        _RECIPES_MOD = mod
+                        return _RECIPES_MOD
+            raise RuntimeError("Could not locate win_ssh_gui/recipes.py")
+        return _RECIPES_MOD
 
 
 def _get_cli_module():
     global _CLI_MOD
-    if _CLI_MOD is None:
-        cli_path = os.environ.get("WIN_SSH_GUI_CLI") or CLI
-        loader = importlib.machinery.SourceFileLoader("win_ssh_gui_cli_inproc", cli_path)
-        spec = importlib.util.spec_from_loader("win_ssh_gui_cli_inproc", loader)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"Failed to load CLI module from {cli_path}")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        _CLI_MOD = mod
-    return _CLI_MOD
+    with _MODULE_LOAD_LOCK:
+        if _CLI_MOD is None:
+            cli_path = os.environ.get("WIN_SSH_GUI_CLI") or CLI
+            loader = importlib.machinery.SourceFileLoader("win_ssh_gui_cli_inproc", cli_path)
+            spec = importlib.util.spec_from_loader("win_ssh_gui_cli_inproc", loader)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"Failed to load CLI module from {cli_path}")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _CLI_MOD = mod
+        return _CLI_MOD
 
 
 def _get_cached_config(cli) -> dict:
@@ -358,8 +384,9 @@ def _get_cached_config(cli) -> dict:
         _RUNTIME_OPTS.get("token_file") or "",
         env_sig,
     )
-    if _CFG_CACHE["key"] == cache_key and _CFG_CACHE["cfg"] is not None:
-        return dict(_CFG_CACHE["cfg"])
+    with _CFG_CACHE_LOCK:
+        if _CFG_CACHE["key"] == cache_key and _CFG_CACHE["cfg"] is not None:
+            return dict(_CFG_CACHE["cfg"])
     cfg = cli.load_default_config(
         cfg_path,
         local=_RUNTIME_OPTS.get("local"),
@@ -369,8 +396,9 @@ def _get_cached_config(cli) -> dict:
         local_dir=_RUNTIME_OPTS.get("local_dir") or "",
         token_file=_RUNTIME_OPTS.get("token_file") or "",
     )
-    _CFG_CACHE["key"] = cache_key
-    _CFG_CACHE["cfg"] = dict(cfg)
+    with _CFG_CACHE_LOCK:
+        _CFG_CACHE["key"] = cache_key
+        _CFG_CACHE["cfg"] = dict(cfg)
     return cfg
 
 
@@ -821,31 +849,36 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
     try:
         if mode == "list":
             proc_filter = _as_str(a, "process", default="")
-            return response_to_content(recipes.list_recipes(rdir, process_filter=proc_filter))
+            with _RECIPES_LOCK:
+                return response_to_content(recipes.list_recipes(rdir, process_filter=proc_filter))
         if mode == "get":
-            return response_to_content(recipes.get_recipe(rdir, a.get("name")))
+            with _RECIPES_LOCK:
+                return response_to_content(recipes.get_recipe(rdir, a.get("name")))
         if mode == "save":
             if _is_read_only():
                 return _error_block("tool_disabled", "Recipe mode 'save' is disabled in --read-only mode")
-            return response_to_content(
-                recipes.save_recipe(
-                    rdir,
-                    a.get("name"),
-                    a.get("steps"),
-                    process=_as_str(a, "process", default=""),
-                    description=_as_str(a, "description", default=""),
-                    params=a.get("params"),
+            with _RECIPES_LOCK:
+                return response_to_content(
+                    recipes.save_recipe(
+                        rdir,
+                        a.get("name"),
+                        a.get("steps"),
+                        process=_as_str(a, "process", default=""),
+                        description=_as_str(a, "description", default=""),
+                        params=a.get("params"),
+                    )
                 )
-            )
         if mode == "delete":
             if _is_read_only():
                 return _error_block("tool_disabled", "Recipe mode 'delete' is disabled in --read-only mode")
-            return response_to_content(recipes.delete_recipe(rdir, a.get("name")))
+            with _RECIPES_LOCK:
+                return response_to_content(recipes.delete_recipe(rdir, a.get("name")))
 
         # mode == "run"
         dry_run = _as_bool(a, "dry_run", default=False)
         want_shot = _as_bool(a, "want_shot", default=False)
-        rec = recipes.get_recipe(rdir, a.get("name"))["recipe"]
+        with _RECIPES_LOCK:
+            rec = recipes.get_recipe(rdir, a.get("name"))["recipe"]
         compiled_steps = recipes.compile_recipe_steps(rec, a.get("params"))
         policy_err = _validate_batch_steps_policy(compiled_steps, max_steps=recipes.MAX_RECIPE_STEPS)
         if policy_err is not None:
@@ -854,51 +887,145 @@ def _dispatch_recipe_tool(a: dict) -> tuple:
             return _error_block("tool_disabled", "Recipe execution blocked because win_gui_batch is disabled by server policy")
 
         top_cs = _parse_coord_space(a)
-        resolved_steps, shot_layout = _resolve_batch_coord_space(compiled_steps, top_cs, target=target_name)
-        batch_args = dict(a)
-        batch_args["steps"] = resolved_steps
-        batch_args["want_shot"] = want_shot
-        eff_proc = _as_str(a, "expect_process", default="").strip() or _as_str(a, "process", default="").strip() or rec.get("process", "")
-        if eff_proc:
-            batch_args["expect_process"] = eff_proc
 
-        payload = {"action": "batch", "steps": resolved_steps}
-        _apply_target_guard_args(payload, batch_args)
-        _apply_post_shot_args(payload, batch_args, target=target_name)
-        _apply_guard_args(payload, batch_args)
-        if shot_layout and "expected_layout_hash" not in payload:
-            payload["expected_layout_hash"] = shot_layout
-        if dry_run:
-            return response_to_content({
-                "ok": True,
-                "action": "recipe",
-                "mode": "run",
-                "name": rec["name"],
-                "dry_run": True,
-                "batch": payload,
-            }, target=target_name)
+        def _compile_and_run_recipe():
+            resolved_steps, shot_layout = _resolve_batch_coord_space(compiled_steps, top_cs, target=target_name)
+            batch_args = dict(a)
+            batch_args["steps"] = resolved_steps
+            batch_args["want_shot"] = want_shot
+            eff_proc = _as_str(a, "expect_process", default="").strip() or _as_str(a, "process", default="").strip() or rec.get("process", "")
+            if eff_proc:
+                batch_args["expect_process"] = eff_proc
 
-        cli = _get_cli_module()
-        cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
-        timeout = cli.estimate_batch_timeout(resolved_steps)
-        if target_name is not None:
-            target_client = _get_target_client(cli, target_name)
-            resp = _call_with_auto_init(
-                cli,
-                cfg,
-                lambda c: cli.send_request(c, payload, timeout=timeout, client=target_client),
-                client=target_client,
-                target_name=target_name,
+            payload = {"action": "batch", "steps": resolved_steps}
+            _apply_target_guard_args(payload, batch_args)
+            _apply_post_shot_args(payload, batch_args, target=target_name)
+            _apply_guard_args(payload, batch_args)
+            if shot_layout and "expected_layout_hash" not in payload:
+                payload["expected_layout_hash"] = shot_layout
+            if dry_run:
+                return response_to_content({
+                    "ok": True,
+                    "action": "recipe",
+                    "mode": "run",
+                    "name": rec["name"],
+                    "dry_run": True,
+                    "batch": payload,
+                }, target=target_name)
+
+            cli = _get_cli_module()
+            cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
+            timeout = cli.estimate_batch_timeout(resolved_steps)
+            target_client = _get_target_client(cli, target_name) if target_name is not None else None
+            try:
+                resp = _send_to_target(
+                    cli,
+                    cfg,
+                    payload,
+                    timeout=timeout,
+                    target_client=target_client,
+                    target_name=target_name,
+                )
+            finally:
+                invalidate_target_uia_cache(target_name)
+            return response_to_content(
+                resp,
+                target=target_name,
+                shot_active_window=_batch_result_shot_active_window(resolved_steps, payload),
             )
-        else:
-            resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
-        return response_to_content(
-            resp,
-            target=target_name,
-            shot_active_window=_batch_result_shot_active_window(resolved_steps, payload),
-        )
+
+        if dry_run:
+            return _compile_and_run_recipe()
+        with get_target_lock(target_name):
+            return _compile_and_run_recipe()
     except recipes.RecipeError as exc:
         return _error_block(exc.error_code, exc.message)
+
+
+def _send_to_target(cli, cfg: dict, payload: dict, *, timeout: int = 20, target_client=None, target_name: str = None) -> dict:
+    if target_client is not None:
+        return _call_with_auto_init(
+            cli,
+            cfg,
+            lambda c: cli.send_request(c, payload, timeout=timeout, client=target_client),
+            client=target_client,
+            target_name=target_name,
+        )
+    return _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
+
+
+def _handle_uia_tool(cli, cfg: dict, a: dict, *, target_client=None, target_name: str = None) -> dict:
+    uia_max = _as_int(a, "max", default=60)
+    uia_depth = _as_int(a, "depth", default=8)
+    uia_to = _as_int(a, "timeout_ms", default=2500)
+    cache_ttl_ms = _as_int(a, "cache_ttl_ms", default=0)
+    if cache_ttl_ms < 0 or cache_ttl_ms > MAX_CACHE_TTL_MS:
+        raise ValueError(f"cache_ttl_ms must be between 0 and {MAX_CACHE_TTL_MS}")
+    diff_only = _as_bool(a, "diff_only", default=False)
+
+    selector_key = DEFAULT_SELECTOR_KEY
+    format_flags = f"compact:{_get_profile()}"
+    cache_key = _UIA_CACHE.make_cache_key(target_name, selector_key, uia_depth, uia_max, format_flags)
+
+    if cache_ttl_ms > 0 and not diff_only:
+        cached = _UIA_CACHE.peek_ttl(cache_key, cache_ttl_ms)
+        if cached is not None:
+            entry, age_ms = cached
+            ping_resp = _send_to_target(
+                cli,
+                cfg,
+                {"action": "ping"},
+                timeout=5,
+                target_client=target_client,
+                target_name=target_name,
+            )
+            if _UIA_CACHE.is_ping_consistent(entry, ping_resp):
+                return _UIA_CACHE.build_cached_response(entry, age_ms)
+            invalidate_target_uia_cache(target_name)
+
+    payload = {
+        "action": "uia",
+        "max": uia_max,
+        "depth": uia_depth,
+        "timeout_ms": uia_to,
+    }
+    timeout = cli.calc_action_timeout(0, extra_ms=min(10000, max(200, uia_to)) + 500)
+    resp = _send_to_target(
+        cli,
+        cfg,
+        payload,
+        timeout=timeout,
+        target_client=target_client,
+        target_name=target_name,
+    )
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        return resp
+
+    if diff_only:
+        prev_baseline = _UIA_CACHE.get_diff_baseline(target_name=target_name, selector_key=selector_key)
+        _UIA_CACHE.store(cache_key, resp, target_name=target_name, selector_key=selector_key)
+        if prev_baseline is None:
+            seeded = dict(resp)
+            seeded["diff"] = False
+            return seeded
+        diff = diff_uia_elements(prev_baseline.get("elements") or [], resp.get("elements") or [])
+        out = {
+            "ok": True,
+            "action": resp.get("action", "uia"),
+            "diff": True,
+            "changed": diff["changed"],
+            "added": diff["added"],
+            "removed": diff["removed"],
+            "updated": diff["updated"],
+            "unchanged_count": diff["unchanged_count"],
+        }
+        for k in ("truncated", "timed_out", "uia_backend", "layout_hash", "screen"):
+            if k in resp:
+                out[k] = resp[k]
+        return out
+
+    _UIA_CACHE.store(cache_key, resp, target_name=target_name, selector_key=selector_key)
+    return resp
 
 
 def dispatch_tool(name: str, a: dict) -> tuple:
@@ -914,357 +1041,371 @@ def dispatch_tool(name: str, a: dict) -> tuple:
             return _dispatch_recipe_tool(a)
 
         target_name, target_cfg = _resolve_target_for_call(a)
-        cli = _get_cli_module()
-        cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
-        target_client = _get_target_client(cli, target_name) if target_name is not None else None
-        timeout = 20
-        shot_active_win = False
+        with get_target_lock(target_name):
+            cli = _get_cli_module()
+            cfg = target_cfg if target_cfg is not None else _get_cached_config(cli)
+            target_client = _get_target_client(cli, target_name) if target_name is not None else None
+            timeout = 20
+            shot_active_win = False
 
-        if name == "win_gui_ping":
-            payload = {"action": "ping"}
-        elif name == "win_gui_status":
-            payload = {"action": "status"}
-        elif name == "win_gui_shot":
-            payload = {
-                "action": "shot",
-                "format": "png" if _as_bool(a, "png", default=False) else "jpeg",
-                "quality": _as_int(a, "quality", default=82),
-                "monitor": _as_int(a, "monitor", default=-1),
-                "virtual_screen": _as_bool(a, "virtual_screen", default=False),
-                "max_width": _as_int(a, "max_width", default=1280),
-            }
-            if _as_bool(a, "active_window", default=False):
-                payload["active_window"] = True
-            win_q = _as_str(a, "window", default="").strip()
-            if win_q:
-                payload["window"] = win_q
-            has_win_sel, has_excl = _apply_window_selector_args(payload, a)
-            if not (win_q or has_win_sel) and has_excl:
-                raise ValueError("exclude_title requires window, process, title_regex, or hwnd")
-            if _as_bool(a, "annotate", default=False):
-                if not _is_tool_enabled("win_gui_uia"):
-                    raise _ToolDisabledError("win_gui_shot with annotate blocked because win_gui_uia is disabled by server policy")
-                annot_max = _as_int(a, "annotate_max", default=_default_annotate_max())
-                if annot_max < 1 or annot_max > 300:
-                    raise ValueError("annotate_max must be between 1 and 300")
-                payload["annotate"] = True
-                payload["annotate_max"] = annot_max
-            if_changed = _as_str(a, "if_changed_from", default="").strip()
-            if if_changed:
-                payload["if_changed_from"] = if_changed
-            if a.get("region") is not None:
-                payload["region"] = _parse_rect_param(a["region"], "region")
-            shot_active_win = bool(payload.get("active_window")) and not (win_q or has_win_sel) and ("region" not in payload)
-        elif name == "win_gui_uia":
-            uia_to = _as_int(a, "timeout_ms", default=2500)
-            payload = {
-                "action": "uia",
-                "max": _as_int(a, "max", default=60),
-                "depth": _as_int(a, "depth", default=8),
-                "timeout_ms": uia_to,
-            }
-            timeout = cli.calc_action_timeout(0, extra_ms=min(10000, max(200, uia_to)) + 500)
-        elif name == "win_gui_wait_for":
-            timeout_ms = _as_int(a, "timeout_ms", default=5000)
-            poll_ms = _as_int(a, "poll_ms", default=200)
-            payload = {
-                "action": "wait_for",
-                "timeout_ms": timeout_ms,
-                "poll_ms": poll_ms,
-            }
-            wt = _as_str(a, "window_title", default="").strip()
-            aw = _as_str(a, "active_window", default="").strip()
-            wc = _as_str(a, "window_closed", default="").strip()
-            ut = _as_str(a, "uia_text", default="").strip()
-            fc = _as_bool(a, "frame_change", default=False)
-            has_win_sel, _ = _apply_window_selector_args(payload, a)
-            if not (wt or aw or wc or has_win_sel or ut or fc):
-                raise ValueError("wait_for requires at least one of window_title, active_window, window_closed, process, title_regex, hwnd, uia_text, or frame_change=true")
-            if wt:
-                payload["window_title"] = wt
-            if aw:
-                payload["active_window"] = aw
-            if wc:
-                payload["window_closed"] = wc
-            if ut:
-                if not _is_tool_enabled("win_gui_uia"):
-                    raise _ToolDisabledError("win_gui_wait_for with uia_text blocked because win_gui_uia is disabled by server policy")
-                payload["uia_text"] = ut
-                role_val = _as_str(a, "role", default="").strip()
-                if role_val:
-                    payload["role"] = role_val
-            if fc:
-                payload["frame_change"] = True
-                payload["monitor"] = _as_int(a, "monitor", default=-1)
-                from_h = _as_str(a, "from_frame_hash", default="").strip()
-                if from_h:
-                    payload["from_frame_hash"] = from_h
-                wait_mw = _as_int(a, "max_width", default=0)
-                if wait_mw > 0:
-                    payload["max_width"] = wait_mw
-                if _as_bool(a, "virtual_screen", default=False):
-                    payload["virtual_screen"] = True
-                if _as_bool(a, "capture_active_window", default=False):
-                    payload["capture_active_window"] = True
+            if name == "win_gui_ping":
+                payload = {"action": "ping"}
+            elif name == "win_gui_status":
+                payload = {"action": "status"}
+            elif name == "win_gui_shot":
+                payload = {
+                    "action": "shot",
+                    "format": "png" if _as_bool(a, "png", default=False) else "jpeg",
+                    "quality": _as_int(a, "quality", default=82),
+                    "monitor": _as_int(a, "monitor", default=-1),
+                    "virtual_screen": _as_bool(a, "virtual_screen", default=False),
+                    "max_width": _as_int(a, "max_width", default=1280),
+                }
+                if _as_bool(a, "active_window", default=False):
+                    payload["active_window"] = True
+                win_q = _as_str(a, "window", default="").strip()
+                if win_q:
+                    payload["window"] = win_q
+                has_win_sel, has_excl = _apply_window_selector_args(payload, a)
+                if not (win_q or has_win_sel) and has_excl:
+                    raise ValueError("exclude_title requires window, process, title_regex, or hwnd")
+                if _as_bool(a, "annotate", default=False):
+                    if not _is_tool_enabled("win_gui_uia"):
+                        raise _ToolDisabledError("win_gui_shot with annotate blocked because win_gui_uia is disabled by server policy")
+                    annot_max = _as_int(a, "annotate_max", default=_default_annotate_max())
+                    if annot_max < 1 or annot_max > 300:
+                        raise ValueError("annotate_max must be between 1 and 300")
+                    payload["annotate"] = True
+                    payload["annotate_max"] = annot_max
+                if_changed = _as_str(a, "if_changed_from", default="").strip()
+                if if_changed:
+                    payload["if_changed_from"] = if_changed
                 if a.get("region") is not None:
                     payload["region"] = _parse_rect_param(a["region"], "region")
-            _apply_post_shot_args(payload, a, target=target_name)
-            shot_active_win = bool(payload.get("shot_active_window"))
-            timeout = max(20, int(max(200, min(30000, timeout_ms)) / 1000.0) + 15)
-        elif name == "win_gui_focus":
-            if "query" in a and a["query"] is None:
-                raise TypeError("query must be a string")
-            payload = {"action": "focus"}
-            q_val = _as_str(a, "query", default="").strip()
-            if q_val:
-                payload["query"] = q_val
-            has_win_sel, _ = _apply_window_selector_args(payload, a)
-            if not (q_val or has_win_sel):
-                raise ValueError("focus requires at least one of query, process, title_regex, or hwnd")
-            state = _as_str(a, "state", default="focus").strip().lower()
-            if state and state != "focus":
-                if state not in ("maximize", "minimize", "restore", "close"):
-                    raise ValueError(f"Invalid focus state: {state!r}")
-                payload["state"] = state
-            if a.get("rect") is not None:
-                payload["rect"] = _parse_rect_param(a["rect"], "rect")
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = bool(payload.get("shot_active_window"))
-        elif name == "win_gui_click":
-            if "uia_index" in a and a["uia_index"] is not None:
-                uia_idx = _as_int(a, "uia_index")
-                if uia_idx < 1:
-                    raise ValueError("uia_index must be >= 1")
-            else:
-                uia_idx = 0
-            coord_space_val = _parse_coord_space(a)
-            wait_ms = _as_int(a, "wait_ms", default=350)
-            payload = {
-                "action": "click",
-                "right": _as_bool(a, "right", default=False),
-                "double": _as_bool(a, "double", default=False),
-                "wait_ms": wait_ms,
-            }
-            if _as_bool(a, "middle", default=False):
-                payload["middle"] = True
-            _apply_target_guard_args(payload, a)
-            shot_layout = ""
-            if uia_idx > 0:
-                payload["uia_index"] = uia_idx
-                annot_id = _as_str(a, "annotation_id", default="").strip()
-                if annot_id:
-                    payload["annotation_id"] = annot_id
-            else:
-                cx = _as_int(a, "x", required=True)
-                cy = _as_int(a, "y", required=True)
-                if coord_space_val == "shot":
-                    cx, cy, shot_layout = _map_shot_point(cx, cy, target=target_name)
-                payload["x"] = cx
-                payload["y"] = cy
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = bool(payload.get("shot_active_window"))
-            if shot_layout and "expected_layout_hash" not in payload:
-                payload["expected_layout_hash"] = shot_layout
-            timeout = cli.calc_action_timeout(wait_ms)
-        elif name == "win_gui_click_uia":
-            expected_str, req_active = _extract_guard_args(a)
-            want_shot = _as_bool(a, "want_shot", default=False)
-            shot_annotate = _as_bool(a, "shot_annotate", default=False)
-            if want_shot and not _is_tool_enabled("win_gui_shot"):
-                raise _ToolDisabledError("win_gui_click_uia with want_shot blocked because win_gui_shot is disabled by server policy")
-            if want_shot and shot_annotate and not _is_tool_enabled("win_gui_uia"):
-                raise _ToolDisabledError("win_gui_click_uia with shot_annotate blocked because win_gui_uia is disabled by server policy")
-            cuia_wait = _as_int(a, "wait_ms", default=350)
-            cuia_to = _as_int(a, "timeout_ms", default=2500)
-            exp_pid = _as_int(a, "expect_pid", default=0)
-            exp_hwnd = _as_int(a, "expect_hwnd", default=0)
-            if exp_pid < 0 or exp_hwnd < 0:
-                raise ValueError("expect_pid and expect_hwnd must be >= 0")
-            cuia_shot_active = _resolve_shot_active_window(a, target=target_name) if want_shot else _as_bool(a, "shot_active_window", default=False)
-            cuia_kw = dict(
-                query=_as_str(a, "query", required=True),
-                role=_as_str(a, "role", default=""),
-                right=_as_bool(a, "right", default=False),
-                double=_as_bool(a, "double", default=False),
-                middle=_as_bool(a, "middle", default=False),
-                expect_process=_as_str(a, "expect_process", default=""),
-                expect_pid=exp_pid,
-                expect_hwnd=exp_hwnd,
-                wait_ms=cuia_wait,
-                max_items=_as_int(a, "max", default=80),
-                depth=_as_int(a, "depth", default=8),
-                timeout_ms=cuia_to,
-                want_shot=want_shot,
-                fmt="png" if _as_bool(a, "shot_png", default=False) else "jpeg",
-                quality=_as_int(a, "shot_quality", default=82),
-                max_width=_as_int(a, "shot_max_width", default=1280) if want_shot else 0,
-                shot_active_window=cuia_shot_active,
-                shot_annotate=shot_annotate,
-                expected_layout_hash=expected_str,
-                require_active_console=req_active,
-            )
-            if target_client is not None:
-                cuia_kw["client"] = target_client
-                click_resp = _call_with_auto_init(
+                shot_active_win = bool(payload.get("active_window")) and not (win_q or has_win_sel) and ("region" not in payload)
+            elif name == "win_gui_uia":
+                resp = _handle_uia_tool(
                     cli,
                     cfg,
-                    lambda c: cli.execute_click_uia(c, **cuia_kw),
-                    client=target_client,
+                    a,
+                    target_client=target_client,
                     target_name=target_name,
                 )
+                return response_to_content(resp, target=target_name)
+            elif name == "win_gui_wait_for":
+                timeout_ms = _as_int(a, "timeout_ms", default=5000)
+                poll_ms = _as_int(a, "poll_ms", default=200)
+                payload = {
+                    "action": "wait_for",
+                    "timeout_ms": timeout_ms,
+                    "poll_ms": poll_ms,
+                }
+                wt = _as_str(a, "window_title", default="").strip()
+                aw = _as_str(a, "active_window", default="").strip()
+                wc = _as_str(a, "window_closed", default="").strip()
+                ut = _as_str(a, "uia_text", default="").strip()
+                fc = _as_bool(a, "frame_change", default=False)
+                has_win_sel, _ = _apply_window_selector_args(payload, a)
+                if not (wt or aw or wc or has_win_sel or ut or fc):
+                    raise ValueError("wait_for requires at least one of window_title, active_window, window_closed, process, title_regex, hwnd, uia_text, or frame_change=true")
+                if wt:
+                    payload["window_title"] = wt
+                if aw:
+                    payload["active_window"] = aw
+                if wc:
+                    payload["window_closed"] = wc
+                if ut:
+                    if not _is_tool_enabled("win_gui_uia"):
+                        raise _ToolDisabledError("win_gui_wait_for with uia_text blocked because win_gui_uia is disabled by server policy")
+                    payload["uia_text"] = ut
+                    role_val = _as_str(a, "role", default="").strip()
+                    if role_val:
+                        payload["role"] = role_val
+                if fc:
+                    payload["frame_change"] = True
+                    payload["monitor"] = _as_int(a, "monitor", default=-1)
+                    from_h = _as_str(a, "from_frame_hash", default="").strip()
+                    if from_h:
+                        payload["from_frame_hash"] = from_h
+                    wait_mw = _as_int(a, "max_width", default=0)
+                    if wait_mw > 0:
+                        payload["max_width"] = wait_mw
+                    if _as_bool(a, "virtual_screen", default=False):
+                        payload["virtual_screen"] = True
+                    if _as_bool(a, "capture_active_window", default=False):
+                        payload["capture_active_window"] = True
+                    if a.get("region") is not None:
+                        payload["region"] = _parse_rect_param(a["region"], "region")
+                _apply_post_shot_args(payload, a, target=target_name)
+                shot_active_win = bool(payload.get("shot_active_window"))
+                timeout = max(20, int(max(200, min(30000, timeout_ms)) / 1000.0) + 15)
+            elif name == "win_gui_focus":
+                if "query" in a and a["query"] is None:
+                    raise TypeError("query must be a string")
+                payload = {"action": "focus"}
+                q_val = _as_str(a, "query", default="").strip()
+                if q_val:
+                    payload["query"] = q_val
+                has_win_sel, _ = _apply_window_selector_args(payload, a)
+                if not (q_val or has_win_sel):
+                    raise ValueError("focus requires at least one of query, process, title_regex, or hwnd")
+                state = _as_str(a, "state", default="focus").strip().lower()
+                if state and state != "focus":
+                    if state not in ("maximize", "minimize", "restore", "close"):
+                        raise ValueError(f"Invalid focus state: {state!r}")
+                    payload["state"] = state
+                if a.get("rect") is not None:
+                    payload["rect"] = _parse_rect_param(a["rect"], "rect")
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = bool(payload.get("shot_active_window"))
+            elif name == "win_gui_click":
+                if "uia_index" in a and a["uia_index"] is not None:
+                    uia_idx = _as_int(a, "uia_index")
+                    if uia_idx < 1:
+                        raise ValueError("uia_index must be >= 1")
+                else:
+                    uia_idx = 0
+                coord_space_val = _parse_coord_space(a)
+                wait_ms = _as_int(a, "wait_ms", default=350)
+                payload = {
+                    "action": "click",
+                    "right": _as_bool(a, "right", default=False),
+                    "double": _as_bool(a, "double", default=False),
+                    "wait_ms": wait_ms,
+                }
+                if _as_bool(a, "middle", default=False):
+                    payload["middle"] = True
+                _apply_target_guard_args(payload, a)
+                shot_layout = ""
+                if uia_idx > 0:
+                    payload["uia_index"] = uia_idx
+                    annot_id = _as_str(a, "annotation_id", default="").strip()
+                    if annot_id:
+                        payload["annotation_id"] = annot_id
+                else:
+                    cx = _as_int(a, "x", required=True)
+                    cy = _as_int(a, "y", required=True)
+                    if coord_space_val == "shot":
+                        cx, cy, shot_layout = _map_shot_point(cx, cy, target=target_name)
+                    payload["x"] = cx
+                    payload["y"] = cy
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = bool(payload.get("shot_active_window"))
+                if shot_layout and "expected_layout_hash" not in payload:
+                    payload["expected_layout_hash"] = shot_layout
+                timeout = cli.calc_action_timeout(wait_ms)
+            elif name == "win_gui_click_uia":
+                expected_str, req_active = _extract_guard_args(a)
+                want_shot = _as_bool(a, "want_shot", default=False)
+                shot_annotate = _as_bool(a, "shot_annotate", default=False)
+                if want_shot and not _is_tool_enabled("win_gui_shot"):
+                    raise _ToolDisabledError("win_gui_click_uia with want_shot blocked because win_gui_shot is disabled by server policy")
+                if want_shot and shot_annotate and not _is_tool_enabled("win_gui_uia"):
+                    raise _ToolDisabledError("win_gui_click_uia with shot_annotate blocked because win_gui_uia is disabled by server policy")
+                cuia_wait = _as_int(a, "wait_ms", default=350)
+                cuia_to = _as_int(a, "timeout_ms", default=2500)
+                exp_pid = _as_int(a, "expect_pid", default=0)
+                exp_hwnd = _as_int(a, "expect_hwnd", default=0)
+                if exp_pid < 0 or exp_hwnd < 0:
+                    raise ValueError("expect_pid and expect_hwnd must be >= 0")
+                cuia_shot_active = _resolve_shot_active_window(a, target=target_name) if want_shot else _as_bool(a, "shot_active_window", default=False)
+                cuia_kw = dict(
+                    query=_as_str(a, "query", required=True),
+                    role=_as_str(a, "role", default=""),
+                    right=_as_bool(a, "right", default=False),
+                    double=_as_bool(a, "double", default=False),
+                    middle=_as_bool(a, "middle", default=False),
+                    expect_process=_as_str(a, "expect_process", default=""),
+                    expect_pid=exp_pid,
+                    expect_hwnd=exp_hwnd,
+                    wait_ms=cuia_wait,
+                    max_items=_as_int(a, "max", default=80),
+                    depth=_as_int(a, "depth", default=8),
+                    timeout_ms=cuia_to,
+                    want_shot=want_shot,
+                    fmt="png" if _as_bool(a, "shot_png", default=False) else "jpeg",
+                    quality=_as_int(a, "shot_quality", default=82),
+                    max_width=_as_int(a, "shot_max_width", default=1280) if want_shot else 0,
+                    shot_active_window=cuia_shot_active,
+                    shot_annotate=shot_annotate,
+                    expected_layout_hash=expected_str,
+                    require_active_console=req_active,
+                )
+                try:
+                    if target_client is not None:
+                        cuia_kw["client"] = target_client
+                        click_resp = _call_with_auto_init(
+                            cli,
+                            cfg,
+                            lambda c: cli.execute_click_uia(c, **cuia_kw),
+                            client=target_client,
+                            target_name=target_name,
+                        )
+                    else:
+                        click_resp = _call_with_auto_init(
+                            cli,
+                            cfg,
+                            lambda c: cli.execute_click_uia(c, **cuia_kw),
+                        )
+                finally:
+                    invalidate_target_uia_cache(target_name)
+                return response_to_content(click_resp, target=target_name, shot_active_window=cuia_shot_active)
+            elif name == "win_gui_drag":
+                coord_space_val = _parse_coord_space(a)
+                steps = _as_int(a, "steps", default=12)
+                step_ms = _as_int(a, "step_ms", default=15)
+                wait_ms = _as_int(a, "wait_ms", default=250)
+                x1 = _as_int(a, "x1", required=True)
+                y1 = _as_int(a, "y1", required=True)
+                x2 = _as_int(a, "x2", required=True)
+                y2 = _as_int(a, "y2", required=True)
+                shot_layout = ""
+                if coord_space_val == "shot":
+                    x1, y1, l1 = _map_shot_point(x1, y1, target=target_name)
+                    x2, y2, l2 = _map_shot_point(x2, y2, target=target_name)
+                    shot_layout = l1 or l2
+                payload = {
+                    "action": "drag",
+                    "x1": x1,
+                    "y1": y1,
+                    "x2": x2,
+                    "y2": y2,
+                    "steps": steps,
+                    "step_ms": step_ms,
+                    "right": _as_bool(a, "right", default=False),
+                    "wait_ms": wait_ms,
+                }
+                _apply_target_guard_args(payload, a)
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = bool(payload.get("shot_active_window"))
+                if shot_layout and "expected_layout_hash" not in payload:
+                    payload["expected_layout_hash"] = shot_layout
+                drag_ms = max(2, min(100, steps)) * max(5, min(200, step_ms)) + 250
+                timeout = cli.calc_action_timeout(wait_ms, extra_ms=drag_ms)
+            elif name == "win_gui_scroll":
+                coord_space_val = _parse_coord_space(a)
+                wait_ms = _as_int(a, "wait_ms", default=300)
+                delta_x = _as_int(a, "delta_x", default=0)
+                default_dy = 0 if ("delta" not in a and delta_x != 0) else -600
+                delta = _as_int(a, "delta", default=default_dy)
+                sx = _as_int(a, "x", required=True)
+                sy = _as_int(a, "y", required=True)
+                shot_layout = ""
+                if coord_space_val == "shot":
+                    sx, sy, shot_layout = _map_shot_point(sx, sy, target=target_name)
+                payload = {
+                    "action": "scroll",
+                    "x": sx,
+                    "y": sy,
+                    "delta": delta,
+                    "wait_ms": wait_ms,
+                }
+                if delta_x != 0:
+                    payload["delta_x"] = delta_x
+                _apply_target_guard_args(payload, a)
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = bool(payload.get("shot_active_window"))
+                if shot_layout and "expected_layout_hash" not in payload:
+                    payload["expected_layout_hash"] = shot_layout
+                timeout = cli.calc_action_timeout(wait_ms)
+            elif name == "win_gui_type":
+                txt = _as_str(a, "text", required=True)
+                wait_ms = _as_int(a, "wait_ms", default=150)
+                paste = _as_bool(a, "paste", default=False)
+                paste_delay = _as_int(a, "paste_delay_ms", default=150)
+                payload = {"action": "type", "text": txt, "wait_ms": wait_ms}
+                if "uia_index" in a and a["uia_index"] is not None:
+                    uia_idx = _as_int(a, "uia_index")
+                    if uia_idx < 1:
+                        raise ValueError("uia_index must be >= 1")
+                else:
+                    uia_idx = 0
+                if uia_idx > 0:
+                    if not _is_tool_enabled("win_gui_click"):
+                        return _error_block(
+                            "tool_disabled",
+                            "win_gui_type with uia_index blocked because win_gui_click is disabled by server policy",
+                        )
+                    payload["uia_index"] = uia_idx
+                    annot_id = _as_str(a, "annotation_id", default="").strip()
+                    if annot_id:
+                        payload["annotation_id"] = annot_id
+                if _as_bool(a, "clear", default=False):
+                    payload["clear"] = True
+                if paste:
+                    if not _is_tool_enabled("win_gui_clipboard"):
+                        raise _ToolDisabledError("win_gui_type with paste blocked because win_gui_clipboard is disabled by server policy")
+                    payload["paste"] = True
+                    if paste_delay != 150:
+                        payload["paste_delay_ms"] = paste_delay
+                if _as_bool(a, "press_enter", default=False):
+                    payload["press_enter"] = True
+                _apply_target_guard_args(payload, a)
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = bool(payload.get("shot_active_window"))
+                if paste:
+                    timeout = cli.calc_action_timeout(wait_ms, extra_ms=min(1000, max(50, paste_delay)) + 200)
+                else:
+                    timeout = cli.calc_action_timeout(wait_ms, extra_ms=len(txt) * 5 + 200)
+            elif name == "win_gui_key":
+                wait_ms = _as_int(a, "wait_ms", default=200)
+                payload = {"action": "key", "combo": _as_str(a, "combo", required=True), "wait_ms": wait_ms}
+                _apply_target_guard_args(payload, a)
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = bool(payload.get("shot_active_window"))
+                timeout = cli.calc_action_timeout(wait_ms)
+            elif name == "win_gui_clipboard":
+                mode = _as_str(a, "mode", required=True).strip().lower()
+                if mode not in ("get", "set"):
+                    raise ValueError(f"Invalid clipboard mode: {mode!r}")
+                clip_text = _as_str(a, "text", required=(mode == "set"), default="")
+                payload = {"action": "clipboard", "mode": mode, "text": clip_text}
+                _apply_guard_args(payload, a)
+            elif name == "win_gui_batch":
+                steps = a["steps"]
+                policy_err = _validate_batch_steps_policy(steps, max_steps=100)
+                if policy_err is not None:
+                    return policy_err
+                top_cs = _parse_coord_space(a)
+                resolved_steps, shot_layout = _resolve_batch_coord_space(steps, top_cs, target=target_name)
+                payload = {"action": "batch", "steps": resolved_steps}
+                _apply_target_guard_args(payload, a)
+                _apply_post_shot_args(payload, a, target=target_name)
+                _apply_guard_args(payload, a)
+                shot_active_win = _batch_result_shot_active_window(resolved_steps, payload)
+                if shot_layout and "expected_layout_hash" not in payload:
+                    payload["expected_layout_hash"] = shot_layout
+                timeout = cli.estimate_batch_timeout(resolved_steps)
             else:
-                click_resp = _call_with_auto_init(
+                return _error_block("invalid_argument", f"Unknown tool: {name}")
+
+            is_mutating = (
+                name in _MUTATING_UI_TOOLS
+                or (name == "win_gui_clipboard" and payload.get("mode") == "set")
+                or payload.get("action") == "shutdown"
+            )
+            try:
+                resp = _send_to_target(
                     cli,
                     cfg,
-                    lambda c: cli.execute_click_uia(c, **cuia_kw),
+                    payload,
+                    timeout=timeout,
+                    target_client=target_client,
+                    target_name=target_name,
                 )
-            return response_to_content(click_resp, target=target_name, shot_active_window=cuia_shot_active)
-        elif name == "win_gui_drag":
-            coord_space_val = _parse_coord_space(a)
-            steps = _as_int(a, "steps", default=12)
-            step_ms = _as_int(a, "step_ms", default=15)
-            wait_ms = _as_int(a, "wait_ms", default=250)
-            x1 = _as_int(a, "x1", required=True)
-            y1 = _as_int(a, "y1", required=True)
-            x2 = _as_int(a, "x2", required=True)
-            y2 = _as_int(a, "y2", required=True)
-            shot_layout = ""
-            if coord_space_val == "shot":
-                x1, y1, l1 = _map_shot_point(x1, y1, target=target_name)
-                x2, y2, l2 = _map_shot_point(x2, y2, target=target_name)
-                shot_layout = l1 or l2
-            payload = {
-                "action": "drag",
-                "x1": x1,
-                "y1": y1,
-                "x2": x2,
-                "y2": y2,
-                "steps": steps,
-                "step_ms": step_ms,
-                "right": _as_bool(a, "right", default=False),
-                "wait_ms": wait_ms,
-            }
-            _apply_target_guard_args(payload, a)
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = bool(payload.get("shot_active_window"))
-            if shot_layout and "expected_layout_hash" not in payload:
-                payload["expected_layout_hash"] = shot_layout
-            drag_ms = max(2, min(100, steps)) * max(5, min(200, step_ms)) + 250
-            timeout = cli.calc_action_timeout(wait_ms, extra_ms=drag_ms)
-        elif name == "win_gui_scroll":
-            coord_space_val = _parse_coord_space(a)
-            wait_ms = _as_int(a, "wait_ms", default=300)
-            delta_x = _as_int(a, "delta_x", default=0)
-            default_dy = 0 if ("delta" not in a and delta_x != 0) else -600
-            delta = _as_int(a, "delta", default=default_dy)
-            sx = _as_int(a, "x", required=True)
-            sy = _as_int(a, "y", required=True)
-            shot_layout = ""
-            if coord_space_val == "shot":
-                sx, sy, shot_layout = _map_shot_point(sx, sy, target=target_name)
-            payload = {
-                "action": "scroll",
-                "x": sx,
-                "y": sy,
-                "delta": delta,
-                "wait_ms": wait_ms,
-            }
-            if delta_x != 0:
-                payload["delta_x"] = delta_x
-            _apply_target_guard_args(payload, a)
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = bool(payload.get("shot_active_window"))
-            if shot_layout and "expected_layout_hash" not in payload:
-                payload["expected_layout_hash"] = shot_layout
-            timeout = cli.calc_action_timeout(wait_ms)
-        elif name == "win_gui_type":
-            txt = _as_str(a, "text", required=True)
-            wait_ms = _as_int(a, "wait_ms", default=150)
-            paste = _as_bool(a, "paste", default=False)
-            paste_delay = _as_int(a, "paste_delay_ms", default=150)
-            payload = {"action": "type", "text": txt, "wait_ms": wait_ms}
-            if "uia_index" in a and a["uia_index"] is not None:
-                uia_idx = _as_int(a, "uia_index")
-                if uia_idx < 1:
-                    raise ValueError("uia_index must be >= 1")
-            else:
-                uia_idx = 0
-            if uia_idx > 0:
-                if not _is_tool_enabled("win_gui_click"):
-                    return _error_block(
-                        "tool_disabled",
-                        "win_gui_type with uia_index blocked because win_gui_click is disabled by server policy",
+            finally:
+                if is_mutating:
+                    invalidate_target_uia_cache(
+                        target_name,
+                        clear_diff=(payload.get("action") == "shutdown"),
                     )
-                payload["uia_index"] = uia_idx
-                annot_id = _as_str(a, "annotation_id", default="").strip()
-                if annot_id:
-                    payload["annotation_id"] = annot_id
-            if _as_bool(a, "clear", default=False):
-                payload["clear"] = True
-            if paste:
-                if not _is_tool_enabled("win_gui_clipboard"):
-                    raise _ToolDisabledError("win_gui_type with paste blocked because win_gui_clipboard is disabled by server policy")
-                payload["paste"] = True
-                if paste_delay != 150:
-                    payload["paste_delay_ms"] = paste_delay
-            if _as_bool(a, "press_enter", default=False):
-                payload["press_enter"] = True
-            _apply_target_guard_args(payload, a)
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = bool(payload.get("shot_active_window"))
-            if paste:
-                timeout = cli.calc_action_timeout(wait_ms, extra_ms=min(1000, max(50, paste_delay)) + 200)
-            else:
-                timeout = cli.calc_action_timeout(wait_ms, extra_ms=len(txt) * 5 + 200)
-        elif name == "win_gui_key":
-            wait_ms = _as_int(a, "wait_ms", default=200)
-            payload = {"action": "key", "combo": _as_str(a, "combo", required=True), "wait_ms": wait_ms}
-            _apply_target_guard_args(payload, a)
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = bool(payload.get("shot_active_window"))
-            timeout = cli.calc_action_timeout(wait_ms)
-        elif name == "win_gui_clipboard":
-            mode = _as_str(a, "mode", required=True).strip().lower()
-            if mode not in ("get", "set"):
-                raise ValueError(f"Invalid clipboard mode: {mode!r}")
-            clip_text = _as_str(a, "text", required=(mode == "set"), default="")
-            payload = {"action": "clipboard", "mode": mode, "text": clip_text}
-            _apply_guard_args(payload, a)
-        elif name == "win_gui_batch":
-            steps = a["steps"]
-            policy_err = _validate_batch_steps_policy(steps, max_steps=100)
-            if policy_err is not None:
-                return policy_err
-            top_cs = _parse_coord_space(a)
-            resolved_steps, shot_layout = _resolve_batch_coord_space(steps, top_cs, target=target_name)
-            payload = {"action": "batch", "steps": resolved_steps}
-            _apply_target_guard_args(payload, a)
-            _apply_post_shot_args(payload, a, target=target_name)
-            _apply_guard_args(payload, a)
-            shot_active_win = _batch_result_shot_active_window(resolved_steps, payload)
-            if shot_layout and "expected_layout_hash" not in payload:
-                payload["expected_layout_hash"] = shot_layout
-            timeout = cli.estimate_batch_timeout(resolved_steps)
-        else:
-            return _error_block("invalid_argument", f"Unknown tool: {name}")
-
-        if target_client is not None:
-            resp = _call_with_auto_init(
-                cli,
-                cfg,
-                lambda c: cli.send_request(c, payload, timeout=timeout, client=target_client),
-                client=target_client,
-                target_name=target_name,
-            )
-        else:
-            resp = _call_with_auto_init(cli, cfg, lambda c: cli.send_request(c, payload, timeout=timeout))
-        return response_to_content(resp, target=target_name, shot_active_window=shot_active_win)
+            return response_to_content(resp, target=target_name, shot_active_window=shot_active_win)
     except _ToolDisabledError as exc:
         return _error_block("tool_disabled", str(exc))
     except _UnknownTargetError as exc:

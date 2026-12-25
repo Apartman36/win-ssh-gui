@@ -3,7 +3,7 @@
   "name": "io.github.Apartman36/win-ssh-gui",
   "title": "win-ssh-gui",
   "description": "85.5 KB C# Windows GUI bridge (local/SSH), 0 third-party pip deps, ~24 MB bridge RSS, CUIAutomation8",
-  "version": "3.4.0",
+  "version": "4.0.0",
   "repository": {
     "url": "https://github.com/Apartman36/win-ssh-gui",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "win-ssh-gui",
-      "version": "3.4.0",
+      "version": "4.0.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

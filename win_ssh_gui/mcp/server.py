@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import collections
+import concurrent.futures
 import json
 import os
 import sys
+import threading
 
 from . import handlers
 from .handlers import (
@@ -15,9 +18,11 @@ from .handlers import (
     get_active_tools,
 )
 from .schemas import SERVER_INSTRUCTIONS, SUPPORTED_PROTOCOL_VERSIONS, VERSION
-from .targets import close_target_clients
+from .targets import _TARGETS_STATE, _is_targets_enabled, close_target_clients
 
 MAX_MCP_LINE_BYTES = 4 * 1024 * 1024
+SHUTDOWN_DRAIN_TIMEOUT_S = 15.0
+_REPLY_LOCK = threading.Lock()
 
 
 def _configure_utf8_stdio() -> None:
@@ -38,8 +43,38 @@ def _configure_utf8_stdio() -> None:
 
 
 def reply(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
-    sys.stdout.flush()
+    line = json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with _REPLY_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+def _compute_max_workers() -> int:
+    if _is_targets_enabled():
+        return min(8, max(2, len(_TARGETS_STATE.get("targets") or ())))
+    return 2
+
+
+def _resolve_dispatch_lane(tool_name: str, tool_args: dict) -> str:
+    """Resolve the serialized FIFO lane key for an incoming tools/call request."""
+    if tool_name == "win_gui_targets":
+        return "__meta__"
+    if _is_targets_enabled():
+        raw_t = tool_args.get("target")
+        if raw_t is None:
+            return f"target:{_TARGETS_STATE['default']}"
+        if isinstance(raw_t, str) and raw_t in _TARGETS_STATE["targets"]:
+            return f"target:{raw_t}"
+        return "__invalid__"
+    return "__default__"
+
+
+def _execute_tool_call(rid, tool_name: str, tool_args: dict) -> None:
+    try:
+        ok, content = dispatch_tool(tool_name, tool_args)
+        reply({"jsonrpc": "2.0", "id": rid, "result": build_tool_call_result(tool_name, ok, content)})
+    except Exception as exc:
+        reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": f"Internal error: {exc}"}})
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -90,6 +125,41 @@ def main(argv=None) -> None:
     except (ValueError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         sys.exit(2)
+
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=_compute_max_workers(),
+        thread_name_prefix="wsg-mcp",
+    )
+    pending_lock = threading.Lock()
+    pending_futures = set()
+    lane_queues = {}
+    lane_active = set()
+
+    def _on_future_done(fut) -> None:
+        with pending_lock:
+            pending_futures.discard(fut)
+
+    def _drain_lane(lane_key: str) -> None:
+        while True:
+            with pending_lock:
+                q = lane_queues.get(lane_key)
+                if not q:
+                    lane_queues.pop(lane_key, None)
+                    lane_active.discard(lane_key)
+                    return
+                rid, tool_name, tool_args = q.popleft()
+            _execute_tool_call(rid, tool_name, tool_args)
+
+    def _submit_tool_call(rid, tool_name: str, tool_args: dict) -> None:
+        lane_key = _resolve_dispatch_lane(tool_name, tool_args)
+        with pending_lock:
+            q = lane_queues.setdefault(lane_key, collections.deque())
+            q.append((rid, tool_name, tool_args))
+            if lane_key not in lane_active:
+                lane_active.add(lane_key)
+                fut = executor.submit(_drain_lane, lane_key)
+                pending_futures.add(fut)
+                fut.add_done_callback(_on_future_done)
 
     try:
         while True:
@@ -153,11 +223,15 @@ def main(argv=None) -> None:
                 if not isinstance(tool_args, dict):
                     reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid params: arguments must be an object"}})
                     continue
-                ok, content = dispatch_tool(tool_name, tool_args)
-                reply({"jsonrpc": "2.0", "id": rid, "result": build_tool_call_result(tool_name, ok, content)})
+                _submit_tool_call(rid, tool_name, tool_args)
             else:
                 reply({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}})
     finally:
+        with pending_lock:
+            in_flight = list(pending_futures)
+        if in_flight:
+            concurrent.futures.wait(in_flight, timeout=SHUTDOWN_DRAIN_TIMEOUT_S)
+        executor.shutdown(wait=False, cancel_futures=True)
         close_target_clients()
         if handlers._CLI_MOD is not None and hasattr(handlers._CLI_MOD, "close_persistent_connection"):
             try:

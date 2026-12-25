@@ -1,7 +1,7 @@
 """MCP tool schemas, profiles, annotations, and error hints for win-ssh-gui."""
 from __future__ import annotations
 
-VERSION = "3.4.0"
+VERSION = "4.0.0"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
 SERVER_INSTRUCTIONS = (
@@ -340,6 +340,8 @@ TOOLS = [
                 "max": {"type": "integer", "minimum": 1, "maximum": 300, "description": "Max elements 1..300."},
                 "depth": {"type": "integer", "minimum": 1, "maximum": 16, "description": "Max depth 1..16."},
                 "timeout_ms": {"type": "integer", "minimum": 200, "maximum": 10000, "description": "Scan budget ms."},
+                "cache_ttl_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "description": "Cache TTL ms (0=off)."},
+                "diff_only": {"type": "boolean", "description": "Diff vs prior snapshot."},
             },
         },
         "outputSchema": OUTPUT_SCHEMA_UIA,

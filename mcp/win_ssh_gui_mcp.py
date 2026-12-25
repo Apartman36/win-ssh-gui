@@ -19,6 +19,7 @@ from win_ssh_gui.mcp import handlers as _handlers  # noqa: E402
 from win_ssh_gui.mcp import schemas as _schemas  # noqa: E402
 from win_ssh_gui.mcp import server as _server  # noqa: E402
 from win_ssh_gui.mcp import targets as _targets  # noqa: E402
+from win_ssh_gui.mcp import uia_cache as _uia_cache  # noqa: E402
 from win_ssh_gui.mcp import (  # noqa: E402, F401
     CORE_PROFILE_TOOLS,
     ERROR_HINTS,
@@ -31,12 +32,17 @@ from win_ssh_gui.mcp import (  # noqa: E402, F401
     TARGETS_TOOL,
     TOOLS,
     VERSION,
+    UiaSnapshotCache,
     build_arg_parser,
     build_tool_call_result,
+    clear_uia_cache,
     close_target_clients,
     configure_runtime,
+    diff_uia_elements,
     dispatch_tool,
     get_active_tools,
+    get_target_lock,
+    invalidate_target_uia_cache,
     main,
     reply,
     response_to_content,
@@ -48,7 +54,7 @@ _LIVE_ATTR_MODULES = {
     "_RECIPES_MOD": _handlers,
     "CLI": _handlers,
 }
-_FALLBACK_MODULES = (_schemas, _coord_space, _targets, _handlers, _server)
+_FALLBACK_MODULES = (_schemas, _coord_space, _targets, _uia_cache, _handlers, _server)
 
 
 def __getattr__(name: str):

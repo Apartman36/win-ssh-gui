@@ -1,4 +1,4 @@
-"""Static audit of modular windows/*.cs for v3.4.0/v4 features, packaging & C# 5 compatibility."""
+"""Static audit of modular windows/*.cs for v4.0.0 features, packaging & C# 5 compatibility."""
 import json
 import os
 import py_compile
@@ -44,7 +44,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(tuple(self.cs_files.keys()), EXPECTED_CS_FILES)
         self.assertFalse((WINDOWS_DIR / "win-ssh-gui.cs").exists(), "Legacy monolith windows/win-ssh-gui.cs should be removed")
         mcp_pkg = REPO_ROOT / "win_ssh_gui" / "mcp"
-        for mod_name in ("__init__.py", "schemas.py", "coord_space.py", "targets.py", "handlers.py", "server.py"):
+        for mod_name in ("__init__.py", "schemas.py", "coord_space.py", "targets.py", "uia_cache.py", "handlers.py", "server.py"):
             mod_path = mcp_pkg / mod_name
             self.assertTrue(mod_path.is_file(), f"Missing {mod_path}")
             with tempfile.TemporaryDirectory() as td:
@@ -57,18 +57,18 @@ class TestCSharpV20Audit(unittest.TestCase):
         mcp_schemas = (REPO_ROOT / "win_ssh_gui" / "mcp" / "schemas.py").read_text(encoding="utf-8")
         manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding="utf-8")
 
-        self.assertIn('version = "3.4.0"', pyproject)
-        self.assertIn('__version__ = "3.4.0"', pkg_init)
-        self.assertIn('VERSION = "3.4.0"', cli_src)
-        self.assertIn('VERSION = "3.4.0"', mcp_schemas)
-        self.assertIn('private const string VERSION = "3.4.0";', self.src)
+        self.assertIn('version = "4.0.0"', pyproject)
+        self.assertIn('__version__ = "4.0.0"', pkg_init)
+        self.assertIn('VERSION = "4.0.0"', cli_src)
+        self.assertIn('VERSION = "4.0.0"', mcp_schemas)
+        self.assertIn('private const string VERSION = "4.0.0";', self.src)
 
         for req_line in ("cli/win-ssh-gui", "mcp/win_ssh_gui_mcp.py", "windows/*.cs"):
             self.assertIn(req_line, manifest)
 
     def test_v20_required_apis_and_features_present(self):
         required_tokens = [
-            'private const string VERSION = "3.4.0";',
+            'private const string VERSION = "4.0.0";',
             "[MTAThread]",
             "StaWorker",
             "MsgWaitForMultipleObjectsEx",
@@ -549,7 +549,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(srv["$schema"], "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json")
         self.assertEqual(srv["name"], "io.github.Apartman36/win-ssh-gui")
         self.assertEqual(srv["title"], "win-ssh-gui")
-        self.assertEqual(srv["version"], "3.4.0")
+        self.assertEqual(srv["version"], "4.0.0")
         self.assertTrue(1 <= len(srv["description"]) <= 100)
         self.assertEqual(srv["repository"], {"url": "https://github.com/Apartman36/win-ssh-gui", "source": "github"})
         self.assertIsInstance(srv.get("packages"), list)
@@ -558,7 +558,7 @@ class TestCSharpV20Audit(unittest.TestCase):
         self.assertEqual(pkg["registryType"], "pypi")
         self.assertEqual(pkg["registryBaseUrl"], "https://pypi.org")
         self.assertEqual(pkg["identifier"], "win-ssh-gui")
-        self.assertEqual(pkg["version"], "3.4.0")
+        self.assertEqual(pkg["version"], "4.0.0")
         self.assertEqual(pkg["runtimeHint"], "uvx")
         self.assertEqual(pkg["transport"], {"type": "stdio"})
 

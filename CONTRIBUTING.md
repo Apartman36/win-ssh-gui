@@ -6,7 +6,7 @@ Thank you for contributing! `win-ssh-gui` is built around strict core boundaries
 
 `win-ssh-gui` is deliberately a **minimal, auditable Windows OS bridge**, not an all-in-one agent framework:
 
-- **Binary budget (`< 100 KB`, target `~75-88 KB`):** `windows/win-ssh-gui.cs` must stay a single C# 5 file compiled by built-in `.NET Framework 4.x csc.exe /warn:4 /warnaserror /optimize` with **0 warnings** and **0 WPF / NuGet / SDK dependencies** (only `System.Windows.Forms.dll`, `System.Drawing.dll`, `System.Web.Extensions.dll`, plus native Win32/COM P/Invoke).
+- **Binary budget (`< 100 KB`, target `~75-88 KB`):** `windows/*.cs` must stay pure C# 5 compiled by built-in `.NET Framework 4.x csc.exe /warn:4 /warnaserror /optimize` with **0 warnings** and **0 WPF / NuGet / SDK dependencies** (only `System.Windows.Forms.dll`, `System.Drawing.dll`, `System.Web.Extensions.dll`, plus native Win32/COM P/Invoke).
 - **Zero external dependencies (`0 deps`):** Python CLI & MCP code (`cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`) must remain pure Python 3.9+ standard library (`dependencies = []`).
 - **Lean MCP tool surface (`<= 14 tools`, `<= 16.5 KB` schema):** Do not add app-specific tools or exceed 14 MCP tools (`--profile core` exposes the 7 main tools). Higher-level recipes, OCR, VLM planners, and app-specific adapters belong in separate community packages or skills (see `Community Extensions` in `README.md`).
 - **OS-bridge only & fail-closed security:** Always bind strictly to `127.0.0.1`, enforce v2 mutual HMAC-SHA256 authentication (never silently downgrade to v1 plaintext tokens), keep the listener non-elevated (`RunLevel Limited` / UIPI-compliant), preserve the physical user kill-switch (`user_interrupted`), never add telemetry, and never bypass UAC or lock screens.
@@ -36,7 +36,7 @@ python scripts/bench_e2e.py --mode local --gui-port 18803
 ## Pull Request Checklist
 
 - Keep changes focused and backwards-compatible unless explicitly bumping the minor/major version.
-- Bump versions consistently across `pyproject.toml`, `win_ssh_gui/__init__.py`, `cli/win-ssh-gui`, `mcp/win_ssh_gui_mcp.py`, and `windows/win-ssh-gui.cs` for releases.
+- Bump versions consistently across `pyproject.toml`, `server.json`, `win_ssh_gui/__init__.py`, `cli/win-ssh-gui`, `win_ssh_gui/mcp/schemas.py`, and `windows/Program.cs` for releases.
 - Add or update unit tests in `tests/` for new CLI flags, MCP parameters, error codes, or protocol behaviors.
 - Document user-facing changes in `CHANGELOG.md` and `docs/SPEC.md`.
 

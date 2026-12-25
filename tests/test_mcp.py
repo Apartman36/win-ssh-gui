@@ -1,4 +1,4 @@
-"""Unit tests for mcp/win_ssh_gui_mcp.py (v3.4.0 compact 14 tools, SoM JSON diet, fail-closed batch drag, non-editable type warning, uia_index min 1, open_windows hints, --targets, coord_space='shot', --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
+"""Unit tests for mcp/win_ssh_gui_mcp.py (v4.0.0 modular MCP, parallel per-target dispatch, opt-in UIA cache/diff, active_window shot inheritance, SoM JSON diet, --targets, coord_space='shot', --profile core, --recipes, --auto-init & Glama TDQS schemas)."""
 import base64
 import importlib.util
 import json
@@ -78,7 +78,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.mcp._CLI_MOD.close_persistent_connection()
 
     def test_version_14_tools_annotations_and_schemas(self):
-        self.assertEqual(self.mcp.VERSION, "3.4.0")
+        self.assertEqual(self.mcp.VERSION, "4.0.0")
         self.assertEqual(len(self.mcp.TOOLS), 14)
         tools_by_name = {t["name"]: t for t in self.mcp.TOOLS}
 
@@ -316,25 +316,25 @@ class TestMcpServerV20(unittest.TestCase):
                 )
                 lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
                 self.assertEqual(len(lines), 7)
-                self.assertEqual(lines[0]["result"]["protocolVersion"], "2025-03-26")
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.4.0")
-                self.assertIn("instructions", lines[0]["result"])
-                self.assertIn("shot_rect", lines[0]["result"]["instructions"])
-                self.assertEqual(lines[1]["result"], {})
-                self.assertEqual(len(lines[2]["result"]["tools"]), 14)
+                by_id = {obj["id"]: obj for obj in lines if obj.get("id") is not None}
+                null_id_errs = [obj for obj in lines if obj.get("id") is None]
+                self.assertEqual(by_id[1]["result"]["protocolVersion"], "2025-03-26")
+                self.assertEqual(by_id[1]["result"]["serverInfo"]["version"], "4.0.0")
+                self.assertIn("instructions", by_id[1]["result"])
+                self.assertIn("shot_rect", by_id[1]["result"]["instructions"])
+                self.assertEqual(by_id[2]["result"], {})
+                self.assertEqual(len(by_id[3]["result"]["tools"]), 14)
                 # Non-image tools (win_gui_ping, win_gui_status) emit structuredContent
-                self.assertIsInstance(lines[3]["result"].get("structuredContent"), dict)
-                self.assertEqual(lines[3]["result"]["structuredContent"]["action"], "ping")
-                self.assertIsInstance(lines[4]["result"].get("structuredContent"), dict)
-                self.assertEqual(lines[4]["result"]["structuredContent"]["action"], "status")
-                self.assertFalse(lines[3]["result"]["isError"])
-                self.assertFalse(lines[4]["result"]["isError"])
+                self.assertIsInstance(by_id[4]["result"].get("structuredContent"), dict)
+                self.assertEqual(by_id[4]["result"]["structuredContent"]["action"], "ping")
+                self.assertIsInstance(by_id[5]["result"].get("structuredContent"), dict)
+                self.assertEqual(by_id[5]["result"]["structuredContent"]["action"], "status")
+                self.assertFalse(by_id[4]["result"]["isError"])
+                self.assertFalse(by_id[5]["result"]["isError"])
                 # Single persistent TCP connection reused across win_gui_ping + win_gui_status!
                 self.assertEqual(srv.accept_count, 1)
-                # Explicit "id": null got a JSON-RPC error response
-                self.assertIsNone(lines[5]["id"])
-                self.assertEqual(lines[5]["error"]["code"], -32601)
-                self.assertEqual(lines[6]["error"]["code"], -32700)
+                # Explicit "id": null and parse error got JSON-RPC error responses
+                self.assertEqual({e["error"]["code"] for e in null_id_errs}, {-32601, -32700})
 
     def test_mcp_lazy_startup_with_read_only_flag_without_listener(self):
         reqs = "\n".join([
@@ -350,7 +350,7 @@ class TestMcpServerV20(unittest.TestCase):
         )
         lines = [json.loads(line) for line in p.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 2)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "3.4.0")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "4.0.0")
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
     def test_strict_validators_reject_bool_as_int_and_invalid_rects(self):
@@ -921,7 +921,7 @@ class TestMcpServerV20(unittest.TestCase):
             self.assertFalse(cfg.get("auto_init"), "MCP must own auto_init without delegating back to CLI")
             if send_calls[0] == 1:
                 return {"ok": False, "error_code": "not_initialized", "error": "missing token"}
-            return {"ok": True, "action": payload["action"], "version": "3.4.0"}
+            return {"ok": True, "action": payload["action"], "version": "4.0.0"}
 
         with mock.patch.object(cli, "cmd_init_local", side_effect=fake_init):
             with mock.patch.object(cli, "send_request", side_effect=fake_send):
@@ -1399,7 +1399,7 @@ class TestMcpServerV20(unittest.TestCase):
         self.assertEqual(len(tools_full), 14)
         self.assertEqual(tools_full, self.mcp.TOOLS)
         full_chars = len(json.dumps(tools_full, separators=(",", ":"))) + len(instr_full)
-        self.assertEqual(full_chars, 15128)
+        self.assertEqual(full_chars, 15299)
         for t in tools_full:
             self.assertNotIn("target", t["inputSchema"].get("properties", {}))
             self.assertNotEqual(t["name"], "win_gui_targets")
@@ -2157,11 +2157,446 @@ class TestMcpServerV20(unittest.TestCase):
     def test_v4_exact_mcp_schema_char_budget_preserved(self):
         self.mcp.configure_runtime(profile="full", recipes=False, targets="", read_only=False, disable_tools=set())
         full_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
-        self.assertEqual(full_chars, 15128)
+        self.assertEqual(full_chars, 15299)
 
         self.mcp.configure_runtime(profile="core", recipes=False, targets="", read_only=False, disable_tools=set())
         core_chars = len(json.dumps(self.mcp.get_active_tools(), separators=(",", ":"))) + len(self.mcp.SERVER_INSTRUCTIONS)
         self.assertEqual(core_chars, 7840)
+
+    def test_v4_concurrent_distinct_targets_overlap_in_wall_clock(self):
+        tok_a = "a" * 48
+        tok_b = "b" * 48
+        timings = {}
+        t_lock = threading.Lock()
+
+        def make_slow_handler(label):
+            def _h(req):
+                t0 = time.monotonic()
+                time.sleep(0.25)
+                t1 = time.monotonic()
+                with t_lock:
+                    timings.setdefault(label, []).append((t0, t1))
+                return {"ok": True, "action": req.get("action"), "machine": label}
+            return _h
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_a_p = Path(td) / "a.token"
+            tok_b_p = Path(td) / "b.token"
+            tok_a_p.write_text(tok_a + "\n", encoding="utf-8")
+            tok_b_p.write_text(tok_b + "\n", encoding="utf-8")
+            with MockLocalListener(tok_a, handler=make_slow_handler("alpha")) as srv_a:
+                with MockLocalListener(tok_b, handler=make_slow_handler("beta")) as srv_b:
+                    tf = Path(td) / "targets.json"
+                    tf.write_text(json.dumps({
+                        "default": "alpha",
+                        "alpha": {"local": True, "gui_port": srv_a.port, "token_file": str(tok_a_p)},
+                        "beta": {"local": True, "gui_port": srv_b.port, "token_file": str(tok_b_p)},
+                    }), encoding="utf-8")
+                    reqs = "\n".join([
+                        json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "win_gui_ping", "arguments": {"target": "alpha"}}}),
+                        json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "win_gui_ping", "arguments": {"target": "beta"}}}),
+                    ]) + "\n"
+                    t_start = time.monotonic()
+                    p = subprocess.run(
+                        [sys.executable, str(MCP_PATH), "--targets", str(tf)],
+                        input=reqs,
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    )
+                    elapsed = time.monotonic() - t_start
+
+        lines = [json.loads(l) for l in p.stdout.strip().splitlines()]
+        self.assertEqual(len(lines), 2)
+        by_id = {obj["id"]: obj for obj in lines}
+        self.assertEqual(by_id[1]["result"]["structuredContent"]["machine"], "alpha")
+        self.assertEqual(by_id[2]["result"]["structuredContent"]["machine"], "beta")
+        # Both handlers overlapped in wall-clock time (true parallel dispatch across targets)
+        (a0, a1) = timings["alpha"][0]
+        (b0, b1) = timings["beta"][0]
+        self.assertLess(max(a0, b0), min(a1, b1), f"Distinct targets did not overlap: alpha={(a0, a1)} beta={(b0, b1)}")
+        self.assertLess(elapsed, 1.5)
+
+    def test_v4_same_target_calls_serialize_strictly_zero_overlap(self):
+        tok_a = "c" * 48
+        state_lock = threading.Lock()
+        in_flight = [0]
+        max_in_flight = [0]
+        intervals = []
+
+        def slow_handler(req):
+            t0 = time.monotonic()
+            with state_lock:
+                in_flight[0] += 1
+                if in_flight[0] > max_in_flight[0]:
+                    max_in_flight[0] = in_flight[0]
+            time.sleep(0.06)
+            t1 = time.monotonic()
+            with state_lock:
+                in_flight[0] -= 1
+                intervals.append((t0, t1))
+            return {"ok": True, "action": req.get("action"), "machine": "alpha"}
+
+        with tempfile.TemporaryDirectory() as td:
+            tok_p = Path(td) / "a.token"
+            tok_p.write_text(tok_a + "\n", encoding="utf-8")
+            with MockLocalListener(tok_a, handler=slow_handler) as srv_a:
+                tf = Path(td) / "targets.json"
+                tf.write_text(json.dumps({
+                    "default": "alpha",
+                    "alpha": {"local": True, "gui_port": srv_a.port, "token_file": str(tok_p)},
+                    "beta": {"local": True, "gui_port": srv_a.port, "token_file": str(tok_p)},
+                }), encoding="utf-8")
+                self.mcp.configure_runtime(targets=str(tf))
+
+                results = []
+                res_lock = threading.Lock()
+                barrier = threading.Barrier(4)
+
+                def worker():
+                    barrier.wait()
+                    ok, blocks = self.mcp.dispatch_tool("win_gui_ping", {"target": "alpha"})
+                    with res_lock:
+                        results.append((ok, json.loads(blocks[0]["text"])["machine"]))
+
+                threads = [threading.Thread(target=worker) for _ in range(4)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=10)
+
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(ok and m == "alpha" for ok, m in results))
+        self.assertEqual(max_in_flight[0], 1, "Same-target calls must never overlap")
+        intervals.sort()
+        for i in range(len(intervals) - 1):
+            self.assertLessEqual(intervals[i][1], intervals[i + 1][0] + 1e-6, f"Overlap detected: {intervals}")
+
+    def test_v4_concurrent_reply_produces_atomic_non_interleaved_jsonrpc(self):
+        class YieldingWriter:
+            def __init__(self):
+                self.chunks = []
+
+            def write(self, s):
+                mid = len(s) // 2
+                self.chunks.append(s[:mid])
+                time.sleep(0.0001)
+                self.chunks.append(s[mid:])
+                return len(s)
+
+            def flush(self):
+                pass
+
+            def getvalue(self):
+                return "".join(self.chunks)
+
+        writer = YieldingWriter()
+        num_threads = 12
+        per_thread = 20
+        barrier = threading.Barrier(num_threads)
+
+        def spam(tid):
+            barrier.wait()
+            for seq in range(per_thread):
+                self.mcp.reply({
+                    "jsonrpc": "2.0",
+                    "id": f"{tid}-{seq}",
+                    "result": {"tid": tid, "seq": seq, "pad": "z" * 120},
+                })
+
+        with mock.patch.object(sys, "stdout", writer):
+            threads = [threading.Thread(target=spam, args=(i,)) for i in range(num_threads)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15)
+
+        raw_lines = writer.getvalue().splitlines()
+        self.assertEqual(len(raw_lines), num_threads * per_thread)
+        seen_ids = set()
+        for line in raw_lines:
+            obj = json.loads(line)
+            self.assertEqual(obj["jsonrpc"], "2.0")
+            seen_ids.add(obj["id"])
+        self.assertEqual(len(seen_ids), num_threads * per_thread)
+
+    def test_v4_server_max_workers_bounds(self):
+        from win_ssh_gui.mcp import server as mcp_server
+        self.mcp.configure_runtime(targets="")
+        self.assertEqual(mcp_server._compute_max_workers(), 2)
+        with tempfile.TemporaryDirectory() as td:
+            for count, expected in ((1, 2), (2, 2), (5, 5), (12, 8)):
+                tf = Path(td) / f"t{count}.json"
+                tf.write_text(json.dumps({
+                    f"box{i}": {"local": True, "gui_port": 18800 + i}
+                    for i in range(count)
+                }), encoding="utf-8")
+                self.mcp.configure_runtime(targets=str(tf))
+                self.assertEqual(mcp_server._compute_max_workers(), expected)
+
+    def test_v4_uia_cache_hit_ttl_expiry_and_ping_invalidation(self):
+        cli = self.mcp._get_cli_module()
+        from win_ssh_gui.mcp import handlers as mcp_handlers, uia_cache as uia_cache_mod
+
+        fake_now = [100.0]
+        test_cache = uia_cache_mod.UiaSnapshotCache(max_entries=3, clock=lambda: fake_now[0])
+        ping_state = {"ok": True, "action": "ping", "locked": False, "layout_hash": "lh_111", "active_hwnd": 1001}
+        uia_calls = []
+        ping_calls = []
+
+        def fake_send(_cfg, payload, **kw):
+            act = payload["action"]
+            if act == "ping":
+                ping_calls.append(dict(payload))
+                return dict(ping_state)
+            if act == "uia":
+                uia_calls.append(dict(payload))
+                return {
+                    "ok": True,
+                    "action": "uia",
+                    "layout_hash": ping_state["layout_hash"],
+                    "truncated": False,
+                    "timed_out": False,
+                    "uia_backend": "com_uia8",
+                    "screen": {"active_hwnd": ping_state["active_hwnd"], "active_window": "Calc"},
+                    "elements": [
+                        {"index": 1, "role": "Button", "name": "One", "id": "num1", "enabled": True, "rect": [10, 20, 40, 30], "center": [30, 35]},
+                    ],
+                }
+            return {"ok": True, "action": act}
+
+        with mock.patch.object(mcp_handlers, "_UIA_CACHE", test_cache), \
+             mock.patch.object(uia_cache_mod, "_UIA_CACHE", test_cache), \
+             mock.patch.object(cli, "send_request", side_effect=fake_send):
+            # 1. Default cache_ttl_ms=0 never pings and never serves cached=True
+            ok1, b1 = self.mcp.dispatch_tool("win_gui_uia", {})
+            ok2, b2 = self.mcp.dispatch_tool("win_gui_uia", {})
+            self.assertTrue(ok1 and ok2)
+            self.assertEqual(len(uia_calls), 2)
+            self.assertEqual(len(ping_calls), 0)
+            self.assertNotIn("cached", json.loads(b2[0]["text"]))
+
+            # 2. Opt-in cache_ttl_ms=5000 hits cached entry via fast ping
+            fake_now[0] += 0.25
+            ok3, b3 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok3)
+            m3 = json.loads(b3[0]["text"])
+            self.assertIs(m3["cached"], True)
+            self.assertEqual(m3["cache_age_ms"], 250)
+            self.assertEqual(len(uia_calls), 2)
+            self.assertEqual(len(ping_calls), 1)
+            # structuredContent preserved on cached win_gui_uia
+            res3 = self.mcp.build_tool_call_result("win_gui_uia", ok3, b3)
+            self.assertIs(res3["structuredContent"]["cached"], True)
+
+            # 3. Different depth/max misses cache
+            ok4, b4 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000, "depth": 4})
+            self.assertTrue(ok4)
+            self.assertNotIn("cached", json.loads(b4[0]["text"]))
+            self.assertEqual(len(uia_calls), 3)
+
+            # 4. TTL expiry misses cache without extra ping
+            fake_now[0] += 6.0
+            pings_before = len(ping_calls)
+            ok5, b5 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok5)
+            self.assertNotIn("cached", json.loads(b5[0]["text"]))
+            self.assertEqual(len(uia_calls), 4)
+            self.assertEqual(len(ping_calls), pings_before)
+
+            # 5. layout_hash mismatch invalidates cache and re-fetches live UIA
+            ping_state["layout_hash"] = "lh_222"
+            fake_now[0] += 0.1
+            ok6, b6 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok6)
+            self.assertNotIn("cached", json.loads(b6[0]["text"]))
+            self.assertEqual(len(uia_calls), 5)
+
+            # 6. active_hwnd change (external Alt+Tab) invalidates cache
+            ping_state["active_hwnd"] = 2002
+            fake_now[0] += 0.1
+            ok7, b7 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok7)
+            self.assertNotIn("cached", json.loads(b7[0]["text"]))
+            self.assertEqual(len(uia_calls), 6)
+
+            # 7. Locked desktop on ping never serves cached UIA
+            ping_state["locked"] = True
+            fake_now[0] += 0.1
+            ok8, b8 = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 5000})
+            self.assertTrue(ok8)
+            self.assertNotIn("cached", json.loads(b8[0]["text"]))
+            self.assertEqual(len(uia_calls), 7)
+            ping_state["locked"] = False
+
+            # 8. Invalid cache_ttl_ms fails closed
+            for bad_ttl in (-1, 60001, True, "5000"):
+                with self.subTest(bad_ttl=bad_ttl):
+                    ok_b, b_b = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": bad_ttl})
+                    self.assertFalse(ok_b)
+                    self.assertEqual(json.loads(b_b[0]["text"])["error_code"], "invalid_argument")
+
+            # 9. Bounded LRU evicts oldest when exceeding max_entries=3
+            test_cache.clear()
+            for m in (10, 20, 30, 40):
+                self.mcp.dispatch_tool("win_gui_uia", {"max": m})
+            self.assertEqual(test_cache.size(), 3)
+
+    def test_v4_uia_cache_mutation_invalidation_and_read_only_preservation(self):
+        cli = self.mcp._get_cli_module()
+        uia_calls = [0]
+
+        def fake_send(_cfg, payload, **kw):
+            act = payload["action"]
+            if act == "ping":
+                return {"ok": True, "action": "ping", "locked": False, "layout_hash": "lh_mut", "active_hwnd": 55}
+            if act == "uia":
+                uia_calls[0] += 1
+                return {
+                    "ok": True,
+                    "action": "uia",
+                    "layout_hash": "lh_mut",
+                    "screen": {"active_hwnd": 55, "active_window": "App"},
+                    "elements": [{"index": 1, "role": "Button", "name": "OK", "rect": [0, 0, 50, 20]}],
+                }
+            return {"ok": True, "action": act}
+
+        with mock.patch.object(cli, "send_request", side_effect=fake_send), \
+             mock.patch.object(cli, "execute_click_uia", return_value={"ok": True, "action": "click_uia"}):
+            # Seed cache + verify hit
+            self.assertTrue(self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 10000})[0])
+            ok_hit, b_hit = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 10000})
+            self.assertTrue(ok_hit and json.loads(b_hit[0]["text"]).get("cached") is True)
+            self.assertEqual(uia_calls[0], 1)
+
+            # Read-only clipboard get / status / ping must NOT invalidate UIA cache
+            self.mcp.dispatch_tool("win_gui_clipboard", {"mode": "get"})
+            self.mcp.dispatch_tool("win_gui_status", {})
+            self.mcp.dispatch_tool("win_gui_ping", {})
+            ok_still, b_still = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 10000})
+            self.assertTrue(ok_still and json.loads(b_still[0]["text"]).get("cached") is True)
+            self.assertEqual(uia_calls[0], 1)
+
+            # Every mutating tool MUST invalidate UIA cache immediately
+            mutating_calls = [
+                ("win_gui_click", {"x": 10, "y": 20}),
+                ("win_gui_click_uia", {"query": "OK"}),
+                ("win_gui_type", {"text": "abc"}),
+                ("win_gui_key", {"combo": "Enter"}),
+                ("win_gui_drag", {"x1": 1, "y1": 2, "x2": 3, "y2": 4}),
+                ("win_gui_scroll", {"x": 10, "y": 20, "delta": -120}),
+                ("win_gui_batch", {"steps": [{"action": "sleep", "ms": 10}]}),
+                ("win_gui_focus", {"query": "App"}),
+                ("win_gui_clipboard", {"mode": "set", "text": "hello"}),
+            ]
+            for tool_name, args in mutating_calls:
+                with self.subTest(mutator=tool_name):
+                    before = uia_calls[0]
+                    self.mcp.dispatch_tool(tool_name, args)
+                    ok_after, b_after = self.mcp.dispatch_tool("win_gui_uia", {"cache_ttl_ms": 10000})
+                    self.assertTrue(ok_after)
+                    self.assertNotIn("cached", json.loads(b_after[0]["text"]), f"{tool_name} failed to invalidate UIA cache")
+                    self.assertEqual(uia_calls[0], before + 1)
+
+    def test_v4_uia_diff_only_seed_unchanged_and_exact_changes(self):
+        cli = self.mcp._get_cli_module()
+        snapshots = [
+            # Snap 1 (seed)
+            [
+                {"index": 1, "role": "Button", "name": "Save", "id": "btnSave", "enabled": True, "rect": [10, 10, 80, 30], "center": [50, 25]},
+                {"index": 2, "role": "Button", "name": "Cancel", "id": "btnCancel", "enabled": True, "rect": [100, 10, 80, 30], "center": [140, 25]},
+                {"index": 3, "role": "Edit", "name": "Notes", "id": "txtNotes", "enabled": True, "value": "draft", "rect": [10, 50, 200, 30]},
+                {"index": 4, "role": "Text", "name": "Ready", "id": "", "enabled": True, "rect": [10, 90, 120, 20]},
+            ],
+            # Snap 2 (identical)
+            [
+                {"index": 1, "role": "Button", "name": "Save", "id": "btnSave", "enabled": True, "rect": [10, 10, 80, 30]},
+                {"index": 2, "role": "Button", "name": "Cancel", "id": "btnCancel", "enabled": True, "rect": [100, 10, 80, 30]},
+                {"index": 3, "role": "Edit", "name": "Notes", "id": "txtNotes", "enabled": True, "value": "draft", "rect": [10, 50, 200, 30]},
+                {"index": 4, "role": "Text", "name": "Ready", "id": "", "enabled": True, "rect": [10, 90, 120, 20]},
+            ],
+            # Snap 3 (Cancel removed, Confirm added, Save disabled, Notes value updated, Ready unchanged with shifted index)
+            [
+                {"index": 1, "role": "Button", "name": "Save", "id": "btnSave", "enabled": False, "rect": [10, 10, 80, 30]},
+                {"index": 2, "role": "Edit", "name": "Notes", "id": "txtNotes", "enabled": True, "value": "final", "rect": [10, 50, 200, 30]},
+                {"index": 3, "role": "Text", "name": "Ready", "id": "", "enabled": True, "rect": [10, 90, 120, 20]},
+                {"index": 4, "role": "Button", "name": "Confirm", "id": "btnConfirm", "enabled": True, "rect": [100, 10, 80, 30]},
+            ],
+            # Snap 4 (post-click change: Ready stays, Confirm removed)
+            [
+                {"index": 1, "role": "Button", "name": "Save", "id": "btnSave", "enabled": False, "rect": [10, 10, 80, 30]},
+                {"index": 2, "role": "Edit", "name": "Notes", "id": "txtNotes", "enabled": True, "value": "final", "rect": [10, 50, 200, 30]},
+                {"index": 3, "role": "Text", "name": "Ready", "id": "", "enabled": True, "rect": [10, 90, 120, 20]},
+            ],
+        ]
+        snap_idx = [0]
+
+        def fake_send(_cfg, payload, **kw):
+            if payload["action"] == "uia":
+                els = snapshots[snap_idx[0]]
+                snap_idx[0] += 1
+                return {
+                    "ok": True,
+                    "action": "uia",
+                    "truncated": False,
+                    "timed_out": False,
+                    "uia_backend": "com_uia8",
+                    "layout_hash": "lh_diff",
+                    "screen": {"active_hwnd": 77, "active_window": "Editor"},
+                    "elements": els,
+                }
+            return {"ok": True, "action": payload["action"]}
+
+        with mock.patch.object(cli, "send_request", side_effect=fake_send):
+            # 1. No prior snapshot -> full snapshot with diff: False, seeds cache
+            ok1, b1 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True})
+            self.assertTrue(ok1)
+            m1 = json.loads(b1[0]["text"])
+            self.assertIs(m1["diff"], False)
+            self.assertEqual(len(m1["elements"]), 4)
+
+            # 2. Unchanged snapshot -> diff: True, changed: False, 0 added/removed/updated, unchanged_count: 4
+            ok2, b2 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True})
+            self.assertTrue(ok2)
+            m2 = json.loads(b2[0]["text"])
+            self.assertIs(m2["ok"], True)
+            self.assertIs(m2["diff"], True)
+            self.assertIs(m2["changed"], False)
+            self.assertEqual(m2["added"], [])
+            self.assertEqual(m2["removed"], [])
+            self.assertEqual(m2["updated"], [])
+            self.assertEqual(m2["unchanged_count"], 4)
+            self.assertNotIn("elements", m2)
+
+            # 3. Changed snapshot -> exact added/removed/updated/unchanged_count
+            ok3, b3 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True})
+            self.assertTrue(ok3)
+            m3 = json.loads(b3[0]["text"])
+            self.assertIs(m3["diff"], True)
+            self.assertIs(m3["changed"], True)
+            self.assertEqual([e["name"] for e in m3["added"]], ["Confirm"])
+            self.assertEqual([e["name"] for e in m3["removed"]], ["Cancel"])
+            self.assertEqual(m3["unchanged_count"], 1)
+            upd_by_id = {e["id"]: e for e in m3["updated"]}
+            self.assertEqual(set(upd_by_id.keys()), {"btnSave", "txtNotes"})
+            self.assertIs(upd_by_id["btnSave"]["enabled"], False)
+            self.assertEqual(upd_by_id["btnSave"]["prev"], {"enabled": True})
+            self.assertEqual(upd_by_id["txtNotes"]["value"], "final")
+            self.assertEqual(upd_by_id["txtNotes"]["prev"], {"value": "draft"})
+
+            # 4. After a click mutation, diff_only=True still computes fresh diff against Snap 3
+            self.mcp.dispatch_tool("win_gui_click", {"x": 120, "y": 20})
+            ok4, b4 = self.mcp.dispatch_tool("win_gui_uia", {"diff_only": True})
+            self.assertTrue(ok4)
+            m4 = json.loads(b4[0]["text"])
+            self.assertIs(m4["diff"], True)
+            self.assertIs(m4["changed"], True)
+            self.assertEqual([e["name"] for e in m4["removed"]], ["Confirm"])
+            self.assertEqual(m4["added"], [])
+            self.assertEqual(m4["updated"], [])
+            self.assertEqual(m4["unchanged_count"], 3)
+            res4 = self.mcp.build_tool_call_result("win_gui_uia", ok4, b4)
+            self.assertIs(res4["structuredContent"]["diff"], True)
 
 
 if __name__ == "__main__":

@@ -94,7 +94,17 @@ from .schemas import (
     VERSION,
     WINDOW_SELECTOR_SCHEMA_PROPERTIES,
 )
-from .server import MAX_MCP_LINE_BYTES, _configure_utf8_stdio, build_arg_parser, main, reply
+from .server import (
+    MAX_MCP_LINE_BYTES,
+    SHUTDOWN_DRAIN_TIMEOUT_S,
+    _REPLY_LOCK,
+    _compute_max_workers,
+    _configure_utf8_stdio,
+    _execute_tool_call,
+    build_arg_parser,
+    main,
+    reply,
+)
 from .targets import (
     ALLOWED_TARGET_KEYS,
     CONTROL_PERSIST_RE,
@@ -102,8 +112,11 @@ from .targets import (
     MAX_TARGETS,
     MAX_TARGETS_BYTES,
     TARGET_NAME_RE,
+    _DEFAULT_TARGET_LOCK,
     _TARGET_CLIENTS,
     _TARGET_CLIENTS_LOCK,
+    _TARGET_EXEC_LOCKS,
+    _TARGET_LOCKS_GUARD,
     _TARGETS_STATE,
     _UnknownTargetError,
     _build_single_target_entry,
@@ -120,6 +133,17 @@ from .targets import (
     _validate_safe_path_str,
     _validate_target_name,
     close_target_clients,
+    get_target_lock,
+)
+from .uia_cache import (
+    DEFAULT_SELECTOR_KEY,
+    MAX_CACHE_TTL_MS,
+    MAX_UIA_CACHE_ENTRIES,
+    _UIA_CACHE,
+    UiaSnapshotCache,
+    clear_uia_cache,
+    diff_uia_elements,
+    invalidate_target_uia_cache,
 )
 
 __all__ = [
@@ -140,6 +164,11 @@ __all__ = [
     "response_to_content",
     "build_tool_call_result",
     "close_target_clients",
+    "get_target_lock",
+    "UiaSnapshotCache",
+    "diff_uia_elements",
+    "invalidate_target_uia_cache",
+    "clear_uia_cache",
     "build_arg_parser",
     "reply",
     "main",

@@ -9,6 +9,7 @@ for fuzzer in "$SRC"/win-ssh-gui/fuzz/fuzz_*.py; do
     --hidden-import=win_ssh_gui.mcp.schemas \
     --hidden-import=win_ssh_gui.mcp.coord_space \
     --hidden-import=win_ssh_gui.mcp.targets \
+    --hidden-import=win_ssh_gui.mcp.uia_cache \
     --hidden-import=win_ssh_gui.mcp.handlers \
     --hidden-import=win_ssh_gui.mcp.server \
     --hidden-import=win_ssh_gui_mcp

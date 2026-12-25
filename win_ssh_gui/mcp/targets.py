@@ -42,6 +42,9 @@ ALLOWED_TARGET_KEYS = frozenset({
 
 _TARGET_CLIENTS_LOCK = threading.Lock()
 _TARGET_CLIENTS = {}
+_TARGET_LOCKS_GUARD = threading.Lock()
+_DEFAULT_TARGET_LOCK = threading.Lock()
+_TARGET_EXEC_LOCKS = {}
 _TARGETS_STATE = {
     "enabled": False,
     "path": "",
@@ -437,6 +440,8 @@ def close_target_clients() -> None:
     with _TARGET_CLIENTS_LOCK:
         clients = list(_TARGET_CLIENTS.values())
         _TARGET_CLIENTS.clear()
+    with _TARGET_LOCKS_GUARD:
+        _TARGET_EXEC_LOCKS.clear()
     for client in clients:
         try:
             client.close()
@@ -445,6 +450,18 @@ def close_target_clients() -> None:
 
 
 atexit.register(close_target_clients)
+
+
+def get_target_lock(target_name: str = None) -> threading.Lock:
+    """Return a per-target execution lock so distinct targets run concurrently while each target serializes."""
+    if target_name is None:
+        return _DEFAULT_TARGET_LOCK
+    with _TARGET_LOCKS_GUARD:
+        lock = _TARGET_EXEC_LOCKS.get(target_name)
+        if lock is None:
+            lock = threading.Lock()
+            _TARGET_EXEC_LOCKS[target_name] = lock
+        return lock
 
 
 def _get_target_client(cli, target_name: str):

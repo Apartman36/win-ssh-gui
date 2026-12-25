@@ -15,7 +15,7 @@ namespace WinSshGui
 {
     internal static partial class Program
     {
-        private const string VERSION = "3.4.0";
+        private const string VERSION = "4.0.0";
         private const int MAX_BATCH_STEPS = 100;
         private const int MAX_BATCH_WAIT_STEP_MS = 15000;
         private const int MAX_BATCH_WAIT_TOTAL_MS = 60000;
@@ -380,6 +380,7 @@ namespace WinSshGui
                 resp["ram_mb"] = Win32.GetSelfRamMb();
                 resp["auth_v2_required"] = !_allowV1;
                 AttachSession(resp, sessionId, isActiveConsole);
+                resp["active_hwnd"] = Win32.GetForegroundWindow().ToInt64();
                 resp["layout_hash"] = ComputeLayoutHash(); resp["exec_ms"] = sw.ElapsedMilliseconds;
                 return resp;
             }
@@ -441,7 +442,7 @@ namespace WinSshGui
                     case "uia":
                         bool uiaTruncated, uiaTimedOut;
                         resp["elements"] = GetUiaElements(IntPtr.Zero, GetInt(req, "max", 60), GetInt(req, "depth", 8), GetInt(req, "timeout_ms", 2500), out uiaTruncated, out uiaTimedOut);
-                        resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["uia_backend"] = "com_uia8"; resp["screen"] = GetScreenInfo();
+                        resp["truncated"] = uiaTruncated; resp["timed_out"] = uiaTimedOut; resp["uia_backend"] = "com_uia8"; resp["screen"] = GetScreenInfo(); resp["layout_hash"] = ComputeLayoutHash();
                         break;
 
                     case "wait_for":

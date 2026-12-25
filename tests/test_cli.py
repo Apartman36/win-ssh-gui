@@ -1,4 +1,4 @@
-"""Unit tests for cli/win-ssh-gui (v3.4.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, batch key alias & zero-WPF build)."""
+"""Unit tests for cli/win-ssh-gui (v4.0.0 keep-alive, mutual HMAC auth, req_id dedup, global target guards, window selectors, batch key alias & zero-WPF modular build)."""
 import base64
 import hashlib
 import hmac
@@ -137,7 +137,7 @@ class MockLocalListener:
                     if hmac.compare_digest(str(req.get("proof", "")).lower(), expected_cli):
                         authed = True
                         keep_alive = True
-                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "3.4.0"}
+                        resp = {"ok": True, "action": "auth", "authenticated": True, "protocol": 2, "version": "4.0.0"}
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         continue
                     conn.sendall((json.dumps({"ok": False, "error_code": "unauthorized", "error": "Unauthorized"}) + "\n").encode("utf-8"))
@@ -174,7 +174,7 @@ class MockLocalListener:
                     resp = {
                         "ok": True,
                         "action": action,
-                        "version": "3.4.0",
+                        "version": "4.0.0",
                         "port": self.port,
                         "pid": os.getpid(),
                         "ram_mb": 8.0,
@@ -207,14 +207,14 @@ class TestCliV20(unittest.TestCase):
         self.cli.close_persistent_connection()
 
     def test_version_is_3_1_0(self):
-        self.assertEqual(self.cli.VERSION, "3.4.0")
+        self.assertEqual(self.cli.VERSION, "4.0.0")
         p = subprocess.run(
             [sys.executable, str(CLI_PATH), "--version"],
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertIn("3.4.0", p.stdout)
+        self.assertIn("4.0.0", p.stdout)
 
     def _run_cli_with_mock(self, argv, mock_return=None, extra_prefix=None):
         sent = []
@@ -508,7 +508,7 @@ class TestCliV20(unittest.TestCase):
         buf = io.StringIO()
         with mock.patch.object(self.cli.subprocess, "run", side_effect=fake_run):
             with mock.patch.object(self.cli, "fetch_token", return_value="b" * 48):
-                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "3.4.0"}):
+                with mock.patch.object(self.cli, "send_request", return_value={"ok": True, "version": "4.0.0"}):
                     with redirect_stdout(buf):
                         rc = self.cli.cmd_init(cfg, "")
         self.assertEqual(rc, 0)
