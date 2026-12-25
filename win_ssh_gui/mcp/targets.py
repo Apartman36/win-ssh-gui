@@ -7,7 +7,6 @@ import json
 import os
 import re
 import stat
-import tempfile
 import threading
 from pathlib import Path
 
@@ -98,6 +97,8 @@ def _validate_safe_path_str(
 
 
 def _check_path_ancestors_no_symlinks(path: Path, field_name: str) -> None:
+    import tempfile
+
     abs_p = Path(os.path.abspath(str(path)))
     if _is_reparse_or_symlink(abs_p):
         raise ValueError(f"Refusing symlink/junction {field_name}: {path}")
