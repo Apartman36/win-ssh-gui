@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Apartman36/win-ssh-gui/badge)](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 
-Control Windows 10/11 desktops locally or over SSH from any MCP client. Single 85.5 KB C# bridge compiled from 6 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, zero third-party pip dependencies (requires Python 3.9+), ~24 MB bridge RSS (~55-57 MB with Python MCP), physical mouse kill-switch, and zero telemetry.
+Control one or many Windows 10/11 desktops in parallel (locally or over SSH) from a single MCP server. Single 85.5 KB C# bridge compiled from 6 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, zero third-party pip dependencies (requires Python 3.9+), ~24 MB bridge RSS (~55-57 MB with Python MCP), physical mouse kill-switch, and zero telemetry.
 
 ![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling, and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v3.gif)
 
@@ -132,27 +132,47 @@ uvx win-ssh-gui init
 }
 ```
 
-### Multi-Target Routing (`--targets`)
+## Parallel Multi-Target Fleet (`--targets`)
 
-Control multiple local or SSH Windows hosts from one MCP server (disabled by default, 0 extra tokens when off). Create `targets.json`:
+One `win-ssh-gui-mcp` process can drive multiple Windows machines (or VMs) on **completely independent tasks at the same time** (none of the single-host local MCP tools support this):
+
+```text
+                                 +--> SSH tunnel --> host-1 (browser automation)
+One MCP server (--targets) ------+--> SSH tunnel --> host-2 (Excel / desktop app)
+(bounded worker pool,            +--> SSH tunnel --> host-3 (form / wait_for)
+ isolated per-target FIFO)
+```
+
+- **True cross-host parallelism:** distinct targets run concurrently over a bounded `ThreadPoolExecutor` (`min(8, max(2, len(targets)))`), so a `wait_for` or long `batch` on `host-1` never blocks `host-2` or `host-3`.
+- **Strict per-target isolation:** each host keeps its own persistent SSH tunnel, per-target FIFO lock (calls to the same host never race), `coord_space="shot"` cache, sticky `active_window`, and `win_gui_uia` cache/diff baseline.
+- **Zero cost when off:** disabled by default (`0` extra schema tokens). Works with parallel tool calls from Claude, Gemini, or Codex, or with multiple subagents targeting different hosts.
+
+Create `targets.json`:
 ```json
 {
-  "default": "rtx",
-  "rtx": {
+  "default": "host-1",
+  "host-1": {
     "host": "127.0.0.1",
-    "user": "hustlePC",
+    "user": "alice",
     "port": 2223,
-    "identity": "~/.ssh/id_ed25519_rtx",
-    "description": "Home desktop"
+    "identity": "~/.ssh/id_ed25519_host1",
+    "description": "Workstation 1"
   },
-  "laptop": {
-    "host": "user@127.0.0.1",
+  "host-2": {
+    "host": "alice@127.0.0.1",
     "ssh_port": 2224,
-    "key": "~/.ssh/id_ed25519_laptop"
+    "key": "~/.ssh/id_ed25519_host2",
+    "description": "Laptop 2"
+  },
+  "host-3": {
+    "host": "alice@10.0.0.35",
+    "ssh_port": 22,
+    "key": "~/.ssh/id_ed25519_host3",
+    "description": "Build VM 3"
   }
 }
 ```
-Pass `--targets /path/to/targets.json` (or `WIN_SSH_GUI_TARGETS`). Tools gain an optional `target` enum parameter, `win_gui_targets` lists configured hosts, calls to distinct targets execute in parallel over a bounded worker pool while calls to the same target stay strictly serialized, each target keeps its own keep-alive client, `coord_space="shot"` cache, and UIA snapshot cache, and unknown targets fail closed with `unknown_target`.
+Pass `--targets /path/to/targets.json` (or `WIN_SSH_GUI_TARGETS`). Tools gain an optional `target` enum parameter, `win_gui_targets` lists configured hosts, and unknown targets fail closed with `unknown_target`.
 
 ## CLI Examples
 
