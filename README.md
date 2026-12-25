@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Apartman36/win-ssh-gui/badge)](https://scorecard.dev/viewer/?uri=github.com/Apartman36/win-ssh-gui)
 
-Control Windows 10/11 desktops locally or over SSH from any MCP client. Single 85.5 KB C# bridge compiled with built-in Windows .NET 4.x `csc.exe`, zero third-party pip dependencies (requires Python 3.9+), ~24 MB bridge RSS (~55 MB with Python MCP), physical mouse kill-switch, and zero telemetry.
+Control Windows 10/11 desktops locally or over SSH from any MCP client. Single 85.5 KB C# bridge compiled from 6 modular `windows/*.cs` files with built-in Windows .NET 4.x `csc.exe`, zero third-party pip dependencies (requires Python 3.9+), ~24 MB bridge RSS (~55-57 MB with Python MCP), physical mouse kill-switch, and zero telemetry.
 
 ![Live Windows 11 demo: win-ssh-gui clicking, typing, dragging, scrolling, and annotating Set-of-Marks](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/demo-live-v3.gif)
 
@@ -18,29 +18,29 @@ claude mcp add win-ssh-gui -- uvx --from win-ssh-gui win-ssh-gui-mcp --local --a
 
 ## Head-to-Head Benchmarks
 
-| Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui 3.4.0`** (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
+| Metric (Win11 `2560x1440`, p50) | **`win-ssh-gui 4.0.0`** (`core` / `full`) | `Windows-MCP 0.9.1` | `DeskDive 0.4.2` | `computer-control-mcp 0.3.18` |
 | :--- | :--- | :--- | :--- | :--- |
-| **Disk / Binary / Deps** | **1.07 MB** / **85.5 KB** `.exe` / **0 pip deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
-| **Cold start (`tools/list`)** | 66.8 ms (`full`) / 67.2 ms (`core`) | 1,635.4 ms | **28.7 ms** (Rust) | 1,217.6 ms |
-| **MCP context tax** | **~1,960 tok** (`core`, 7) / ~3,782 (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
-| **Idle RAM (RSS / Private)** | Bridge 24.4 / 19.5 MB (tree 55.4 / 31.9 MB) | 155.7 / 120.5 MB | **12.5 / 3.6 MB** (`exe`, tree **20.0 / 4.9**) | 168.1 / 605.1 MB |
-| **Active RAM (RSS / Private)** | Bridge 78.6 / **48.5 MB** (tree 115.0 / 63.4 MB) | 226.8 / 670.9 MB | **84.6** / 61.9 MB (`exe`, tree **92.2** / **63.1**) | 206.7 / 612.2 MB (OCR: 655.7) |
-| **UIA text snapshot** | **41.1 ms** (`CUIAutomation8`) | 127.8 ms | N/A (vision-only) | N/A (RapidOCR 3,213 ms) |
-| **Screenshot `2560x1440`** | **44.4 ms** (JPEG, **168 KB**); SoM **71.2 ms** | 125.7 ms (PNG, 567 KB); SoM 273.0 ms | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
-| **Verified click (`5/5`)** | **1.9 ms** (`wait_ms=0`) / 368.5 ms (default) | 570.0 ms | 101.9 ms / 135.7 ms | 107.4 ms |
-| **Type 131 chars RU+EN** | **34.0 ms** (**100%** `5/5`, `55/55` RU) | 749.6 ms (100% `5/5`) | 2,243.8 ms (100% `5/5`) | 123.5 ms (FAILED: 0% RU) |
-| **Transport** | **Local TCP (`0.57 ms`) + Remote SSH** | Local stdio/HTTP | Local Rust daemon | Local stdio |
+| **Disk / Binary / Deps** | **0.67 MB** / **85.5 KB** `.exe` / **0 pip deps** | 159.6 MB (+124.1 MB Py 3.14*) / 82 deps | 14.92 MB Rust `.exe` / **0 deps** | 325.5 MB / 75 deps |
+| **Cold start (`tools/list`)** | 94.3 ms (`full`) / 96.2 ms (`core`) | 1,635.4 ms | **28.7 ms** (Rust) | 1,217.6 ms |
+| **MCP context tax** | **~1,960 tok** (`core`, 7) / ~3,825 (`full`, 14) | ~7,428 tok (21 tools) | ~3,314 tok (6 tools) | ~3,405 tok (16 tools) |
+| **Idle RAM (RSS / Private)** | Bridge 24.5 / 19.6 MB (tree 57.3 / 33.3 MB) | 155.7 / 120.5 MB | **12.5 / 3.6 MB** (`exe`, tree **20.0 / 4.9**) | 168.1 / 605.1 MB |
+| **Active RAM (RSS / Private)** | Bridge 76.1 / **45.7 MB** (tree 115.4 / 63.1 MB) | 226.8 / 670.9 MB | **84.6** / 61.9 MB (`exe`, tree **92.2** / **63.1**) | 206.7 / 612.2 MB (OCR: 655.7) |
+| **UIA text snapshot** | **29.9 ms** fresh / **1.3 ms** cached (`CUIAutomation8`) | 127.8 ms | N/A (vision-only) | N/A (RapidOCR 3,213 ms) |
+| **Screenshot `2560x1440`** | **37.6 ms** (JPEG, **127 KB**); SoM **65.1 ms** | 125.7 ms (PNG, 567 KB); SoM 273.0 ms | 91.1 ms (JPEG, 444 KB) | 327.0 ms (PNG, 303 KB) |
+| **Verified click (`5/5`)** | **5.0 ms** (`wait_ms=0`) / 367.5 ms (default) | 570.0 ms | 101.9 ms / 135.7 ms | 107.4 ms |
+| **Type 131 chars RU+EN** | **83.2 ms** (**100%** `5/5`, `55/55` RU) | 749.6 ms (100% `5/5`) | 2,243.8 ms (100% `5/5`) | 123.5 ms (FAILED: 0% RU) |
+| **Transport** | **Local TCP (`0.59 ms`) + Parallel Multi-Target SSH** | Local stdio/HTTP | Local Rust daemon | Local stdio |
 | **External telemetry** | **None (0)** | PostHog ON by default | **None** | **None** |
 
-*`win-ssh-gui 3.4.0` measured on 2026-12-24 (competitor baselines 2026-12-23) on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry). Full methodology: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
+*`win-ssh-gui 4.0.0` measured on 2026-12-25 (competitor baselines 2026-12-23) on the same Windows 11 Build 26300 desktop (`Ryzen 7 8700F`, `2560x1440`, `ru-RU` keyboard layout, verified by a WinForms TCP oracle). `Windows-MCP 0.9.1` requires Python `>=3.14` (+124.1 MB runtime) and ships a broader 21-tool system suite (PowerShell/FS/Registry). Full methodology: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).*
 
-![Head-to-head animated dashboard: win-ssh-gui v3.4.0 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v3.gif)
+![Head-to-head animated dashboard: win-ssh-gui v4.0.0 vs Windows-MCP 0.9.1](https://raw.githubusercontent.com/Apartman36/win-ssh-gui/main/assets/benchmark-v3.gif)
 
 ## Limitations & Trade-offs
 
 - **No admin/UAC windows by design (UIPI):** runs at Medium Integrity (`target_elevated` error on elevated windows like Task Manager, `regedit`, or UAC prompts) so a prompt-injected agent cannot silently elevate privileges.
 - **Corporate EDR / Defender:** compiling an unsigned `.exe` on the fly with `csc.exe` in `%LOCALAPPDATA%` that calls `SendInput` and captures screenshots can trigger strict enterprise EDR policies; designed for personal workstations, dev machines, and VMs.
-- **Cold start vs Rust:** native Rust tools like `DeskDive` start faster (`28.7 ms` vs `66.8 ms`) and use less idle RAM (`12.5 MB` vs `24.4 MB` bridge / `55.4 MB` tree), while `win-ssh-gui` trades ~38 ms startup for zero Rust toolchain, SSH Session 0 bypass, native UIA, and a smaller MCP schema (`~1.96K` tokens in `--profile core`).
+- **Cold start vs Rust:** native Rust tools like `DeskDive` start faster (`28.7 ms` vs `94.3 ms`) and use less idle RAM (`12.5 MB` vs `24.5 MB` bridge / `57.3 MB` tree), while `win-ssh-gui` trades ~66 ms startup for zero Rust toolchain, SSH Session 0 bypass, parallel multi-target MCP, native UIA with caching/diffs, and a smaller MCP schema (`~1.96K` tokens in `--profile core`).
 - **Requires unlocked desktop session:** standard Windows desktop automation limitation (`OpenInputDesktop` detects `LogonUI` lock screens cleanly in `<0.02 ms`).
 
 ## Architecture & Core Design
@@ -62,7 +62,7 @@ Local Windows / VM Agent (--local)         Remote Linux/macOS Agent (SSH mode)
 ```
 
 - **Auditable modular C# bridge:** 6 focused C# 5 source files (`windows/*.cs`) compile locally via built-in `.NET Framework 4.x csc.exe` (`/warn:4 /warnaserror /optimize`, x64/x86/ARM64, no WPF, no NuGet, no downloaded binaries) into a single `85.5 KB` `.exe`.
-- **Local TCP & Remote SSH transports:** `--local` connects over persistent `TCP_NODELAY` loopback (`0.57 ms` p50 ping); SSH mode tunnels `ssh -W 127.0.0.1:18799` across OpenSSH Session 0 Isolation behind NAT/reverse-SSH.
+- **Local TCP & Remote SSH transports:** `--local` connects over persistent `TCP_NODELAY` loopback (`0.59 ms` p50 ping); SSH mode tunnels `ssh -W 127.0.0.1:18799` across OpenSSH Session 0 Isolation behind NAT/reverse-SSH.
 - **Compact MCP schema, parallel dispatch & profiles:** 14 tools in `15,299` chars (~3.8K tokens), or `--profile core` for 7 essential tools in `7,840` chars (~1.96K tokens). Supports bounded concurrent per-target dispatch (distinct `--targets` run in parallel while each target serializes), `coord_space="shot"` for scaled screenshot coordinates, sticky `active_window` inheritance on `want_shot`, opt-in `win_gui_uia` snapshot caching (`cache_ttl_ms`) and structural diffs (`diff_only`), compact Set-of-Marks JSON (`annotate_max=40`, interactive roles prioritized), and opt-in `--recipes`.
 - **Native capture & `CUIAutomation8`:** 32bpp `CreateDIBSection` + `StretchBlt(HALFTONE)` (`+0` GDI/USER/Handle/Thread leaks over 50-op stress burst), `PrintWindow` occluded capture without focus steal, full-frame BGR `frame_hash` (`--if-changed-from`), 500 ms COM timeouts, Chromium/Edge/Electron lazy AXTree warm-up, `IsPassword` redaction, and `GetGUIThreadInfo` caret/menu state.
 - **Input, waits & guardrails:** physical mouse kill-switch (`>40 px` aborts `batch`/`drag` with `user_interrupted`), `SetWinEventHook` event-driven `wait_for`, structured selectors (`process`, `title_regex`, `exclude_title`, `hwnd`), adaptive `SendInput` (burst on Win32, paced on WinUI3), clipboard `--paste` without `Win+V`/Cloud history, `IsHungAppWindow` (`target_hung`), `expect_process`/`expect_pid`/`expect_hwnd`, `clipboard_private` refusal, and `--read-only` / `--disable-tools` / `--require-active-console`.
@@ -188,12 +188,12 @@ win-ssh-gui batch '[{"action":"focus","query":"chrome"},{"action":"key","combo":
 
 | Operation | `--local` Keep-Alive | SSH Keep-Alive | Notes |
 | :--- | :---: | :---: | :--- |
-| `ping` p50 (min) | **0.57 ms** (`0.49 ms`) | **61.7 ms** | `win_exec_ms = 0` |
+| `ping` p50 (min) | **0.59 ms** (`0.53 ms`) | **61.7 ms** | `win_exec_ms = 0` |
 | `status` p50 (min) | **1.11 ms** (`0.92 ms`) | **64.2 ms** | Single-pass `EnumWindows` + `GetGUIThreadInfo` |
-| `shot` active / full `1280` | **10.6 ms** / **78.0 ms** | **167.1 ms** | 32bpp DIB + `StretchBlt(HALFTONE)` |
+| `shot` active / full `1280` | **9.8 ms** / **37.6 ms** | **167.1 ms** | 32bpp DIB + `StretchBlt(HALFTONE)` (`127 KB` JPEG) |
 | `shot --window` (`PrintWindow`) | **17.0 ms** (`27.4 KB`) | - | Occluded capture, 0 focus steal |
 | `shot --if-changed-from` skip | **10.1 ms** (`0 B`) | - | Full-frame BGR hash |
-| `uia` / `shot --annotate` (Calc) | **23.6 ms** / **29.8 ms** | - | 40 nodes/badges, `IsPassword` redacted |
+| `uia` / `uia` cached / `shot --annotate` | **23.6 ms** / **1.3 ms** / **29.8 ms** | - | 40 nodes/badges (Calc), `cache_ttl_ms` / `diff_only`, `IsPassword` redacted |
 | `target_hung` rejection | **2.8 ms** | - | `IsHungAppWindow`, `0` leaked threads |
 | 50-op stress resource delta | **`+0` GDI/USER/Handles/Threads** | - | `10x` mixed SoM, PrintWindow, UIA, clipboard |
 
